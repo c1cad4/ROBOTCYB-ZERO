@@ -1,5 +1,7 @@
 import { caseStore, draftLifetimeMs } from "./cases.js";
 
+const PRIVACY_URL = "https://robotcyb.ai/privacy/";
+
 const copy = {
   ru: {
     welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
@@ -111,7 +113,7 @@ async function fromCallback(query, store, api, t, now) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (query.data === "list") return showList(render, await store.latest(query.from.id), t);
-  if (query.data === "privacy") return render(t.privacy, [[button(t.continue, "list")]]);
+  if (query.data === "privacy") return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
   if (query.data === "abort-delete") {
     await store.cancelDeletion(query.from.id);
     return render(t.cancelled, [[button(t.continue, "list")]]);
@@ -168,7 +170,7 @@ async function fromMessage(message, store, api, t, now) {
       case "/help":
         return render(t.welcome, listButton);
       case "/privacy":
-        return render(t.privacy, [[button("Privacy Policy / Политика", "privacy")]]);
+        return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
         const cases = await store.exportAll(message.from.id);
         const document = JSON.stringify({
