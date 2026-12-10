@@ -1,0 +1,12 @@
+name = "robotcyb-zero"
+main = "src/worker.js"
+compatibility_date = "2026-12-10"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "robotcyb-zero"
+# Replace with the ID returned by wrangler d1 create before remote deploy.
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[triggers]
+crons = ["17 * * * *"]
