@@ -1,4 +1,5 @@
 export const draftLifetimeMs = 24 * 60 * 60 * 1000;
+export const deletionRequestLifetimeMs = 10 * 60 * 1000;
 
 export function caseStore(db) {
   function statement(sql, ...params) {
@@ -39,6 +40,54 @@ export function caseStore(db) {
     },
     remove(ownerId, id, state) {
       return statement("DELETE FROM cases WHERE owner_id = ? AND id = ? AND state = ?", ownerId, id, state).run();
+    },
+    async exportAll(ownerId) {
+      // Fail explicitly instead of returning an incomplete "full" export.
+      const items = [];
+      const pageSize = 100;
+      for (let offset = 0; offset <= 5000; offset += pageSize) {
+        const response = await statement(
+          `SELECT id, owner_id, source_message_id, title, source_text, state,
+                  created_at, saved_at
+             FROM cases WHERE owner_id = ?
+             ORDER BY created_at, id LIMIT ? OFFSET ?`,
+          ownerId, pageSize, offset,
+        ).all();
+        const page = response.results ?? [];
+        if (offset === 5000 && page.length) throw new Error("Export exceeds safe item limit");
+        items.push(...page);
+        if (page.length < pageSize) return items;
+      }
+      return items;
+    },
+    requestDeletion(ownerId, token, now) {
+      return statement(
+        `INSERT INTO deletion_requests (owner_id, token, created_at, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(owner_id) DO UPDATE SET
+           token = excluded.token, created_at = excluded.created_at,
+           expires_at = excluded.expires_at`,
+        ownerId, token, now, now + deletionRequestLifetimeMs,
+      ).run();
+    },
+    // D1 batch is atomic: a repeated/expired callback cannot erase later data.
+    async confirmDeletion(ownerId, token, now) {
+      const result = await db.batch([
+        statement(
+          `DELETE FROM cases WHERE owner_id = ?
+           AND EXISTS (SELECT 1 FROM deletion_requests
+                       WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
+          ownerId, ownerId, token, now,
+        ),
+        statement(
+          "DELETE FROM deletion_requests WHERE owner_id = ? AND token = ? AND expires_at > ?",
+          ownerId, token, now,
+        ),
+      ]);
+      return { authorized: Boolean(result[1]?.meta?.changes), removed: result[0]?.meta?.changes ?? 0 };
+    },
+    purgeExpiredDeletionRequests(now) {
+      return statement("DELETE FROM deletion_requests WHERE expires_at <= ?", now).run();
     },
     purgeDrafts(now) {
       return statement("DELETE FROM cases WHERE state = 'draft' AND created_at <= ?", now - draftLifetimeMs).run();
