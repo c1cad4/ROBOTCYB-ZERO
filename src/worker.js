@@ -5,7 +5,7 @@ const PRIVACY_URL = "https://robotcyb.ai/privacy/";
 const copy = {
   ru: {
     welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
-    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. Сообщения Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
@@ -26,7 +26,7 @@ const copy = {
   },
   en: {
     welcome: "ROBOTCYB ZERO\n\nForward a text message or send an assignment. Review the card and choose Save.",
-    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. Telegram messages are managed separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
