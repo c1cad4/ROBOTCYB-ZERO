@@ -86,6 +86,9 @@ export function caseStore(db) {
       ]);
       return { authorized: Boolean(result[1]?.meta?.changes), removed: result[0]?.meta?.changes ?? 0 };
     },
+    cancelDeletion(ownerId) {
+      return statement("DELETE FROM deletion_requests WHERE owner_id = ?", ownerId).run();
+    },
     purgeExpiredDeletionRequests(now) {
       return statement("DELETE FROM deletion_requests WHERE expires_at <= ?", now).run();
     },
