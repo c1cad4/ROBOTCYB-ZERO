@@ -1,7 +1,5 @@
 import { caseStore, draftLifetimeMs } from "./cases.js";
 
-const PRIVACY_URL = "https://robotcyb.ai/privacy/";
-
 const copy = {
   ru: {
     welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
@@ -114,7 +112,10 @@ async function fromCallback(query, store, api, t, now) {
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (query.data === "list") return showList(render, await store.latest(query.from.id), t);
   if (query.data === "privacy") return render(t.privacy, [[button(t.continue, "list")]]);
-  if (query.data === "abort-delete") return render(t.cancelled, [[button(t.continue, "list")]]);
+  if (query.data === "abort-delete") {
+    await store.cancelDeletion(query.from.id);
+    return render(t.cancelled, [[button(t.continue, "list")]]);
+  }
   const wipe = /^erase:([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (wipe) {
     const result = await store.confirmDeletion(query.from.id, wipe[1], now);
