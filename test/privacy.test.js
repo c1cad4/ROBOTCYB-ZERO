@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { handleUpdate } from "../src/worker.js";
+import { deletionRequestLifetimeMs } from "../src/cases.js";
+
+function fixture(t) {
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+  }
+  const apiCalls = [];
+  const env = {
+    PILOT_USER_IDS: "11,12",
+    TELEGRAM_BOT_TOKEN: "test-token",
+    TELEGRAM_WEBHOOK_SECRET: "test-secret",
+    DB: {
+      prepare(sql) {
+        const statement = sqlite.prepare(sql);
+        return {
+          bind(...args) {
+            return {
+              first: async () => statement.get(...args),
+              all: async () => ({ results: statement.all(...args) }),
+              run: async () => ({ meta: statement.run(...args) }),
+            };
+          },
+        };
+      },
+      async batch(statements) {
+        sqlite.exec("BEGIN");
+        try {
+          const result = [];
+          for (const statement of statements) result.push(await statement.run());
+          sqlite.exec("COMMIT");
+          return result;
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      },
+    },
+  };
+  const time = Date.UTC(2026, 11, 11);
+  let nextMessageId = 100;
+  const message = (id, text, extras = {}) => ({
+    message_id: nextMessageId++,
+    chat: { id, type: "private" },
+    from: { id, language_code: "ru" },
+    text, ...extras,
+  });
+  async function sendMessage(id, text, extras = {}, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({ message: message(id, text, extras) }, env,
+      async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls;
+  }
+  async function click(id, data, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({
+      callback_query: {
+        id: "cb",
+        from: { id, language_code: "ru" },
+        message: { chat: { id, type: "private" }, message_id: 999 },
+        data,
+      },
+    }, env, async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls;
+  }
+  return { sqlite, env, time, message, sendMessage, click };
+}
+
+test("privacy is linked and not falsely marked approved", async (t) => {
+  const f = fixture(t);
+  const responses = await f.sendMessage(11, "/privacy");
+  assert.match(responses[0].body.text, /https:\/\/robotcyb.ai\/privacy\//);
+  assert.match(responses[0].body.text, /на согласовании/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});
+
+test("non-pilot users can read privacy notice but cannot create cases", async (t) => {
+  const f = fixture(t);
+  const privacy = await f.sendMessage(13, "/privacy");
+  assert.equal(privacy.length, 1);
+  assert.match(privacy[0].body.text, /https:\/\/robotcyb.ai\/privacy\//);
+  const msg = await f.sendMessage(13, "Приватная запись");
+  assert.equal(msg.length, 0);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});
+
+test("full JSON export belongs only to the requesting user and includes drafts", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Мои личные данные");
+  await f.sendMessage(12, "Данные другого пользователя");
+  const calls = await f.sendMessage(11, "/export_data");
+  const sent = calls.find(({ method }) => method === "sendDocument");
+  assert.ok(sent, "sendDocument is required for a private full export");
+  assert.equal(sent.body.chat_id, 11);
+  assert.ok(sent.body.document instanceof Blob);
+  const json = JSON.parse(await sent.body.document.text());
+  assert.equal(json.telegram_user_id, 11);
+  assert.equal(json.cases.length, 1);
+  assert.equal(json.cases[0].source_text, "Мои личные данные");
+  assert.equal(json.cases[0].state, "draft");
+  assert.ok(!JSON.stringify(json).includes("Данные другого пользователя"));
+});
+
+test("delete_data is confirm-only, scoped, one-time and never removes other users", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Личное");
+  await f.sendMessage(12, "Чужое");
+  const prompt = await f.sendMessage(11, "/delete_data");
+  const nonce = prompt[0].body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(nonce, /^erase:[0-9a-f-]{36}$/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 2);
+  // A different authorized user cannot use the same callback token.
+  const cross = await f.click(12, nonce);
+  assert.match(cross.at(-1).body.text, /устарел/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 2);
+  const erased = await f.click(11, nonce);
+  assert.match(erased.at(-1).body.text, /Удалено записей: 1/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases WHERE owner_id=11").get().n, 0);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases WHERE owner_id=12").get().n, 1);
+  await f.sendMessage(11, "Новая запись");
+  const repeat = await f.click(11, nonce);
+  assert.match(repeat.at(-1).body.text, /устарел/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases WHERE owner_id=11").get().n, 1);
+});
+
+test("expired delete request does not delete anything", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Сохранить");
+  const prompt = await f.sendMessage(11, "/delete_data");
+  const nonce = prompt[0].body.reply_markup.inline_keyboard[0][0].callback_data;
+  const expired = await f.click(11, nonce, f.time + deletionRequestLifetimeMs);
+  assert.match(expired.at(-1).body.text, /устарел/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases WHERE owner_id=11").get().n, 1);
+});
+
+test("cancelled delete request cannot later delete data", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Сохранить");
+  const prompt = await f.sendMessage(11, "/delete_data");
+  const [yes, no] = prompt[0].body.reply_markup.inline_keyboard[0];
+  await f.click(11, no.callback_data);
+  const retry = await f.click(11, yes.callback_data);
+  assert.match(retry.at(-1).body.text, /устарел/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 1);
+});
+
+test("inline callback without a message is acknowledged, not dereferenced", async (t) => {
+  const f = fixture(t);
+  const calls = [];
+  await handleUpdate({
+    callback_query: { id: "inline", from: { id: 11, language_code: "ru" },
+      inline_message_id: "abc", data: "list" },
+  }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+  assert.deepEqual(calls.map(x => x.method), ["answerCallbackQuery"]);
+});
+
+test("planned AI commands disclose unavailable functionality instead of pretending", async (t) => {
+  const f = fixture(t);
+  const calls = await f.sendMessage(11, "/chat");
+  assert.match(calls[0].body.text, /не доступна/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});

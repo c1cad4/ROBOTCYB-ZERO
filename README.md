@@ -25,3 +25,28 @@ node --test
 В рабочей базе черновики действуют 24 часа, очистка выполняется по расписанию раз в час. Тексты сохранённых дел хранятся до удаления через карточку. Удаление убирает запись из активной базы, а отправленные сообщения и уже существующие резервные копии подчиняются срокам хранения соответствующих сервисов.
 
 [Telegram Bot API](https://core.telegram.org/bots/api) · [D1](https://developers.cloudflare.com/d1/)
+
+## Privacy, exports and erasure (review branch)
+
+Implemented on branch `fix/privacy-export-delete-pilot`, not deployed automatically:
+
+- `/privacy` links to the RU/EN page `https://robotcyb.ai/privacy/`. The page is still an owner-review draft, not an approved legal policy.
+- `/export_data` sends the requesting Telegram user a private JSON attachment containing their case records (drafts and saved cards). Exports over 8 MiB / 5,000 records fail explicitly rather than silently truncating data.
+- `/delete_data` requires a single-use 10-minute confirmation. A D1 transaction removes that user's case records and the one-time deletion request. Cancellation revokes the outstanding confirmation.
+- These operations cover ONLY the active ROBOTCYB ZERO D1 case store. They do not delete Telegram chat history, Cloudflare backups, external model logs, or unrelated ROBOTCYB services.
+- Non-allowlisted users can obtain the privacy link using `/start` or `/privacy`; pilot actions remain restricted.
+- Planned commands and unavailable AI capabilities respond with an honest unavailable notice.
+
+**Before any live deployment:** apply `migrations/0002_deletion_requests.sql` to an isolated staging D1, rotate any previously disclosed bot token in BotFather, configure secrets and verified Telegram webhook, run `npm test`, and exercise Telegram flows against a dedicated test bot and account. Do not run destructive tests on production. Update and approve the privacy policy after confirming legal identity, contact, retention and hosting. Never commit D1 IDs that are meant to be environment-specific secrets, tokens, or user data.
+
+### Telegram staging acceptance checklist
+
+1. Check `getWebhookInfo` from your own secure environment (do not paste the bot token in chat or terminal logs).
+2. As an allowed test user: send `/start`, `/privacy`, a unique test text, Save, `/cases`, `/export_data`. Confirm that the JSON file contains only that account's data.
+3. As a different allowed test user: verify private data cannot be opened, exported or erased by foreign callback tokens.
+4. Trigger `/delete_data` and cancel: data must remain. Trigger it again and confirm: active D1 records must be gone.
+5. Check reused, expired and malformed callback tokens. No new records should be deleted by stale confirmations.
+6. Verify a non-pilot user receives a privacy link, while actual cases remain inaccessible.
+7. Confirm forwarding behavior, normal buttons, groups rejection, and no unintended messages in groups.
+8. Inspect webhook errors and status, then approve and deploy only with owner's explicit sign-off.
+

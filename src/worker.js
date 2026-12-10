@@ -1,9 +1,19 @@
 import { caseStore, draftLifetimeMs } from "./cases.js";
 
+const PRIVACY_URL = "https://robotcyb.ai/privacy/";
+
 const copy = {
   ru: {
     welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
-    privacy: "Бот сохраняет текст поручения, ваш Telegram ID и номер сообщения в D1. Черновики действуют 24 часа и удаляются при очередной очистке. Сохранённое дело можно удалить из карточки. Сообщения в самом Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. Сообщения Telegram удаляются отдельно.",
+    blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
+    exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
+    exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
+    deleting: "Вы хотите безвозвратно удалить все черновики и сохранённые дела ROBOTCYB ZERO из активной базы? Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
+    erase: "Подтвердить удаление всех данных",
+    erased: "Удаление данных ROBOTCYB ZERO выполнено. Удалено записей: ",
+    eraseUnavailable: "Запрос устарел или уже выполнен. Для нового запроса отправьте /delete_data.",
+    notReady: "Эта функция ещё не доступна в пилоте ROBOTCYB ZERO.",
     add: "Перешлите сообщение или введите текст поручения.",
     continue: "Продолжить", save: "Сохранить", cancel: "Отмена", back: "Назад",
     remove: "Удалить", confirmRemove: "Удалить дело", confirmPrompt: "Удалить эту карточку из хранилища бота?",
@@ -16,7 +26,15 @@ const copy = {
   },
   en: {
     welcome: "ROBOTCYB ZERO\n\nForward a text message or send an assignment. Review the card and choose Save.",
-    privacy: "The bot stores the assignment text, your Telegram ID and the message number in D1. Drafts are valid for 24 hours and are removed by scheduled cleanup. You can delete saved cases from their cards. Telegram messages are deleted separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. Telegram messages are managed separately.",
+    blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
+    exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
+    exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
+    deleting: "Permanently delete all your ROBOTCYB ZERO drafts and saved cases from the active database? Telegram chat messages and third-party backups will not be deleted.",
+    erase: "Confirm deletion of all my data",
+    erased: "ROBOTCYB ZERO data erasure completed. Deleted cases: ",
+    eraseUnavailable: "This request expired or was already completed. Send /delete_data to request again.",
+    notReady: "This feature is not available in the ROBOTCYB ZERO pilot yet.",
     add: "Forward a message or enter an assignment.",
     continue: "Continue", save: "Save", cancel: "Cancel", back: "Back",
     remove: "Delete", confirmRemove: "Delete case", confirmPrompt: "Delete this card from the bot's storage?",
@@ -35,10 +53,18 @@ function button(text, callback_data) {
 
 function telegram(token) {
   return async (method, body) => {
+    const multipart = method === "sendDocument" && body.document instanceof Blob;
+    const payload = multipart ? new FormData() : null;
+    if (multipart) {
+      for (const [key, value] of Object.entries(body)) {
+        if (key === "document") payload.append(key, value, "robotcyb-zero-export.json");
+        else payload.append(key, String(value));
+      }
+    }
     const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      ...(!multipart ? { headers: { "content-type": "application/json" } } : {}),
+      body: multipart ? payload : JSON.stringify(body),
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
@@ -81,9 +107,23 @@ function showList(render, items, t) {
 }
 
 async function fromCallback(query, store, api, t, now) {
-  const render = makeView(api, query.message.chat.id, query.message.message_id);
   await api("answerCallbackQuery", { callback_query_id: query.id });
+  // An inline callback may have inline_message_id without message/chat.
+  // Never dereference a missing message, leak data into inline messages or throw 503.
+  if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
+  const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (query.data === "list") return showList(render, await store.latest(query.from.id), t);
+  if (query.data === "privacy") return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
+  if (query.data === "abort-delete") {
+    await store.cancelDeletion(query.from.id);
+    return render(t.cancelled, [[button(t.continue, "list")]]);
+  }
+  const wipe = /^erase:([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  if (wipe) {
+    const result = await store.confirmDeletion(query.from.id, wipe[1], now);
+    return render(result.authorized ? t.erased + result.removed : t.eraseUnavailable,
+      [[button(t.continue, "list")]]);
+  }
 
   const match = /^(save|cancel|open|ask|remove):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (!match) return render(t.unavailable);
@@ -130,9 +170,48 @@ async function fromMessage(message, store, api, t, now) {
       case "/help":
         return render(t.welcome, listButton);
       case "/privacy":
-        return render(t.privacy, listButton);
+        return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
+      case "/export_data": {
+        const cases = await store.exportAll(message.from.id);
+        const document = JSON.stringify({
+          service: "ROBOTCYB ZERO",
+          schema_version: 1,
+          exported_at: new Date(now).toISOString(),
+          telegram_user_id: message.from.id,
+          cases,
+        }, null, 2);
+        // Keep the entire export private; never publish files on a public URL.
+        if (new TextEncoder().encode(document).length > 8 * 1024 * 1024) {
+          return render(t.exportTooLarge, listButton);
+        }
+        await api("sendDocument", {
+          chat_id: message.chat.id,
+          document: new Blob([document], { type: "application/json" }),
+          caption: t.exportReady,
+        });
+        return;
+      }
+      case "/delete_data": {
+        const token = crypto.randomUUID();
+        await store.requestDeletion(message.from.id, token, now);
+        return render(t.deleting, [[button(t.erase, `erase:${token}`), button(t.cancel, "abort-delete")]]);
+      }
       case "/cases":
         return showList(render, await store.latest(message.from.id), t);
+      case "/chat":
+      case "/services":
+      case "/research":
+      case "/create":
+      case "/tasks":
+      case "/agents":
+      case "/memory":
+      case "/knowledge":
+      case "/orders":
+      case "/status":
+      case "/settings":
+      case "/language":
+      case "/support":
+        return render(t.notReady, listButton);
       default:
         return render(t.add, listButton);
     }
@@ -154,9 +233,21 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const user = query ? query.from : message?.from;
   const allowed = (env.PILOT_USER_IDS ?? "").split(",").map((id) => id.trim());
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
-      || message.chat.id !== user.id || !allowed.includes(String(user.id))) return;
+      || message.chat.id !== user.id) {
+    // Do not process inline or group data in this private-chat-only pilot.
+    if (query?.id) await api("answerCallbackQuery", { callback_query_id: query.id });
+    return;
+  }
 
   const t = /^ru(?:-|$)/iu.test(user.language_code ?? "") ? copy.ru : copy.en;
+  if (!allowed.includes(String(user.id))) {
+    // An unauthorised user must still be able to read our privacy policy.
+    if (!query && /^\/(?:start|help|privacy)(?:[\s@]|$)/u.test(message.text ?? "")) {
+      return api("sendMessage", { chat_id: message.chat.id, text: t.blocked });
+    }
+    if (query?.id) return api("answerCallbackQuery", { callback_query_id: query.id });
+    return;
+  }
   const store = caseStore(env.DB);
   if (query) return fromCallback(query, store, api, t, now);
   return fromMessage(message, store, api, t, now);
@@ -189,6 +280,9 @@ export default {
     }
   },
   scheduled(event, env, ctx) {
-    ctx.waitUntil(caseStore(env.DB).purgeDrafts(event.scheduledTime));
+    ctx.waitUntil(Promise.all([
+      caseStore(env.DB).purgeDrafts(event.scheduledTime),
+      caseStore(env.DB).purgeExpiredDeletionRequests(event.scheduledTime),
+    ]));
   },
 };
