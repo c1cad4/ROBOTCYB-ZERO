@@ -45,11 +45,10 @@ jobs:
             .replace(/^name = "robotcyb-zero"$/m, 'name = "robotcyb-zero-staging"')
             .replace(/^database_name = "robotcyb-zero"$/m, 'database_name = "robotcyb-zero-staging"')
             .replace(/^database_id = "00000000-0000-0000-0000-000000000000"$/m, 'database_id = "' + id + '"')
-            .replace(/^\[triggers\][\s\S]*$/m, '');
+            ;
           if (!config.includes('name = "robotcyb-zero-staging"') ||
               !config.includes('database_name = "robotcyb-zero-staging"') ||
-              !config.includes('database_id = "' + id + '"') ||
-              config.includes('crons =')) throw Error('Staging config generation failed');
+              !config.includes('database_id = "' + id + '"')) throw Error('Staging config generation failed');
           fs.writeFileSync('wrangler.staging.generated.toml', config);
           JS
       - name: Apply migrations to isolated staging D1 only
