@@ -1,0 +1,62 @@
+name: Deploy ROBOTCYB ZERO isolated staging
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: robotcyb-zero-staging
+  cancel-in-progress: false
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      GIT_DEFAULT_HASH: sha256
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
+    steps:
+      - name: Checkout the selected staging code only
+        uses: actions/checkout@v4
+        with:
+          ref: fix/privacy-export-delete-pilot
+          persist-credentials: false
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run existing and regression tests
+        run: npm test
+      - name: Fail closed if isolated Cloudflare staging is not provisioned
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${CLOUDFLARE_API_TOKEN}" || { echo "::error::Missing CLOUDFLARE_API_TOKEN (staging environment)"; exit 1; }
+          test -n "${CLOUDFLARE_ACCOUNT_ID}" || { echo "::error::Missing CLOUDFLARE_ACCOUNT_ID (staging environment)"; exit 1; }
+          test -n "${STAGING_D1_ID}" || { echo "::error::Missing STAGING_D1_ID (staging environment)"; exit 1; }
+          node -e 'if(!/^[a-f0-9-]{36}$/i.test(process.env.STAGING_D1_ID))process.exit(1)'
+      - name: Generate isolated staging configuration (no production edits)
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const id = process.env.STAGING_D1_ID;
+          const config = fs.readFileSync('wrangler.toml', 'utf8')
+            .replace(/^name = "robotcyb-zero"$/m, 'name = "robotcyb-zero-staging"')
+            .replace(/^database_name = "robotcyb-zero"$/m, 'database_name = "robotcyb-zero-staging"')
+            .replace(/^database_id = "00000000-0000-0000-0000-000000000000"$/m, 'database_id = "' + id + '"')
+            ;
+          if (!config.includes('name = "robotcyb-zero-staging"') ||
+              !config.includes('database_name = "robotcyb-zero-staging"') ||
+              !config.includes('database_id = "' + id + '"')) throw Error('Staging config generation failed');
+          fs.writeFileSync('wrangler.staging.generated.toml', config);
+          JS
+      - name: Apply migrations to isolated staging D1 only
+        run: npx --yes wrangler@4 d1 migrations apply robotcyb-zero-staging --remote --config wrangler.staging.generated.toml
+      - name: Deploy separate staging Worker (does not set webhook)
+        run: npx --yes wrangler@4 deploy --config wrangler.staging.generated.toml
+      - name: Mark missing Telegram integration as pending
+        run: |
+          echo "Staging Worker deployed. Telegram webhook was NOT changed."
+          echo "Before live test, provision TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET and PILOT_USER_IDS on staging Worker via Cloudflare secrets."
+          echo "Use a separate test bot, not the existing @robotcyb_bot production token."
