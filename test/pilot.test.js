@@ -12,6 +12,7 @@ function fixture(t) {
   sqlite.exec(readFileSync(new URL("../migrations/0002_deletion_requests.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0003_dialogs.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0004_everyday.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../migrations/0005_media_jobs.sql", import.meta.url), "utf8"));
   const calls = [];
   const env = {
     PILOT_USER_IDS: "11, 12",
