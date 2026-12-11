@@ -1,4 +1,4 @@
-import { audioBase64, everydayStore, parseReminder, telegramFile, userTimezone } from "./everyday.js";
+import { audioBase64, everydayStore, noteText, parseReminder, pricePerKg, telegramFile, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -9,6 +9,9 @@ const PRIVACY_URL = "https://robotcyb.ai/privacy/";
 const copy = {
   ru: {
     emptyDialogs: "Пока нет диалогов. Нажми «Новый диалог», чтобы начать.",
+    tryStart: "Попробовать",
+    hello: "🟢 Я RobotCYB. Напиши или надиктуй, что нужно сделать. Помогу разобраться, сохранить важное или напомнить вовремя.",
+    tryExample: "Напиши или надиктуй свою покупку. Например: «Купили 40 кг пшеницы за 1350 рублей. Запомни цену.» Я посчитаю цену за килограмм и покажу запись перед сохранением. Меню открывается через /menu.",
     startChat: "💬 Начать чат",
     resumeChat: "💬 Продолжить чат",
     home: "⌂ Меню",
@@ -60,6 +63,9 @@ const copy = {
   },
   en: {
     emptyDialogs: "No conversations yet. Choose New conversation to start.",
+    tryStart: "Try it",
+    hello: "🟢 I’m RobotCYB. Type or dictate what you need. I can help, save something important, or set a reminder.",
+    tryExample: "Tell me about a purchase, or send a voice message. For example: /remember Wheat, 40 kg for 1350 rubles. Open /menu for more.",
     startChat: "💬 Start chat",
     resumeChat: "💬 Resume chat",
     home: "⌂ Menu",
@@ -226,6 +232,8 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   const homeRow = [button(t.home, "home")];
   switch (query.data) {
+    case "help:try":
+      return render(t.tryExample);
     case "home":
       return showHome(dialogs, query.from.id, render, t, Boolean(env.AI));
     case "help:ideas":
@@ -255,7 +263,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     if (!saved) return render("Черновик недоступен или время напоминания уже прошло.");
     return render(saved.kind === "reminder"
       ? "🔔 Напомню " + localDate(saved.due_at) + " (Владивосток): " + saved.content
-      : "✓ Сохранено: " + saved.title);
+      : "✓ Сохранено: " + saved.title + (saved.kind === "note" && pricePerKg(saved.content) ? "\n" + pricePerKg(saved.content) : ""));
   }
   const assignment = /^casefrom:(\d{1,15})$/u.exec(query.data ?? "");
   if (assignment) {
@@ -389,8 +397,9 @@ async function proposeItem(env, message, render, { kind, title, content, due }, 
   );
   if (draft.state !== "draft") return render("✓ Уже сохранено: " + draft.title);
   const preview = content.length > 700 ? content.slice(0, 700) + "…" : content;
+  const calculation = kind === "note" ? pricePerKg(content) : null;
   const label = kind === "reminder" ? "🔔 " + localDate(due) + " (Владивосток)" : title;
-  return render(label + "\n\n" + preview,
+  return render(label + "\n\n" + preview + (calculation ? "\n\nЦена: " + calculation : ""),
     [[button(kind === "reminder" ? "Поставить напоминание" : "Сохранить", `saveitem:${draft.id}`),
       button("Отмена", `cancelitem:${draft.id}`)]]);
 }
@@ -406,10 +415,15 @@ async function documentText(env, file) {
   return converted.data;
 }
 
-async function answerFromNotes(env, owner, question, render) {
+async function answerFromNotes(env, owner, question, render, hasPriceIntent = false) {
   if (!question) return render("Напиши, что найти. Например: «По моим записям, сколько стоит пшеница?»");
   const records = await everydayStore(env.DB).search(owner, question);
   if (!records.length) return render("Не нашёл подходящих записей. Попробуй другое ключевое слово.");
+  if (hasPriceIntent) {
+    const priced = records.find((entry) => pricePerKg(entry.content));
+    if (priced) return render(pricePerKg(priced.content) +
+      "\n\nЗапись от " + localDate(priced.created_at) + ": " + priced.content);
+  }
   const references = records.map((entry, index) =>
     `[${index + 1}] ${entry.title} · ${localDate(entry.created_at)}`).join("\n");
   if (env.AI) {
@@ -448,7 +462,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     }
     if (!transcript) return render("Не удалось разобрать речь. Попробуй записать ещё раз.");
     if (transcript.length > 3_400) return render(t.tooLong);
-    await render("🎙 " + transcript);
+    if (!noteText(transcript)) await render("🎙 " + transcript);
     return fromMessage({ ...message, voice: undefined, text: transcript }, store, dialogs, api, t, now, env);
   }
 
@@ -491,23 +505,25 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       return render(heading + totals + "\n\n" + lines.join("\n"));
     }
     const journal = /^(?:запиши\s+в\s+журнал|\/journal(?:@\w+)?)[\s:]+(.+)$/isu.exec(source);
-    const note = /^(?:запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(source);
-    const entry = journal || note;
-    if (entry) {
-      const content = entry[1].trim();
+    const note = noteText(source);
+    if (journal || note) {
+      const content = journal ? journal[1].trim() : note;
       if (!content || content.length > 3_400) return render(t.tooLong);
       const title = journal ? "Запись в журнал" : content.replace(/\s+/gu, " ").slice(0, 70);
       return proposeItem(env, message, render, { kind: journal ? "journal" : "note", title, content }, now);
     }
     const search = /^(?:по\s+моим\s+записям[\s,:]+|\/ask(?:@\w+)?(?:\s+|$))(.*)$/isu.exec(source);
     if (search) return answerFromNotes(env, message.from.id, search[1].trim().slice(0, 500), render);
+    if (/^(?:сколько\s+(?:стоил[аои]?|мы\s+заплатили)|какая\s+была\s+цена)(?:\s|$)/iu.test(source)) {
+      return answerFromNotes(env, message.from.id, source.slice(0, 500), render, true);
+    }
   }
   if (!message.forward_origin && /^\//u.test(source)) {
     const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
       case "/start":
         if (env.AI) await dialogs.ensureFirst(message.from.id, t.chatTitle, now);
-        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
+        return render(t.hello, [[button(t.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
         return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
