@@ -1,4 +1,4 @@
-import { knowledgeCard, projectContext } from "./project-knowledge.js";
+import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
 import { caseStore, draftLifetimeMs } from "./cases.js";
@@ -300,6 +300,11 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   if (!env.AI) return render(t.notReady, listButton);
   if (!prompt) return render(t.aiUsage + command + " " + t.aiExample, listButton);
   if (prompt.length > 3_400) return render(t.tooLong, listButton);
+  const comparison = command === "/chat" ? projectComparison(prompt, t === copy.ru) : null;
+  if (comparison) {
+    if (saveAnswer && !await saveAnswer(comparison)) return;
+    return render(comparison, listButton);
+  }
 
   let sources = [];
   if (command === "/research") {
@@ -315,7 +320,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
       messages: [
-        { role: "system", content: "Your public name is RobotCYB. If asked who you are, identify yourself as RobotCYB (in Russian: «Я RobotCYB»). Write the name exactly as RobotCYB. Respond in the user's language. " + aiInstructions[command] + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
+        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. " + aiInstructions[command] + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
           { role: "assistant", content: turn.answer },
