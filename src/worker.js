@@ -1,5 +1,5 @@
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { audioBase64, everydayStore, noteText, parseReminder, pricePerKg, telegramFile, userTimezone } from "./everyday.js";
+import { everydayStore, noteText, parseReminder, pricePerKg, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -456,16 +456,19 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     if (message.voice.duration > 120 || message.voice.file_size > 2_000_000) {
       return render("Отправь голосовое до двух минут и до 2 МБ.");
     }
-    let transcript;
+    let buffer;
     try {
-      const buffer = await telegramFile(env.TELEGRAM_BOT_TOKEN, message.voice.file_id, 2_000_000);
-      const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: audioBase64(buffer) });
-      transcript = typeof result.text === "string" ? result.text.trim() : "";
-    } catch {
-      console.warn("media_stage_failed", { kind: "voice", stage: "transcription" });
-      return render("Не удалось распознать голосовое. Можно отправить текст.");
+      buffer = await telegramFile(env.TELEGRAM_BOT_TOKEN, message.voice.file_id, 2_000_000);
+    } catch (error) {
+      console.warn("voice_file_failed", { stage: error?.stage ?? "telegram_file", status: error?.status });
+      return render(t === copy.ru
+        ? "Не удалось загрузить голосовое из Telegram. Запиши или отправь его ещё раз."
+        : "I could not download the voice message from Telegram. Please send it again.");
     }
-    if (!transcript) return render("Не удалось разобрать речь. Попробуй записать ещё раз.");
+    const transcript = await transcribeVoice(env.AI, buffer);
+    if (!transcript) return render(t === copy.ru
+      ? "Не получилось разобрать речь. Попробуй короткую запись без фонового шума или отправь текст."
+      : "I could not transcribe that audio. Try a short recording or send text.");
     if (transcript.length > 3_400) return render(t.tooLong);
     if (!noteText(transcript)) await render("🎙 " + transcript);
     return fromMessage({ ...message, voice: undefined, text: transcript }, store, dialogs, api, t, now, env);
