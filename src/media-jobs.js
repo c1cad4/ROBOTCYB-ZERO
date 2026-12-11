@@ -1,0 +1,87 @@
+const maxAttempts = 3;
+const leaseMs = 180_000;
+const repeatWindow = 120_000;
+const retentionMs = 48 * 3_600_000;
+
+export function mediaJobs(db) {
+  const q = (sql, ...args) => db.prepare(sql).bind(...args);
+  return {
+    async enqueue(message, kind, now) {
+      const owner = message.from.id;
+      const id = message.message_id;
+      const payload = JSON.stringify({
+        message_id: id,
+        chat: { id: owner, type: "private" },
+        from: { id: owner, language_code: message.from.language_code },
+        [kind]: {
+          file_id: message[kind].file_id,
+          file_size: message[kind].file_size,
+          duration: message[kind].duration,
+          file_name: message[kind].file_name,
+        },
+      });
+      const { meta } = await q(`INSERT INTO media_jobs
+        (owner_id, message_id, kind, payload, created_at, ready_at, state)
+        SELECT ?, ?, ?, ?, ?, ?, 'pending'
+        WHERE (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND created_at >= ?) < 3
+          AND (SELECT COUNT(*) FROM media_jobs WHERE state IN ('pending','running')) < 100
+        ON CONFLICT(owner_id, message_id) DO NOTHING`,
+      owner, id, kind, payload, now, now, owner, now - repeatWindow).run();
+      if (meta.changes) return "queued";
+      return await q("SELECT 1 FROM media_jobs WHERE owner_id = ? AND message_id = ?", owner, id).first()
+        ? "duplicate" : "busy";
+    },
+    claim(owner, id, now) {
+      return q(`UPDATE media_jobs SET state = 'running', attempts = attempts + 1, lease_until = ?
+        WHERE owner_id = ? AND message_id = ? AND attempts < ? AND ready_at <= ?
+          AND (state = 'pending' OR (state = 'running' AND lease_until <= ?))
+        RETURNING owner_id, message_id, kind, payload, created_at, attempts, lease_until`,
+      now + leaseMs, owner, id, maxAttempts, now, now).first();
+    },
+    async ready(now) {
+      return (await q(`SELECT owner_id, message_id FROM media_jobs
+        WHERE attempts < ? AND ready_at <= ?
+          AND (state = 'pending' OR (state = 'running' AND lease_until <= ?))
+        ORDER BY ready_at LIMIT 4`, maxAttempts, now, now).all()).results;
+    },
+    active(job) {
+      return q(`SELECT 1 FROM media_jobs WHERE owner_id = ? AND message_id = ?
+        AND state = 'running' AND lease_until = ?`, job.owner_id, job.message_id, job.lease_until).first();
+    },
+    finish(job, state) {
+      return q(`UPDATE media_jobs SET state = ?, payload = NULL, lease_until = NULL
+        WHERE owner_id = ? AND message_id = ? AND state = 'running' AND lease_until = ?`,
+      state, job.owner_id, job.message_id, job.lease_until).run();
+    },
+    retry(job, now) {
+      if (job.attempts >= maxAttempts) return this.finish(job, "failed");
+      return q(`UPDATE media_jobs SET state = 'pending', ready_at = ?, lease_until = NULL
+        WHERE owner_id = ? AND message_id = ? AND state = 'running' AND lease_until = ?`,
+      now + job.attempts * 60_000, job.owner_id, job.message_id, job.lease_until).run();
+    },
+    async sweep(now) {
+      await db.batch([
+        q(`UPDATE media_jobs SET state = 'failed', payload = NULL, lease_until = NULL
+          WHERE state = 'running' AND attempts >= ? AND lease_until <= ?`, maxAttempts, now),
+        q("DELETE FROM media_jobs WHERE created_at < ? AND state IN ('done','failed')", now - retentionMs),
+      ]);
+    },
+    async exportAll(owner) {
+      const rows = (await q(`SELECT message_id, kind, state, created_at, payload FROM media_jobs
+        WHERE owner_id = ? ORDER BY created_at, message_id LIMIT 5001`, owner).all()).results;
+      if (rows.length > 5000) throw new Error("Export exceeds safe item limit");
+      return rows.map(({ payload, ...details }) => ({ ...details, pending_message: payload ? JSON.parse(payload) : null }));
+    },
+  };
+}
+
+export function mediaUpdate(update, allowlist) {
+  const message = update?.message;
+  const owner = message?.from?.id;
+  if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(message.message_id) ||
+      message.chat?.type !== "private" || message.chat.id !== owner ||
+      !allowlist.includes(String(owner))) return null;
+  const kind = message.voice?.file_id ? "voice" : message.document?.file_id ? "document" : null;
+  if (!kind || typeof message[kind].file_id !== "string" || message[kind].file_id.length > 512) return null;
+  return { message, kind };
+}

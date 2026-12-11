@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker, { handleUpdate } from "../src/worker.js";
+import { mediaJobs } from "../src/media-jobs.js";
 import { deletionRequestLifetimeMs } from "../src/cases.js";
 
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -420,4 +421,72 @@ test("first-use purchase can be confirmed and recalled in a new chat with plain 
   assert.match(result.text, /Купили 40 кг пшеницы за 1350 рублей/);
   const other = (await f.sendMessage(12, "Сколько стоила пшеница?"))[0].body;
   assert.match(other.text, /Не нашёл/);
+});
+
+test("media webhook returns immediately, deduplicates replay and keeps no finished payload", async (t) => {
+  const f = fixture(t);
+  const sends = [];
+  let started;
+  const processing = new Promise((resolve) => { started = resolve; });
+  let unblock;
+  const gate = new Promise((resolve) => { unblock = resolve; });
+  t.after(() => unblock());
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/sendMessage")) {
+      sends.push(JSON.parse(options.body).text);
+      return Response.json({ ok: true });
+    }
+    if (url.endsWith("/getFile")) {
+      started();
+      await gate;
+      return Response.json({ ok: true, result: { file_path: "file/input.txt" } });
+    }
+    return new Response("данные документа");
+  });
+  const update = { message: f.message(11, "", { document: { file_id: "document", file_name: "test.txt" } }) };
+  const request = () => new Request("https://worker.example/telegram", {
+    method: "POST",
+    headers: { "X-Telegram-Bot-Api-Secret-Token": "test-secret" },
+    body: JSON.stringify(update),
+  });
+  const tasks = [];
+  const ctx = { waitUntil(task) { tasks.push(task); } };
+  assert.equal((await worker.fetch(request(), f.env, ctx)).status, 200);
+  await processing;
+  assert.equal((await worker.fetch(request(), f.env, ctx)).status, 200);
+  assert.equal(tasks.length, 1);
+  assert.deepEqual(sends, ["Файл получил. Обрабатываю…"]);
+  unblock();
+  await Promise.all(tasks);
+  assert.equal(sends.length, 2);
+  assert.match(sends[1], /данные документа/);
+  const row = f.sqlite.prepare("SELECT state, payload, attempts FROM media_jobs").get();
+  assert.equal(row.state, "done");
+  assert.equal(row.payload, null);
+  assert.equal(row.attempts, 1);
+});
+
+test("job lease permits recovery, caps new media and pauses erasure during processing", async (t) => {
+  const f = fixture(t);
+  const jobs = mediaJobs(f.env.DB);
+  const message = (id) => f.message(11, "", { message_id: id, voice: { file_id: "voice" } });
+  assert.equal(await jobs.enqueue(message(1), "voice", f.time), "queued");
+  assert.equal(await jobs.enqueue(message(1), "voice", f.time), "duplicate");
+  assert.equal(await jobs.enqueue(message(2), "voice", f.time), "queued");
+  assert.equal(await jobs.enqueue(message(3), "voice", f.time), "queued");
+  assert.equal(await jobs.enqueue(message(4), "voice", f.time), "busy");
+
+  const first = await jobs.claim(11, 1, f.time);
+  assert.equal(await jobs.claim(11, 1, f.time + 1), undefined);
+  const deletion = (await f.sendMessage(11, "/delete_data"))[0].body;
+  const erase = deletion.reply_markup.inline_keyboard[0][0].callback_data;
+  const busy = (await f.click(11, erase, f.time + 1)).at(-1).body.text;
+  assert.match(busy, /ещё обрабатывается/);
+
+  const reclaimed = await jobs.claim(11, 1, first.lease_until + 1);
+  assert.equal(reclaimed.attempts, 2);
+  assert.equal(await jobs.active(first), undefined);
+  await jobs.finish(reclaimed, "done");
+  await f.click(11, erase, first.lease_until + 2);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM media_jobs").get().n, 0);
 });
