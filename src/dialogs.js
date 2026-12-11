@@ -5,6 +5,16 @@ export function dialogStore(db) {
     active(owner) {
       return bind("SELECT id, title FROM dialogs WHERE owner_id = ? AND active = 1", owner).first();
     },
+    latest(owner) {
+      return bind("SELECT id FROM dialogs WHERE owner_id = ? ORDER BY created_at DESC, id LIMIT 1", owner).first();
+    },
+    ensureFirst(owner, title, now) {
+      return bind(
+        `INSERT INTO dialogs (id, owner_id, title, created_at, active)
+         SELECT ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM dialogs WHERE owner_id = ?)`,
+        crypto.randomUUID(), owner, title, now, owner,
+      ).run();
+    },
     async list(owner) {
       const { results } = await bind(
         `SELECT d.id, d.title, (SELECT t.prompt FROM dialog_turns t
