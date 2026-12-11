@@ -8,7 +8,7 @@ import { deletionRequestLifetimeMs } from "../src/cases.js";
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -22,6 +22,7 @@ function fixture(t) {
         return {
           bind(...args) {
             return {
+              readOnly: /^SELECT /u.test(sql.trim()),
               first: async () => statement.get(...args),
               all: async () => ({ results: statement.all(...args) }),
               run: async () => ({ meta: statement.run(...args) }),
@@ -33,7 +34,7 @@ function fixture(t) {
         sqlite.exec("BEGIN");
         try {
           const result = [];
-          for (const statement of statements) result.push(await statement.run());
+          for (const statement of statements) result.push(await (statement.readOnly ? statement.all() : statement.run()));
           sqlite.exec("COMMIT");
           return result;
         } catch (error) {
@@ -183,4 +184,35 @@ test("AI commands pass only the prompt to Workers AI and create no cases", async
   assert.equal(modelCalls.length, 3);
   assert.deepEqual(modelCalls[0].options.messages[1], { role: "user", content: "Пример текста" });
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});
+
+test("dialog context is scoped, exported and erased with its owner", async (t) => {
+  const f = fixture(t);
+  const prompts = [];
+  f.env.AI = {
+    async run(model, { messages }) {
+      prompts.push(messages.filter((message) => message.role === "user").map((message) => message.content));
+      return { response: "Ответ" };
+    },
+  };
+  await f.sendMessage(11, "/chat");
+  await f.sendMessage(11, "Первый вопрос");
+  await f.sendMessage(11, "Уточнение");
+  const original = f.sqlite.prepare("SELECT id FROM dialogs WHERE owner_id = 11 AND active = 1").get().id;
+  await f.sendMessage(11, "/new");
+  await f.sendMessage(11, "Другой диалог");
+  await f.sendMessage(12, "/chat");
+  await f.click(12, "dialog:" + original);
+  await f.sendMessage(12, "Чужой пользователь");
+  assert.deepEqual(prompts, [["Первый вопрос"], ["Первый вопрос", "Уточнение"],
+    ["Другой диалог"], ["Чужой пользователь"]]);
+
+  const exported = await f.sendMessage(11, "/export_data");
+  const data = JSON.parse(await exported[0].body.document.text());
+  assert.equal(data.dialogs.length, 2);
+  assert.equal(data.dialog_turns.length, 3);
+
+  const deletion = await f.sendMessage(11, "/delete_data");
+  await f.click(11, deletion[0].body.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.deepEqual(f.sqlite.prepare("SELECT owner_id FROM dialog_turns").all().map(row => row.owner_id), [12]);
 });
