@@ -79,7 +79,7 @@ export function caseStore(db) {
                        WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
           ownerId, ownerId, token, now,
         ),
-        ...["dialog_turns", "dialogs"].map((table) => statement(
+        ...["dialog_turns", "dialogs", "everyday_items"].map((table) => statement(
           `DELETE FROM ${table} WHERE owner_id = ?
            AND EXISTS (SELECT 1 FROM deletion_requests
                        WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
