@@ -177,11 +177,11 @@ test("AI commands pass only the prompt to Workers AI and create no cases", async
       return { response: "Готовый ответ" };
     },
   };
-  for (const command of ["/chat", "/research", "/create"]) {
+  for (const command of ["/chat", "/create"]) {
     const calls = await f.sendMessage(11, command + "@robotcyb_bot Пример текста");
     assert.equal(calls[0].body.text, "Готовый ответ");
   }
-  assert.equal(modelCalls.length, 3);
+  assert.equal(modelCalls.length, 2);
   assert.deepEqual(modelCalls[0].options.messages[1], { role: "user", content: "Пример текста" });
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
 });
@@ -215,4 +215,23 @@ test("dialog context is scoped, exported and erased with its owner", async (t) =
   const deletion = await f.sendMessage(11, "/delete_data");
   await f.click(11, deletion[0].body.reply_markup.inline_keyboard[0][0].callback_data);
   assert.deepEqual(f.sqlite.prepare("SELECT owner_id FROM dialog_turns").all().map(row => row.owner_id), [12]);
+});
+
+
+test("research presents links from search results and never persists the query", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url.origin, "https://ru.wikipedia.org");
+    assert.equal(url.searchParams.get("srsearch"), "Пчёлы");
+    return Response.json({ query: { search: [{ pageid: 42, title: "Пчёлы", snippet: "<span>Насекомые</span>" }] } });
+  });
+  f.env.AI = {
+    async run(model, { messages }) {
+      assert.match(messages.at(-1).content, /Насекомые/);
+      return { response: "См. источник [1]." };
+    },
+  };
+  const calls = await f.sendMessage(11, "/research Пчёлы");
+  assert.match(calls[0].body.text, /https:\/\/ru.wikipedia.org\/\?curid=42/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 0);
 });
