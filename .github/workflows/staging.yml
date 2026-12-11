@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-reliable'
+    if: github.ref == 'refs/heads/fix/telegram-voice'
     runs-on: ubuntu-latest
     environment: staging
     env:
