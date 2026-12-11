@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-first-use'
+    if: github.ref == 'refs/heads/feat/telegram-reliable'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -28,7 +28,7 @@ jobs:
       - name: Run tests (no Cloudflare credentials)
         run: npm test
 
-      - name: Generate isolated staging configuration for reminders
+      - name: Generate isolated staging configuration for background jobs
         shell: bash
         env:
           STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
@@ -41,13 +41,14 @@ jobs:
               id === '00000000-0000-0000-0000-000000000000') {
             throw Error('A valid staging D1 ID is required in GitHub Environment staging');
           }
-          // Stage-only reminder trigger. The production config and migrations stay separate.
+          // Stage-only background trigger. The production config and migrations stay separate.
           fs.writeFileSync('wrangler.staging.generated.toml',
             'name = "robotcyb-zero-staging"\n' +
             'main = "src/worker.js"\n' +
             'compatibility_date = "2026-12-10"\n' +
             'keep_vars = true\n' +
             '\n[triggers]\ncrons = ["* * * * *"]\n' +
+            '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n' +
             '\n[ai]\nbinding = "AI"\n' +
             '\n[[d1_databases]]\n' +
             'binding = "DB"\n' +
