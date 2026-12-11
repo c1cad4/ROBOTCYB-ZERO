@@ -166,3 +166,21 @@ test("planned AI commands disclose unavailable functionality instead of pretendi
   assert.match(calls[0].body.text, /не доступна/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
 });
+
+test("AI commands pass only the prompt to Workers AI and create no cases", async (t) => {
+  const f = fixture(t);
+  const modelCalls = [];
+  f.env.AI = {
+    async run(model, options) {
+      modelCalls.push({ model, options });
+      return { response: "Готовый ответ" };
+    },
+  };
+  for (const command of ["/chat", "/research", "/create"]) {
+    const calls = await f.sendMessage(11, command + "@robotcyb_bot Пример текста");
+    assert.equal(calls[0].body.text, "Готовый ответ");
+  }
+  assert.equal(modelCalls.length, 3);
+  assert.deepEqual(modelCalls[0].options.messages[1], { role: "user", content: "Пример текста" });
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});

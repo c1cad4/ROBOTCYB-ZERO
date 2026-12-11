@@ -9,6 +9,7 @@ concurrency:
 
 jobs:
   staging:
+    if: github.ref == 'refs/heads/feat/telegram-ai-pilot'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -17,7 +18,6 @@ jobs:
       - name: Checkout the audited pilot code
         uses: actions/checkout@v4
         with:
-          ref: fix/privacy-export-delete-pilot
           persist-credentials: false
 
       - name: Use Node.js 24
@@ -46,6 +46,8 @@ jobs:
             'name = "robotcyb-zero-staging"\n' +
             'main = "src/worker.js"\n' +
             'compatibility_date = "2026-12-10"\n' +
+            'keep_vars = true\n' +
+            '\n[ai]\nbinding = "AI"\n' +
             '\n[[d1_databases]]\n' +
             'binding = "DB"\n' +
             'database_name = "robotcyb-zero-staging"\n' +
