@@ -296,3 +296,14 @@ test("first start opens chat and leaving assignments resumes the previous contex
   assert.deepEqual(input, [["Привет"], ["Привет", "Ты помнишь прошлое сообщение?"]]);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialogs").get().n, 1);
 });
+
+test("RobotCYB and Cyb comparison covers both projects even if AI is down", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() { throw new Error("unavailable"); } };
+  await f.sendMessage(11, "/start");
+  const reply = (await f.sendMessage(11, "в чем отличаеться robotcyb от cyb"))[0].body.text;
+  assert.match(reply, /RobotCYB — разум, CicadaFarm — тело/);
+  assert.match(reply, /Cyb — цифровой робот и клиент команды Cyberia/);
+  assert.match(reply, /Главное различие/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 1);
+});
