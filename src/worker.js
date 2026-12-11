@@ -1,3 +1,4 @@
+import { mediaJobs, mediaUpdate } from "./media-jobs.js";
 import { audioBase64, everydayStore, noteText, parseReminder, pricePerKg, telegramFile, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
@@ -33,13 +34,14 @@ const copy = {
     taskReady: "📋 Поручения. Напиши, что нужно сделать, или перешли сообщение. Покажу карточку, которую можно сохранить.",
     chatTitle: "Диалог",
     welcome: "🟢 RobotCYB\n\nПривет! Я RobotCYB. Помогу разобраться с вопросом, придумать текст или сохранить поручение.",
-    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые и PDF обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Сообщения Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые и PDF обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Очередь временно хранит данные для получения файла. После обработки удаляет их, оставляя статус задания до 48 часов. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
     deleting: "Вы хотите безвозвратно удалить все диалоги, черновики, дела, записи и напоминания ROBOTCYB ZERO из активной базы? Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
     erase: "Подтвердить удаление всех данных",
     erased: "Удаление данных ROBOTCYB ZERO выполнено. Удалено записей: ",
+    eraseBusy: "Файл ещё обрабатывается. Повтори подтверждение удаления через минуту.",
     eraseUnavailable: "Запрос устарел или уже выполнен. Для нового запроса отправьте /delete_data.",
     researchUnavailable: "Поиск по Википедии сейчас недоступен. Попробуйте позже.",
     researchEmpty: "По этому запросу в Википедии ничего не найдено. Попробуйте другие ключевые слова.",
@@ -87,13 +89,14 @@ const copy = {
     taskReady: "📋 Assignments. Type what needs to be done or forward a message. You can save the card I show you.",
     chatTitle: "Conversation",
     welcome: "🟢 RobotCYB\n\nHi, I’m RobotCYB. Ask a question, draft something, or save an assignment. Forward a text message to turn it into an assignment card.",
-    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages and PDFs. Confirmed notes, documents, journal entries and reminders are saved in D1. Telegram messages are managed separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages and PDFs. Confirmed notes, documents, journal entries and reminders are saved in D1. File retrieval data is queued temporarily. After processing, only the job status is kept for up to 48 hours. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
     deleting: "Permanently delete all your ROBOTCYB ZERO conversations, drafts, saved cases, notes and reminders from the active database? Telegram chat messages and third-party backups will not be deleted.",
     erase: "Confirm deletion of all my data",
     erased: "ROBOTCYB ZERO data erasure completed. Deleted cases: ",
+    eraseBusy: "A file is still processing. Confirm deletion again in a minute.",
     eraseUnavailable: "This request expired or was already completed. Send /delete_data to request again.",
     researchUnavailable: "Wikipedia search is temporarily unavailable. Try again later.",
     researchEmpty: "Wikipedia returned no results. Try different keywords.",
@@ -297,6 +300,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const wipe = /^erase:([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (wipe) {
     const result = await store.confirmDeletion(query.from.id, wipe[1], now);
+    if (result.busy) return render(t.eraseBusy, [[button(t.erase, query.data), button(t.cancel, "abort-delete")]]);
     return render(result.authorized ? t.erased + result.removed : t.eraseUnavailable,
       [[button(t.continue, "list")]]);
   }
@@ -458,6 +462,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       const result = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: audioBase64(buffer) });
       transcript = typeof result.text === "string" ? result.text.trim() : "";
     } catch {
+      console.warn("media_stage_failed", { kind: "voice", stage: "transcription" });
       return render("Не удалось распознать голосовое. Можно отправить текст.");
     }
     if (!transcript) return render("Не удалось разобрать речь. Попробуй записать ещё раз.");
@@ -473,6 +478,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       if (message.document.file_size > 4_000_000) return render("Документ должен быть не больше 4 МБ.");
       content = await documentText(env, message.document);
     } catch {
+      console.warn("media_stage_failed", { kind: "document", stage: "extraction" });
       return render("Не удалось извлечь текст. Попробуй отправить TXT или PDF с текстовым слоем.");
     }
     if (content === null) return render("Можно отправить PDF, TXT, Markdown или CSV.");
@@ -539,6 +545,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
           cases,
           ...await dialogs.exportAll(message.from.id),
           saved_materials: await everydayStore(env.DB).exportAll(message.from.id),
+          media_jobs: await mediaJobs(env.DB).exportAll(message.from.id),
         }, null, 2);
         // Keep the entire export private; never publish files on a public URL.
         if (new TextEncoder().encode(document).length > 8 * 1024 * 1024) {
@@ -617,7 +624,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const query = update?.callback_query;
   const message = query ? query.message : update?.message;
   const user = query ? query.from : message?.from;
-  const allowed = (env.PILOT_USER_IDS ?? "").split(",").map((id) => id.trim());
+  const allowed = pilotAllowlist(env);
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
       || message.chat.id !== user.id) {
     // Do not process inline or group data in this private-chat-only pilot.
@@ -652,8 +659,79 @@ async function deliverReminders(env, now) {
   }));
 }
 
+function pilotAllowlist(env) {
+  return (env.PILOT_USER_IDS ?? "").split(",").map((id) => id.trim());
+}
+
+async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
+  const job = await jobs.claim(owner, messageId, clock());
+  if (!job) return;
+  if (!pilotAllowlist(env).includes(String(owner))) {
+    await jobs.finish(job, "failed");
+    return;
+  }
+
+  const started = clock();
+  const api = telegram(env.TELEGRAM_BOT_TOKEN);
+  let firstResponse = null;
+  const guardedApi = async (method, body) => {
+    if (!await jobs.active(job)) return;
+    await api(method, body);
+    if (method === "sendMessage" && firstResponse === null) firstResponse = clock() - job.created_at;
+  };
+
+  let outcome = "done";
+  try {
+    await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
+    await jobs.finish(job, "done");
+  } catch {
+    outcome = job.attempts >= 3 ? "failed" : "retry";
+    if (outcome === "failed") {
+      const ru = /^ru(?:-|$)/iu.test(JSON.parse(job.payload).from.language_code ?? "");
+      await guardedApi("sendMessage", {
+        chat_id: owner,
+        text: ru ? "Не удалось обработать файл. Попробуй отправить его ещё раз." :
+          "I could not process the file. Try sending it again.",
+      }).catch(() => {});
+    }
+    await jobs.retry(job, clock());
+  }
+  console.info("media_job", {
+    kind: job.kind, outcome, attempts: job.attempts,
+    waiting_ms: started - job.created_at, processing_ms: clock() - started,
+    first_reply_ms: firstResponse,
+  });
+}
+
+async function drainMedia(env, now) {
+  const jobs = mediaJobs(env.DB);
+  await jobs.sweep(now);
+  const ready = await jobs.ready(now);
+  await Promise.allSettled(ready.map((job) => processMedia(env, jobs, job.owner_id, job.message_id)));
+}
+
+async function acceptMedia(env, queued, ctx, now) {
+  const { message, kind } = queued;
+  const jobs = mediaJobs(env.DB);
+  const state = await jobs.enqueue(message, kind, now);
+  if (state === "duplicate") return;
+
+  const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "");
+  const api = telegram(env.TELEGRAM_BOT_TOKEN);
+  const busy = state === "busy";
+  const text = busy
+    ? (ru ? "Сейчас много файлов в обработке. Пришли файл чуть позже." : "The file queue is busy. Please resend your file in a moment.")
+    : (ru ? "Файл получил. Обрабатываю…" : "File received. Processing…");
+  const work = (async () => {
+    await api("sendMessage", { chat_id: message.from.id, text }).catch(() => {});
+    if (!busy) await processMedia(env, jobs, message.from.id, message.message_id);
+  })();
+  if (ctx) ctx.waitUntil(work);
+  else await work;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (path === "/health" && request.method === "GET") return new Response("ok");
     if (path !== "/telegram") return new Response(null, { status: 404 });
@@ -671,7 +749,10 @@ export default {
       return new Response(null, { status: 400 });
     }
     try {
-      await handleUpdate(update, env);
+      const now = Date.now();
+      const queued = mediaUpdate(update, pilotAllowlist(env));
+      if (queued) await acceptMedia(env, queued, ctx, now);
+      else await handleUpdate(update, env, undefined, now);
       return new Response("ok");
     } catch (error) {
       const headers = Number.isSafeInteger(error.retryAfter) ? { "Retry-After": String(error.retryAfter) } : {};
@@ -680,7 +761,10 @@ export default {
   },
   scheduled(event, env, ctx) {
     if (event.cron === "* * * * *") {
-      ctx.waitUntil(deliverReminders(env, event.scheduledTime));
+      ctx.waitUntil(Promise.all([
+        deliverReminders(env, event.scheduledTime),
+        drainMedia(env, event.scheduledTime),
+      ]));
       return;
     }
     ctx.waitUntil(Promise.all([
