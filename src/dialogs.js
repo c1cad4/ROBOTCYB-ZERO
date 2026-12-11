@@ -6,9 +6,17 @@ export function dialogStore(db) {
       return bind("SELECT id, title FROM dialogs WHERE owner_id = ? AND active = 1", owner).first();
     },
     async list(owner) {
-      return (await bind(
-        "SELECT id, title FROM dialogs WHERE owner_id = ? ORDER BY created_at DESC, id LIMIT 15", owner,
-      ).all()).results;
+      const { results } = await bind(
+        `SELECT d.id, d.title, (SELECT t.prompt FROM dialog_turns t
+           WHERE t.owner_id = d.owner_id AND t.dialog_id = d.id ORDER BY t.message_id LIMIT 1) AS first_prompt
+         FROM dialogs d WHERE d.owner_id = ? ORDER BY d.created_at DESC, d.id LIMIT 15`, owner,
+      ).all();
+      return results.map(({ id, title, first_prompt }) => {
+        const words = first_prompt?.replace(/\s+/gu, " ").trim();
+        if (!words) return { id, title };
+        const characters = Array.from(words);
+        return { id, title: characters.length > 42 ? characters.slice(0, 41).join("") + "…" : words };
+      });
     },
     async create(owner, title, now) {
       const id = crypto.randomUUID();
