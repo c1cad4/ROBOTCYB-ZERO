@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { handleUpdate } from "../src/worker.js";
+import worker, { handleUpdate } from "../src/worker.js";
 import { deletionRequestLifetimeMs } from "../src/cases.js";
 
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -327,4 +327,76 @@ test("plain replies have no buttons and only the plan owner can turn a plan into
   assert.match(draft.body.text, /Черновик дела/);
   await f.click(11, action[0].callback_data);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 1);
+});
+
+test("everyday actions require confirmation and are isolated by user", async (t) => {
+  const f = fixture(t);
+  const draft = (await f.sendMessage(11, "Запомни: пшеница стоит 1350 рублей"))[0].body;
+  const save = draft.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match((await f.sendMessage(11, "/ask пшеница"))[0].body.text, /Не нашёл/);
+  await f.click(12, save);
+  assert.match((await f.sendMessage(11, "/ask пшеница"))[0].body.text, /Не нашёл/);
+  await f.click(11, save);
+  assert.match((await f.sendMessage(11, "/ask пшеница"))[0].body.text, /1350 рублей/);
+  assert.match((await f.sendMessage(12, "/ask пшеница"))[0].body.text, /Не нашёл/);
+
+  const log = (await f.sendMessage(11, "Запиши в журнал: собрал 15 яиц"))[0].body;
+  await f.click(11, log.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await f.sendMessage(11, "/journal"))[0].body.text, /в записях: 15/);
+
+  const pending = (await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи"))[0].body;
+  assert.match(pending.text, /09:00.*Владивосток/);
+  await f.click(11, pending.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 3);
+
+  const exported = await f.sendMessage(11, "/export_data");
+  assert.equal(JSON.parse(await exported[0].body.document.text()).saved_materials.length, 3);
+  const erase = (await f.sendMessage(11, "/delete_data"))[0].body;
+  await f.click(11, erase.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n, 0);
+});
+
+test("voice can propose a note and documents expose only confirmed text", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "file/input.ogg", file_size: 4 } });
+    return new Response("тест документа");
+  });
+  f.env.AI = {
+    async run(model, payload) {
+      assert.match(model, /whisper/);
+      assert.ok(payload.audio.length > 0);
+      return { text: "Запомни: новый корм" };
+    },
+  };
+  const voice = await f.sendMessage(11, "", { voice: { file_id: "voice", duration: 3 } });
+  assert.match(voice[0].body.text, /🎙/);
+  assert.match(voice[1].body.text, /новый корм/);
+  const document = (await f.sendMessage(11, "", { document: { file_id: "doc", file_name: "корм.txt" } }))[0].body;
+  assert.match(document.text, /тест документа/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 0);
+});
+
+test("scheduled delivery sends a confirmed reminder once and ignores drafts", async (t) => {
+  const f = fixture(t);
+  const draft = (await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи"))[0].body;
+  await f.click(11, draft.reply_markup.inline_keyboard[0][0].callback_data);
+  await f.sendMessage(11, "Напомни завтра в 09:00 купить корм");
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.match(url, /sendMessage$/);
+    calls.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  });
+  const due = f.sqlite.prepare("SELECT due_at FROM everyday_items WHERE state = 'saved'").get().due_at;
+  const tick = async (now) => {
+    let pending;
+    worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { pending = task; } });
+    await pending;
+  };
+  await tick(due - 60_000);
+  assert.equal(calls.length, 0);
+  await tick(due);
+  await tick(due + 60_000);
+  assert.deepEqual(calls, [{ chat_id: 11, text: "🔔 проверить ульи" }]);
 });
