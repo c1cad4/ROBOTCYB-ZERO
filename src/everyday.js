@@ -32,6 +32,28 @@ export function parseReminder(input, now) {
   return due > now ? { due, task: task.trim() } : null;
 }
 
+export function noteText(message) {
+  const beginning = /^(?:запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(message);
+  if (beginning) return beginning[1].trim();
+  const ending = /^(.+?)[.!?,;:\n]+\s*запомни(?:\s+(?:это|цену|покупку))?[.!]?$/isu.exec(message);
+  return ending?.[1].trim() ?? "";
+}
+
+export function pricePerKg(text) {
+  const weights = [...text.matchAll(/(?:^|\s)(\d+(?:[.,]\d{1,2})?)\s*кг(?=[\s,.!?:;]|$)/giu)];
+  const costs = [...text.matchAll(/(?:^|\s)(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)(?:([.,]\d{1,2}))?\s*(?:₽|руб(?:лей|ля|ль|\.)?|р\.)(?=[\s,.!?:;]|$)/giu)];
+  if (weights.length !== 1 || costs.length !== 1 || /(?:за|на|в)\s*(?:1\s*)?кг|₽\s*\/\s*кг/iu.test(text)) return null;
+  const weight = Number(weights[0][1].replace(",", "."));
+  const cost = Number((costs[0][1].replace(/\s/gu, "") + (costs[0][2] ?? "")).replace(",", "."));
+  if (!(weight > 0) || !(cost > 0) || !Number.isFinite(cost / weight) || cost > 1e9) return null;
+  const format = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+  return `${format.format(cost / weight)} ₽/кг (${format.format(cost)} ₽ за ${format.format(weight)} кг)`;
+}
+
+function searchWord(word) {
+  return /^[а-яё]{6,}$/u.test(word) ? word.replace(/(?:ами|ями|ому|ему|ою|ой|ая|ую|[аяуыоеие])$/u, "") : word;
+}
+
 export function everydayStore(db) {
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
   return {
@@ -57,8 +79,8 @@ export function everydayStore(db) {
     },
     async search(owner, input) {
       const words = [...new Set(input.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
-        .filter((word) => !["что", "как", "где", "это", "мне", "найди", "сколько", "покажи"].includes(word))
-        .slice(0, 8);
+        .filter((word) => !["что", "как", "где", "это", "мне", "найди", "сколько", "покажи", "унас", "стоит", "стоил", "стоила", "стоили", "стоило", "цена", "цену", "купили", "заплатили"].includes(word))
+        .map(searchWord).slice(0, 8);
       if (!words.length) return [];
       const rows = (await q(`SELECT id, title, content, kind, created_at FROM everyday_items
         WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal')
