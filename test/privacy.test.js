@@ -263,11 +263,36 @@ test("home offers chat, examples and knowledge, and lists chats by first questio
   const ideas = await f.click(11, "help:ideas");
   assert.match(ideas.at(-1).body.text, /Цикада Фермы/);
   const knowledge = await f.click(11, "help:knowledge");
-  assert.match(knowledge.at(-1).body.text, /\/knowledge cicadafarm/);
+  assert.equal(knowledge.at(-1).body.reply_markup.inline_keyboard[0][1].callback_data, "kb:cicadafarm");
+  const farm = await f.click(11, "kb:cicadafarm");
+  assert.match(farm.at(-1).body.text, /Цикада Ферма/);
   await f.click(11, "mode:chat");
   await f.sendMessage(11, "Как подготовить пчёл к зиме?");
   const dialogs = await f.click(11, "mode:list");
   assert.equal(dialogs.at(-1).body.reply_markup.inline_keyboard[0][0].text, "Как подготовить пчёл к зиме?");
   const resumed = await f.click(11, "home");
   assert.match(resumed.at(-1).body.text, /Сейчас открыт ИИ-чат/);
+});
+
+
+test("first start opens chat and leaving assignments resumes the previous context", async (t) => {
+  const f = fixture(t);
+  const input = [];
+  f.env.AI = {
+    async run(model, { messages }) {
+      input.push(messages.filter((message) => message.role === "user").map((message) => message.content));
+      return { response: "Тестовый ответ" };
+    },
+  };
+  const home = await f.sendMessage(11, "/start");
+  assert.match(home[0].body.text, /Сейчас открыт ИИ-чат/);
+  const reply = await f.sendMessage(11, "Привет");
+  assert.equal(reply[0].body.text, "Тестовый ответ");
+  await f.click(11, "mode:tasks");
+  await f.sendMessage(11, "/start");
+  assert.match((await f.sendMessage(11, "Купить корм"))[0].body.text, /Черновик дела/);
+  await f.click(11, "mode:chat");
+  await f.sendMessage(11, "Ты помнишь прошлое сообщение?");
+  assert.deepEqual(input, [["Привет"], ["Привет", "Ты помнишь прошлое сообщение?"]]);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialogs").get().n, 1);
 });
