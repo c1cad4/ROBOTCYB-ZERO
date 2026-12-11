@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-everyday'
+    if: github.ref == 'refs/heads/feat/telegram-first-use'
     runs-on: ubuntu-latest
     environment: staging
     env:
