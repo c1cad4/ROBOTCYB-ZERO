@@ -248,7 +248,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
       messages: [
-        { role: "system", content: "You are ROBOTCYB ZERO. Respond in the user's language. " + aiInstructions[command] },
+        { role: "system", content: "Your public name is RobotCYB. If asked who you are, identify yourself as RobotCYB (in Russian: «Я RobotCYB»). Write the name exactly as RobotCYB. Respond in the user's language. " + aiInstructions[command] },
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
           { role: "assistant", content: turn.answer },
