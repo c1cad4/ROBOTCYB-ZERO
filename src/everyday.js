@@ -1,0 +1,127 @@
+const dayMs = 86_400_000;
+const timezoneOffset = 10 * 3_600_000;
+export const userTimezone = "Asia/Vladivostok";
+const weekdays = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"];
+
+export function parseReminder(input, now) {
+  const match = /^(?:(\d{2})\.(\d{2})\.(\d{4})|(?:в\s+)?(сегодня|завтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье))\s+(?:в\s+)?(\d{1,2}):(\d{2})\s+(.+)$/iu.exec(input);
+  if (!match) return null;
+  const [, day, month, year, relative, hours, minutes, task] = match;
+  const hour = Number(hours);
+  const minute = Number(minutes);
+  if (hour > 23 || minute > 59) return null;
+
+  const local = new Date(now + timezoneOffset);
+  let midnight;
+  if (relative) {
+    midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+    const dateWord = relative.toLowerCase();
+    if (dateWord === "завтра") midnight += dayMs;
+    else if (dateWord !== "сегодня") {
+      const days = (weekdays.indexOf(dateWord) - local.getUTCDay() + 7) % 7;
+      midnight += days * dayMs;
+      if (!days && midnight + (hour * 60 + minute) * 60_000 - timezoneOffset <= now) midnight += 7 * dayMs;
+    }
+  } else {
+    midnight = Date.UTC(Number(year), Number(month) - 1, Number(day));
+    const date = new Date(midnight);
+    if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 ||
+        date.getUTCDate() !== Number(day)) return null;
+  }
+  const due = midnight + (hour * 60 + minute) * 60_000 - timezoneOffset;
+  return due > now ? { due, task: task.trim() } : null;
+}
+
+export function everydayStore(db) {
+  const q = (sql, ...args) => db.prepare(sql).bind(...args);
+  return {
+    async draft(owner, message, kind, title, content, now, due = null) {
+      await q(`INSERT INTO everyday_items
+        (id, owner_id, message_id, kind, title, content, state, created_at, due_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?) ON CONFLICT(owner_id, message_id, kind) DO NOTHING`,
+        crypto.randomUUID(), owner, message, kind, title, content, now, due).run();
+      return q("SELECT * FROM everyday_items WHERE owner_id = ? AND message_id = ? AND kind = ?", owner, message, kind).first();
+    },
+    async save(owner, id, now) {
+      await q(`UPDATE everyday_items SET state = 'saved' WHERE owner_id = ? AND id = ?
+        AND state = 'draft' AND (due_at IS NULL OR due_at > ?)`, owner, id, now).run();
+      return q("SELECT * FROM everyday_items WHERE owner_id = ? AND id = ? AND state IN ('saved','sent')", owner, id).first();
+    },
+    cancel(owner, id) {
+      return q("DELETE FROM everyday_items WHERE owner_id = ? AND id = ? AND state = 'draft'", owner, id).run();
+    },
+    async journal(owner, now) {
+      return (await q(`SELECT title, content, created_at FROM everyday_items
+        WHERE owner_id = ? AND kind = 'journal' AND state = 'saved' AND created_at >= ?
+        ORDER BY created_at DESC LIMIT 50`, owner, now - 7 * dayMs).all()).results;
+    },
+    async search(owner, input) {
+      const words = [...new Set(input.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
+        .filter((word) => !["что", "как", "где", "это", "мне", "найди", "сколько", "покажи"].includes(word))
+        .slice(0, 8);
+      if (!words.length) return [];
+      const rows = (await q(`SELECT id, title, content, kind, created_at FROM everyday_items
+        WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal')
+        ORDER BY created_at DESC LIMIT 100`, owner).all()).results;
+      return rows.map((row) => {
+        const source = (row.title + "\n" + row.content).toLowerCase();
+        const matches = words.map((word) => source.indexOf(word)).filter((index) => index >= 0);
+        const first = Math.max(0, Math.min(...matches) - row.title.length - 200);
+        return { row, first, score: matches.length };
+      }).filter(({ score }) => score).sort((a, b) => b.score - a.score).slice(0, 4)
+        .map(({ row, first }) => ({ ...row, content: row.content.slice(first, first + 1_800) }));
+    },
+    async exportAll(owner) {
+      const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at
+        FROM everyday_items WHERE owner_id = ? ORDER BY created_at, id LIMIT 5001`, owner).all();
+      if (results.length > 5000) throw new Error("Export exceeds safe item limit");
+      return results;
+    },
+    async due(now) {
+      return (await q(`SELECT id, owner_id, content FROM everyday_items WHERE kind = 'reminder'
+        AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
+        ORDER BY due_at LIMIT 20`, now, now).all()).results;
+    },
+    async claim(id, now) {
+      const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved'
+        AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now).run();
+      return Boolean(meta.changes);
+    },
+    sent(id) {
+      return q("UPDATE everyday_items SET state = 'sent', lease_until = NULL WHERE id = ?", id).run();
+    },
+  };
+}
+
+export async function telegramFile(token, id, limit) {
+  const api = "https://api.telegram.org";
+  const meta = await fetch(api + "/bot" + token + "/getFile", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file_id: id }),
+    redirect: "error",
+    signal: AbortSignal.timeout(8_000),
+  });
+  const result = await meta.json();
+  const file = result.result;
+  if (!meta.ok || !result.ok || !file?.file_path ||
+      !/^[a-z0-9_/-]+\.[a-z0-9]+$/iu.test(file.file_path) || file.file_size > limit) {
+    throw new Error("Telegram file unavailable");
+  }
+  const response = await fetch(api + "/file/bot" + token + "/" + file.file_path, {
+    redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok || Number(response.headers.get("content-length")) > limit) throw new Error("File unavailable");
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > limit) throw new Error("File is too large");
+  return buffer;
+}
+
+export function audioBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 8_192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8_192));
+  }
+  return btoa(binary);
+}
