@@ -252,3 +252,22 @@ test("project knowledge uses sourced cards and supplies context to RobotCYB", as
   const chat = await f.sendMessage(11, "/chat Что такое Цикада Ферма?");
   assert.equal(chat[0].body.text, "Цикада Ферма");
 });
+
+test("home offers chat, examples and knowledge, and lists chats by first question", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() { return { response: "Ответ" }; } };
+  const home = await f.sendMessage(11, "/start");
+  const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
+  assert.deepEqual(actions, ["mode:chat", "help:ideas", "mode:list", "help:research",
+    "mode:tasks", "list", "help:knowledge"]);
+  const ideas = await f.click(11, "help:ideas");
+  assert.match(ideas.at(-1).body.text, /Цикада Фермы/);
+  const knowledge = await f.click(11, "help:knowledge");
+  assert.match(knowledge.at(-1).body.text, /\/knowledge cicadafarm/);
+  await f.click(11, "mode:chat");
+  await f.sendMessage(11, "Как подготовить пчёл к зиме?");
+  const dialogs = await f.click(11, "mode:list");
+  assert.equal(dialogs.at(-1).body.reply_markup.inline_keyboard[0][0].text, "Как подготовить пчёл к зиме?");
+  const resumed = await f.click(11, "home");
+  assert.match(resumed.at(-1).body.text, /Сейчас открыт ИИ-чат/);
+});
