@@ -8,7 +8,7 @@ import { deletionRequestLifetimeMs } from "../src/cases.js";
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -22,6 +22,7 @@ function fixture(t) {
         return {
           bind(...args) {
             return {
+              readOnly: /^SELECT /u.test(sql.trim()),
               first: async () => statement.get(...args),
               all: async () => ({ results: statement.all(...args) }),
               run: async () => ({ meta: statement.run(...args) }),
@@ -33,7 +34,7 @@ function fixture(t) {
         sqlite.exec("BEGIN");
         try {
           const result = [];
-          for (const statement of statements) result.push(await statement.run());
+          for (const statement of statements) result.push(await (statement.readOnly ? statement.all() : statement.run()));
           sqlite.exec("COMMIT");
           return result;
         } catch (error) {
@@ -176,11 +177,154 @@ test("AI commands pass only the prompt to Workers AI and create no cases", async
       return { response: "Готовый ответ" };
     },
   };
-  for (const command of ["/chat", "/research", "/create"]) {
+  for (const command of ["/chat", "/create"]) {
     const calls = await f.sendMessage(11, command + "@robotcyb_bot Пример текста");
     assert.equal(calls[0].body.text, "Готовый ответ");
   }
-  assert.equal(modelCalls.length, 3);
+  assert.equal(modelCalls.length, 2);
   assert.deepEqual(modelCalls[0].options.messages[1], { role: "user", content: "Пример текста" });
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+});
+
+test("dialog context is scoped, exported and erased with its owner", async (t) => {
+  const f = fixture(t);
+  const prompts = [];
+  f.env.AI = {
+    async run(model, { messages }) {
+      prompts.push(messages.filter((message) => message.role === "user").map((message) => message.content));
+      return { response: "Ответ" };
+    },
+  };
+  await f.sendMessage(11, "/chat");
+  await f.sendMessage(11, "Первый вопрос");
+  await f.sendMessage(11, "Уточнение");
+  const original = f.sqlite.prepare("SELECT id FROM dialogs WHERE owner_id = 11 AND active = 1").get().id;
+  await f.sendMessage(11, "/new");
+  await f.sendMessage(11, "Другой диалог");
+  await f.sendMessage(12, "/chat");
+  await f.click(12, "dialog:" + original);
+  await f.sendMessage(12, "Чужой пользователь");
+  assert.deepEqual(prompts, [["Первый вопрос"], ["Первый вопрос", "Уточнение"],
+    ["Другой диалог"], ["Чужой пользователь"]]);
+
+  const exported = await f.sendMessage(11, "/export_data");
+  const data = JSON.parse(await exported[0].body.document.text());
+  assert.equal(data.dialogs.length, 2);
+  assert.equal(data.dialog_turns.length, 3);
+
+  const deletion = await f.sendMessage(11, "/delete_data");
+  await f.click(11, deletion[0].body.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.deepEqual(f.sqlite.prepare("SELECT owner_id FROM dialog_turns").all().map(row => row.owner_id), [12]);
+});
+
+
+test("research presents links from search results and never persists the query", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url.origin, "https://ru.wikipedia.org");
+    assert.equal(url.searchParams.get("srsearch"), "Пчёлы");
+    return Response.json({ query: { search: [{ pageid: 42, title: "Пчёлы", snippet: "<span>Насекомые</span>" }] } });
+  });
+  f.env.AI = {
+    async run(model, { messages }) {
+      assert.match(messages.at(-1).content, /Насекомые/);
+      return { response: "См. источник [1]." };
+    },
+  };
+  const calls = await f.sendMessage(11, "/research Пчёлы");
+  assert.match(calls[0].body.text, /https:\/\/ru.wikipedia.org\/\?curid=42/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 0);
+});
+
+test("project knowledge uses sourced cards and supplies context to RobotCYB", async (t) => {
+  const f = fixture(t);
+  const card = await f.sendMessage(11, "/knowledge mastercyb");
+  assert.match(card[0].body.text, /https:\/\/github.com\/cyberia-to\/cyb\/releases/);
+  const catalog = await f.sendMessage(11, "/knowledge");
+  assert.match(catalog[0].body.text, /cicadafarm/);
+  f.env.AI = {
+    async run(model, { messages }) {
+      assert.match(messages[0].content, /CicadaFarm is associated/);
+      assert.match(messages[0].content, /Future plans/);
+      return { response: "Цикада Ферма" };
+    },
+  };
+  const chat = await f.sendMessage(11, "/chat Что такое Цикада Ферма?");
+  assert.equal(chat[0].body.text, "Цикада Ферма");
+});
+
+test("home offers chat, examples and knowledge, and lists chats by first question", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() { return { response: "Ответ" }; } };
+  const home = await f.sendMessage(11, "/start");
+  const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
+  assert.deepEqual(actions, ["mode:chat", "help:ideas", "mode:list", "help:research",
+    "mode:tasks", "list", "help:knowledge"]);
+  const ideas = await f.click(11, "help:ideas");
+  assert.match(ideas.at(-1).body.text, /Цикада Фермы/);
+  const knowledge = await f.click(11, "help:knowledge");
+  assert.equal(knowledge.at(-1).body.reply_markup.inline_keyboard[0][1].callback_data, "kb:cicadafarm");
+  const farm = await f.click(11, "kb:cicadafarm");
+  assert.match(farm.at(-1).body.text, /Цикада Ферма/);
+  await f.click(11, "mode:chat");
+  await f.sendMessage(11, "Как подготовить пчёл к зиме?");
+  const dialogs = await f.click(11, "mode:list");
+  assert.equal(dialogs.at(-1).body.reply_markup.inline_keyboard[0][0].text, "Как подготовить пчёл к зиме?");
+  const resumed = await f.click(11, "home");
+  assert.match(resumed.at(-1).body.text, /Сейчас открыт ИИ-чат/);
+});
+
+
+test("first start opens chat and leaving assignments resumes the previous context", async (t) => {
+  const f = fixture(t);
+  const input = [];
+  f.env.AI = {
+    async run(model, { messages }) {
+      input.push(messages.filter((message) => message.role === "user").map((message) => message.content));
+      return { response: "Тестовый ответ" };
+    },
+  };
+  const home = await f.sendMessage(11, "/start");
+  assert.match(home[0].body.text, /Сейчас открыт ИИ-чат/);
+  const reply = await f.sendMessage(11, "Привет");
+  assert.equal(reply[0].body.text, "Тестовый ответ");
+  await f.click(11, "mode:tasks");
+  await f.sendMessage(11, "/start");
+  assert.match((await f.sendMessage(11, "Купить корм"))[0].body.text, /Черновик дела/);
+  await f.click(11, "mode:chat");
+  await f.sendMessage(11, "Ты помнишь прошлое сообщение?");
+  assert.deepEqual(input, [["Привет"], ["Привет", "Ты помнишь прошлое сообщение?"]]);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialogs").get().n, 1);
+});
+
+test("RobotCYB and Cyb comparison covers both projects even if AI is down", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() { throw new Error("unavailable"); } };
+  await f.sendMessage(11, "/start");
+  const reply = (await f.sendMessage(11, "в чем отличаеться robotcyb от cyb"))[0].body.text;
+  assert.match(reply, /RobotCYB — разум, CicadaFarm — тело/);
+  assert.match(reply, /Cyb — цифровой робот и клиент команды Cyberia/);
+  assert.match(reply, /Главное различие/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 1);
+});
+
+test("plain replies have no buttons and only the plan owner can turn a plan into a draft", async (t) => {
+  const f = fixture(t);
+  let answer = "Привет!";
+  f.env.AI = { async run() { return { response: answer }; } };
+  await f.sendMessage(11, "/start");
+  const plain = (await f.sendMessage(11, "Привет"))[0].body;
+  assert.deepEqual(plain.reply_markup.inline_keyboard, []);
+  answer = "1. Проверить корм\n2. Подготовить воду";
+  const plan = (await f.sendMessage(11, "Составь план"))[0].body;
+  const action = plan.reply_markup.inline_keyboard.flat();
+  assert.equal(action.length, 1);
+  assert.equal(action[0].text, "Сделать поручением");
+  await f.click(12, action[0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+  const draft = (await f.click(11, action[0].callback_data)).at(-1);
+  assert.equal(draft.method, "sendMessage");
+  assert.match(draft.body.text, /Черновик дела/);
+  await f.click(11, action[0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 1);
 });

@@ -79,12 +79,18 @@ export function caseStore(db) {
                        WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
           ownerId, ownerId, token, now,
         ),
+        ...["dialog_turns", "dialogs"].map((table) => statement(
+          `DELETE FROM ${table} WHERE owner_id = ?
+           AND EXISTS (SELECT 1 FROM deletion_requests
+                       WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
+          ownerId, ownerId, token, now,
+        )),
         statement(
           "DELETE FROM deletion_requests WHERE owner_id = ? AND token = ? AND expires_at > ?",
           ownerId, token, now,
         ),
       ]);
-      return { authorized: Boolean(result[1]?.meta?.changes), removed: result[0]?.meta?.changes ?? 0 };
+      return { authorized: Boolean(result.at(-1)?.meta?.changes), removed: result[0]?.meta?.changes ?? 0 };
     },
     cancelDeletion(ownerId) {
       return statement("DELETE FROM deletion_requests WHERE owner_id = ?", ownerId).run();
