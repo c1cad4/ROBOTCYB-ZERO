@@ -13,6 +13,12 @@ const copy = {
     erase: "Подтвердить удаление всех данных",
     erased: "Удаление данных ROBOTCYB ZERO выполнено. Удалено записей: ",
     eraseUnavailable: "Запрос устарел или уже выполнен. Для нового запроса отправьте /delete_data.",
+    aiUsage: "Напишите команду и текст в одном сообщении. Пример: ",
+    aiExample: "Что нужно сделать в первую очередь?",
+    aiUnavailable: "Модель временно недоступна. Попробуйте позже.",
+    status: "ROBOTCYB ZERO работает. Поручения доступны через /tasks.",
+    aiOn: " ИИ-помощник подключён. Команды: /chat, /research, /create.",
+    aiOff: " ИИ-помощник пока отключён.",
     notReady: "Эта функция ещё не доступна в пилоте ROBOTCYB ZERO.",
     add: "Перешлите сообщение или введите текст поручения.",
     continue: "Продолжить", save: "Сохранить", cancel: "Отмена", back: "Назад",
@@ -34,6 +40,12 @@ const copy = {
     erase: "Confirm deletion of all my data",
     erased: "ROBOTCYB ZERO data erasure completed. Deleted cases: ",
     eraseUnavailable: "This request expired or was already completed. Send /delete_data to request again.",
+    aiUsage: "Send the command and your text in one message. Example: ",
+    aiExample: "What should I do first?",
+    aiUnavailable: "The model is temporarily unavailable. Try again later.",
+    status: "ROBOTCYB ZERO is running. Use /tasks to view your assignments.",
+    aiOn: " AI is connected. Commands: /chat, /research, /create.",
+    aiOff: " AI is currently disabled.",
     notReady: "This feature is not available in the ROBOTCYB ZERO pilot yet.",
     add: "Forward a message or enter an assignment.",
     continue: "Continue", save: "Save", cancel: "Cancel", back: "Back",
@@ -159,16 +171,44 @@ async function fromCallback(query, store, api, t, now) {
   }
 }
 
-async function fromMessage(message, store, api, t, now) {
+const aiInstructions = {
+  "/chat": "Answer the user's question or help them solve the problem.",
+  "/research": "Analyze the question. Distinguish facts, assumptions, and open questions. State that you have no live web access when verification is needed. Never invent sources.",
+  "/create": "Draft the content requested by the user. Deliver usable content, following their format and language.",
+};
+
+async function answerWithAI(command, prompt, env, render, t, listButton) {
+  if (!env.AI) return render(t.notReady, listButton);
+  if (!prompt) return render(t.aiUsage + command + " " + t.aiExample, listButton);
+  if (prompt.length > 3_400) return render(t.tooLong, listButton);
+
+  let answer;
+  try {
+    const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+      messages: [
+        { role: "system", content: "You are ROBOTCYB ZERO. Respond in the user's language. " + aiInstructions[command] },
+        { role: "user", content: prompt },
+      ],
+      max_tokens: 700,
+    });
+    answer = typeof result?.response === "string" ? result.response.trim() : "";
+  } catch {
+    return render(t.aiUnavailable, listButton);
+  }
+
+  return render(answer ? answer.slice(0, 3_900).replace(/[\uD800-\uDBFF]$/u, "") : t.aiUnavailable, listButton);
+}
+
+async function fromMessage(message, store, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin && /^\//u.test(source)) {
-    const command = source.split(/[\s@]/u, 1)[0];
+    const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
       case "/start":
       case "/help":
-        return render(t.welcome, listButton);
+        return render(t.welcome + (env.AI ? "\n\n" + t.aiOn.trim() : ""), listButton);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -197,17 +237,21 @@ async function fromMessage(message, store, api, t, now) {
         return render(t.deleting, [[button(t.erase, `erase:${token}`), button(t.cancel, "abort-delete")]]);
       }
       case "/cases":
+      case "/tasks":
+      case "/memory":
         return showList(render, await store.latest(message.from.id), t);
       case "/chat":
-      case "/services":
       case "/research":
-      case "/create":
-      case "/tasks":
+      case "/create": {
+        const prompt = source.replace(/^\S+\s*/u, "").trim();
+        return answerWithAI(command, prompt, env, render, t, listButton);
+      }
+      case "/status":
+        return render(t.status + (env.AI ? t.aiOn : t.aiOff), listButton);
+      case "/services":
       case "/agents":
-      case "/memory":
       case "/knowledge":
       case "/orders":
-      case "/status":
       case "/settings":
       case "/language":
       case "/support":
@@ -250,7 +294,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
   const store = caseStore(env.DB);
   if (query) return fromCallback(query, store, api, t, now);
-  return fromMessage(message, store, api, t, now);
+  return fromMessage(message, store, api, t, now, env);
 }
 
 export default {
