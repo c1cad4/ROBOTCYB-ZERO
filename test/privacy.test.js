@@ -256,7 +256,8 @@ test("project knowledge uses sourced cards and supplies context to RobotCYB", as
 test("home offers chat, examples and knowledge, and lists chats by first question", async (t) => {
   const f = fixture(t);
   f.env.AI = { async run() { return { response: "Ответ" }; } };
-  const home = await f.sendMessage(11, "/start");
+  await f.sendMessage(11, "/start");
+  const home = await f.sendMessage(11, "/menu");
   const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
   assert.deepEqual(actions, ["mode:chat", "help:ideas", "mode:list", "help:research",
     "mode:tasks", "list", "help:knowledge"]);
@@ -285,7 +286,7 @@ test("first start opens chat and leaving assignments resumes the previous contex
     },
   };
   const home = await f.sendMessage(11, "/start");
-  assert.match(home[0].body.text, /Сейчас открыт ИИ-чат/);
+  assert.match(home[0].body.text, /Я RobotCYB/);
   const reply = await f.sendMessage(11, "Привет");
   assert.equal(reply[0].body.text, "Тестовый ответ");
   await f.click(11, "mode:tasks");
@@ -370,8 +371,8 @@ test("voice can propose a note and documents expose only confirmed text", async 
     },
   };
   const voice = await f.sendMessage(11, "", { voice: { file_id: "voice", duration: 3 } });
-  assert.match(voice[0].body.text, /🎙/);
-  assert.match(voice[1].body.text, /новый корм/);
+  assert.match(voice[0].body.text, /новый корм/);
+  assert.equal(voice[0].body.reply_markup.inline_keyboard[0][0].text, "Сохранить");
   const document = (await f.sendMessage(11, "", { document: { file_id: "doc", file_name: "корм.txt" } }))[0].body;
   assert.match(document.text, /тест документа/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 0);
@@ -399,4 +400,24 @@ test("scheduled delivery sends a confirmed reminder once and ignores drafts", as
   await tick(due);
   await tick(due + 60_000);
   assert.deepEqual(calls, [{ chat_id: 11, text: "🔔 проверить ульи" }]);
+});
+
+test("first-use purchase can be confirmed and recalled in a new chat with plain Russian", async (t) => {
+  const f = fixture(t);
+  const start = (await f.sendMessage(11, "/start"))[0].body;
+  assert.equal(start.reply_markup.inline_keyboard.flat().length, 1);
+  assert.equal(start.reply_markup.inline_keyboard[0][0].text, "Попробовать");
+  await f.click(11, "help:try");
+  const draft = (await f.sendMessage(11, "Купили 40 кг пшеницы за 1350 рублей. Запомни цену."))[0].body;
+  assert.match(draft.text, /33,75 ₽\/кг/);
+  const before = (await f.sendMessage(11, "Сколько стоила пшеница?"))[0].body;
+  assert.match(before.text, /Не нашёл/);
+  await f.click(11, draft.reply_markup.inline_keyboard[0][0].callback_data);
+  await f.click(11, "mode:new");
+  const result = (await f.sendMessage(11, "Сколько стоила пшеница?"))[0].body;
+  assert.match(result.text, /33,75 ₽\/кг/);
+  assert.match(result.text, /Запись от/);
+  assert.match(result.text, /Купили 40 кг пшеницы за 1350 рублей/);
+  const other = (await f.sendMessage(12, "Сколько стоила пшеница?"))[0].body;
+  assert.match(other.text, /Не нашёл/);
 });
