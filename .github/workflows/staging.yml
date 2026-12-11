@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-ai-pilot'
+    if: github.ref == 'refs/heads/feat/telegram-dialogs'
     runs-on: ubuntu-latest
     environment: staging
     env:
