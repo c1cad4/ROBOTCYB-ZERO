@@ -307,3 +307,24 @@ test("RobotCYB and Cyb comparison covers both projects even if AI is down", asyn
   assert.match(reply, /Главное различие/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 1);
 });
+
+test("plain replies have no buttons and only the plan owner can turn a plan into a draft", async (t) => {
+  const f = fixture(t);
+  let answer = "Привет!";
+  f.env.AI = { async run() { return { response: answer }; } };
+  await f.sendMessage(11, "/start");
+  const plain = (await f.sendMessage(11, "Привет"))[0].body;
+  assert.deepEqual(plain.reply_markup.inline_keyboard, []);
+  answer = "1. Проверить корм\n2. Подготовить воду";
+  const plan = (await f.sendMessage(11, "Составь план"))[0].body;
+  const action = plan.reply_markup.inline_keyboard.flat();
+  assert.equal(action.length, 1);
+  assert.equal(action[0].text, "Сделать поручением");
+  await f.click(12, action[0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
+  const draft = (await f.click(11, action[0].callback_data)).at(-1);
+  assert.equal(draft.method, "sendMessage");
+  assert.match(draft.body.text, /Черновик дела/);
+  await f.click(11, action[0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 1);
+});
