@@ -5,15 +5,17 @@ export const projectKnowledge = {
   robotcyb: {
     title: "RobotCYB",
     match: /robot.?cyb|робот\s*циб|робот\s*сиб|роботц[иы]б/u,
-    past: "RobotCYB began as an independent local AI assistant intended to work with text and voice. The project tested local models on Windows and macOS, with a focus on practical use under limited compute and connectivity.",
-    present: "RobotCYB is an independent, local-first AI platform project focused on turning digital assistance into practical action. Its vision is to connect voice, memory, knowledge and task workflows to everyday life and real infrastructure. In the owner's formulation, RobotCYB is the mind and CicadaFarm is the body. The project's Telegram pilot is ROBOTCYB ZERO; it is one interface to the larger project. Its staging implementation has private chat, separate conversations stored in D1, assignment cards, data export and deletion, Cloudflare Workers AI, and research with Wikipedia links. Repository: c1cad4/ROBOTCYB-ZERO. Staging features should not be described as a general public release.",
+    past: "The owner's original question was how to preserve experience and create a digital continuation of a person. The idea evolved toward bringing a digital assistant into the physical world and making it useful in ordinary life. RobotCYB became an independent local-first platform project. Early iterations included a macOS build and a Windows build, local Qwen models, speech recognition and speech synthesis. These were experiments, with different capabilities on each platform.",
+    present: "RobotCYB is an independent, local-first AI platform project focused on turning digital assistance into practical action. Its vision is to connect voice, memory, knowledge and task workflows to everyday life and real infrastructure. In the owner's formulation, RobotCYB is the mind and CicadaFarm is the body. The project's Telegram pilot is ROBOTCYB ZERO; it is one interface to the larger project. Its staging implementation has private chat, separate conversations stored in D1, assignment cards, data export and deletion, Cloudflare Workers AI, and research with Wikipedia links. Project website: https://robotcyb.ai/. The main platform and website repository is c1cad4/robotcyb. Its README says static web publication does not start inference and the Mac API is not connected yet. c1cad4/ROBOTCYB-ZERO is the separate Telegram pilot repository, with bot @robotcyb_bot. Desktop experiments, the public website and the Telegram staging pilot are distinct delivery surfaces.",
     future: "Project plans include faster local voice, voice and text parity across devices, a broader sourced search, a private document library, task-specific assistants, and integrations for day-to-day farm operations.",
     ru: [
-      "Раньше. RobotCYB начинался как независимый локальный ИИ-помощник. Проект тестировал работу с текстом и голосом, локальные модели и сборки на Windows и macOS.",
+      "Откуда взялся. Идея выросла из размышлений о цифровом продолжении человека: как сохранить свой опыт и знания. Позже направление изменилось: цифровой помощник должен прийти в реальную жизнь и помогать с конкретными делами. Отсюда принцип «RobotCYB — разум, CicadaFarm — тело».",
       "Сейчас. RobotCYB — проект цифрового помощника для реальной жизни: голос, знания, память и работа с поручениями. «RobotCYB — разум, CicadaFarm — тело» описывает, как цифровая часть связана с настоящей фермой. ROBOTCYB ZERO — его Telegram-пилот с приватными диалогами, поручениями, экспортом и удалением данных, Workers AI и поиском по Википедии.",
+      "Первые разработки. Локальные сборки для macOS и Windows, эксперименты с Qwen, распознаванием речи и синтезом голоса. На Windows отрабатывали запуск на ноутбуке, голос и задержку ответа.",
+      "Где найти. Главный сайт — robotcyb.ai, репозиторий платформы и сайта — c1cad4/robotcyb. Сайт и локальный ИИ развиваются отдельно: по README Mac API ещё не подключён. В Telegram есть @robotcyb_bot, код этого пилота — c1cad4/ROBOTCYB-ZERO.",
       "Дальше. Быстрый локальный голос, полноценный веб-поиск, личная база документов, помощники для конкретных задач и интеграции с фермой.",
     ],
-    links: ["https://github.com/c1cad4/ROBOTCYB-ZERO"],
+    links: ["https://robotcyb.ai/", "https://github.com/c1cad4/robotcyb", "https://github.com/c1cad4/ROBOTCYB-ZERO", "https://t.me/robotcyb_bot"],
   },
   cicadafarm: {
     title: "CicadaFarm / Цикада Ферма",
@@ -92,14 +94,14 @@ export function projectComparison(question, russian) {
       !/отлич|разниц|сравни|\bdiffer\w*\b|\bcompar\w*\b|\bversus\b|\bvs\b/u.test(subject)) return null;
 
   return russian ? [
-    "RobotCYB — проект цифрового помощника для реальной жизни. Мы соединяем голос, память, знания и поручения, чтобы помощник был полезен в повседневных делах и на ферме. Идея проекта: «RobotCYB — разум, CicadaFarm — тело». Бот в Telegram — один из способов общаться с RobotCYB. Локальный голос и интеграции с хозяйством продолжают развиваться.",
+    "RobotCYB — проект цифрового помощника для реальной жизни. Мы соединяем голос, память, знания и поручения, чтобы помощник был полезен в повседневных делах и на ферме. Идея проекта: «RobotCYB — разум, CicadaFarm — тело». Он вырос из идеи сохранить человеческий опыт и перенести цифровую помощь в реальную жизнь. У проекта есть сайт robotcyb.ai, локальные сборки и Telegram-пилот. Локальный голос и интеграции с хозяйством продолжают развиваться.",
     "Cyb — цифровой робот и клиент команды Cyberia. Он развивается как интерфейс к их экосистеме, в которой Cyber и Soft3 отвечают за работу с коллективными знаниями и проверяемыми связями.",
     "Главное различие в том, для чего их строят. RobotCYB помогает человеку работать со своими делами и связывает ИИ с реальным хозяйством. Cyb даёт человеку интерфейс к общей сети и знаниям Cyberia.",
-    "https://github.com/c1cad4/ROBOTCYB-ZERO\nhttps://github.com/cyberia-to/cyb",
+    "https://robotcyb.ai/\nhttps://github.com/c1cad4/robotcyb\nhttps://github.com/cyberia-to/cyb",
   ].join("\n\n") : [
-    "RobotCYB is a local-first AI assistant project for practical work and everyday life. It combines work on voice, memory, knowledge and assignments. The guiding idea is that RobotCYB is the mind and CicadaFarm is the body. The Telegram bot is one interface; local voice and farm integrations are still developing.",
+    "RobotCYB is a local-first AI assistant project for practical work and everyday life. It combines work on voice, memory, knowledge and assignments. The guiding idea is that RobotCYB is the mind and CicadaFarm is the body. It grew from the idea of preserving human experience and bringing digital assistance into physical life. The project has a website, desktop experiments and a Telegram pilot. Local voice and farm integrations are still developing.",
     "Cyb is the digital robot and client of Cyberia. It is an interface to their broader ecosystem, where Cyber and Soft3 support collective knowledge and verifiable links.",
     "The main difference is purpose: RobotCYB connects AI to personal work and real-world operations. Cyb connects people to Cyberia's shared network and knowledge.",
-    "https://github.com/c1cad4/ROBOTCYB-ZERO\nhttps://github.com/cyberia-to/cyb",
+    "https://robotcyb.ai/\nhttps://github.com/c1cad4/robotcyb\nhttps://github.com/cyberia-to/cyb",
   ].join("\n\n");
 }
