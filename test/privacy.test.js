@@ -490,3 +490,34 @@ test("job lease permits recovery, caps new media and pauses erasure during proce
   await f.click(11, erase, first.lease_until + 2);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM media_jobs").get().n, 0);
 });
+
+test("voice retries with the byte-array Whisper variant after a model error", async (t) => {
+  const f = fixture(t);
+  const models = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "voice/voice.oga" } });
+    return new Response(new Uint8Array([79, 103, 103, 83]));
+  });
+  f.env.AI = {
+    async run(model, payload) {
+      models.push(model);
+      if (models.length === 1) {
+        assert.equal(payload.audio, "T2dnUw==");
+        throw Object.assign(new Error("provider busy"), { code: 429 });
+      }
+      assert.deepEqual(payload.audio, [79, 103, 103, 83]);
+      return { text: "Запомни: проверить ульи" };
+    },
+  };
+  const calls = await f.sendMessage(11, "", { voice: { file_id: "voice", duration: 5 } });
+  assert.match(calls[0].body.text, /проверить ульи/);
+  assert.deepEqual(models, ["@cf/openai/whisper-large-v3-turbo", "@cf/openai/whisper"]);
+});
+
+test("voice metadata failure is reported separately without invoking AI", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: false }, { status: 404 }));
+  f.env.AI = { async run() { assert.fail("Unfetched audio must not reach AI"); } };
+  const calls = await f.sendMessage(11, "", { voice: { file_id: "voice", duration: 5 } });
+  assert.match(calls[0].body.text, /загрузить голосовое из Telegram/);
+});
