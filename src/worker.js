@@ -1,15 +1,23 @@
+import { dialogStore } from "./dialogs.js";
 import { caseStore, draftLifetimeMs } from "./cases.js";
 
 const PRIVACY_URL = "https://robotcyb.ai/privacy/";
 
 const copy = {
   ru: {
+    chatMode: "ИИ-чат",
+    chatNew: "Новый диалог",
+    chatList: "Диалоги",
+    taskMode: "Поручения",
+    chatReady: "Напишите сообщение. Ответы сохраняются в этом диалоге.",
+    taskReady: "Отправьте текст поручения.",
+    chatTitle: "Диалог",
     welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
-    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. Сообщения Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
-    deleting: "Вы хотите безвозвратно удалить все черновики и сохранённые дела ROBOTCYB ZERO из активной базы? Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
+    deleting: "Вы хотите безвозвратно удалить все диалоги, черновики и сохранённые дела ROBOTCYB ZERO из активной базы? Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
     erase: "Подтвердить удаление всех данных",
     erased: "Удаление данных ROBOTCYB ZERO выполнено. Удалено записей: ",
     eraseUnavailable: "Запрос устарел или уже выполнен. Для нового запроса отправьте /delete_data.",
@@ -31,8 +39,15 @@ const copy = {
     tooLong: "Текст слишком длинный. Пришлите фрагмент до 3 400 символов.",
   },
   en: {
+    chatMode: "AI chat",
+    chatNew: "New conversation",
+    chatList: "Conversations",
+    taskMode: "Assignments",
+    chatReady: "Send a message. Replies are saved in this conversation.",
+    taskReady: "Send an assignment.",
+    chatTitle: "Conversation",
     welcome: "ROBOTCYB ZERO\n\nForward a text message or send an assignment. Review the card and choose Save.",
-    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. Telegram messages are managed separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
@@ -118,13 +133,43 @@ function showList(render, items, t) {
   return render(rows.length ? t.list : t.empty, rows);
 }
 
-async function fromCallback(query, store, api, t, now) {
+function modes(t) {
+  return [[button(t.chatMode, "mode:chat"), button(t.taskMode, "mode:tasks")],
+    [button(t.chatNew, "mode:new"), button(t.chatList, "mode:list")]];
+}
+
+async function changeMode(action, dialogs, owner, render, t, now) {
+  if (action === "tasks") {
+    await dialogs.pause(owner);
+    return render(t.taskReady, modes(t));
+  }
+  if (action === "list") {
+    const list = await dialogs.list(owner);
+    return render(t.chatList, [
+      ...list.map((dialog) => [button(dialog.title, `dialog:${dialog.id}`)]),
+      ...modes(t),
+    ]);
+  }
+  if (action === "new" || !await dialogs.active(owner)) {
+    await dialogs.create(owner, t.chatTitle, now);
+  }
+  return render(t.chatReady, modes(t));
+}
+
+async function fromCallback(query, store, dialogs, api, t, now) {
   await api("answerCallbackQuery", { callback_query_id: query.id });
   // An inline callback may have inline_message_id without message/chat.
   // Never dereference a missing message, leak data into inline messages or throw 503.
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (query.data === "list") return showList(render, await store.latest(query.from.id), t);
+  const mode = /^mode:(chat|tasks|new|list)$/u.exec(query.data ?? "");
+  if (mode) return changeMode(mode[1], dialogs, query.from.id, render, t, now);
+  const selected = /^dialog:([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  if (selected) {
+    const opened = await dialogs.select(query.from.id, selected[1]);
+    return render(opened ? t.chatReady : t.unavailable, modes(t));
+  }
   if (query.data === "privacy") return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
   if (query.data === "abort-delete") {
     await store.cancelDeletion(query.from.id);
@@ -177,7 +222,7 @@ const aiInstructions = {
   "/create": "Draft the content requested by the user. Deliver usable content, following their format and language.",
 };
 
-async function answerWithAI(command, prompt, env, render, t, listButton) {
+async function answerWithAI(command, prompt, env, render, t, listButton, history = [], saveAnswer) {
   if (!env.AI) return render(t.notReady, listButton);
   if (!prompt) return render(t.aiUsage + command + " " + t.aiExample, listButton);
   if (prompt.length > 3_400) return render(t.tooLong, listButton);
@@ -187,6 +232,10 @@ async function answerWithAI(command, prompt, env, render, t, listButton) {
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
       messages: [
         { role: "system", content: "You are ROBOTCYB ZERO. Respond in the user's language. " + aiInstructions[command] },
+        ...history.flatMap((turn) => [
+          { role: "user", content: turn.prompt },
+          { role: "assistant", content: turn.answer },
+        ]),
         { role: "user", content: prompt },
       ],
       max_tokens: 700,
@@ -196,10 +245,13 @@ async function answerWithAI(command, prompt, env, render, t, listButton) {
     return render(t.aiUnavailable, listButton);
   }
 
-  return render(answer ? answer.slice(0, 3_900).replace(/[\uD800-\uDBFF]$/u, "") : t.aiUnavailable, listButton);
+  if (!answer) return render(t.aiUnavailable, listButton);
+  answer = answer.slice(0, 3_900).replace(/[\uD800-\uDBFF]$/u, "");
+  if (saveAnswer && !await saveAnswer(answer)) return;
+  return render(answer, listButton);
 }
 
-async function fromMessage(message, store, api, t, now, env) {
+async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   const source = (message.text ?? message.caption ?? "").trim();
@@ -208,17 +260,18 @@ async function fromMessage(message, store, api, t, now, env) {
     switch (command) {
       case "/start":
       case "/help":
-        return render(t.welcome + (env.AI ? "\n\n" + t.aiOn.trim() : ""), listButton);
+        return render(t.welcome + (env.AI ? "\n\n" + t.aiOn.trim() : ""), env.AI ? [...modes(t), ...listButton] : listButton);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
         const cases = await store.exportAll(message.from.id);
         const document = JSON.stringify({
           service: "ROBOTCYB ZERO",
-          schema_version: 1,
+          schema_version: 2,
           exported_at: new Date(now).toISOString(),
           telegram_user_id: message.from.id,
           cases,
+          ...await dialogs.exportAll(message.from.id),
         }, null, 2);
         // Keep the entire export private; never publish files on a public URL.
         if (new TextEncoder().encode(document).length > 8 * 1024 * 1024) {
@@ -240,10 +293,17 @@ async function fromMessage(message, store, api, t, now, env) {
       case "/tasks":
       case "/memory":
         return showList(render, await store.latest(message.from.id), t);
+      case "/dialogs":
+        return changeMode("list", dialogs, message.from.id, render, t, now);
+      case "/new":
+        return changeMode("new", dialogs, message.from.id, render, t, now);
       case "/chat":
       case "/research":
       case "/create": {
         const prompt = source.replace(/^\S+\s*/u, "").trim();
+        if (command === "/chat" && !prompt && env.AI) {
+          return changeMode("chat", dialogs, message.from.id, render, t, now);
+        }
         return answerWithAI(command, prompt, env, render, t, listButton);
       }
       case "/status":
@@ -262,6 +322,18 @@ async function fromMessage(message, store, api, t, now, env) {
   }
   if (!source) return render(t.textOnly, listButton);
   if (source.length > 3_400) return render(t.tooLong, listButton);
+
+  if (!message.forward_origin) {
+    const owner = message.from.id;
+    const saved = await dialogs.answer(owner, message.message_id);
+    if (saved) return render(saved.answer, modes(t));
+    const active = await dialogs.active(owner);
+    if (active) {
+      const history = await dialogs.history(owner, active.id, message.message_id);
+      return answerWithAI("/chat", source, env, render, t, modes(t), history,
+        (answer) => dialogs.save(owner, active.id, message.message_id, source, answer));
+    }
+  }
 
   await store.addDraft(message.from.id, message.message_id, source, now);
   const item = await store.byMessage(message.from.id, message.message_id);
@@ -293,8 +365,9 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     return;
   }
   const store = caseStore(env.DB);
-  if (query) return fromCallback(query, store, api, t, now);
-  return fromMessage(message, store, api, t, now, env);
+  const dialogs = dialogStore(env.DB);
+  if (query) return fromCallback(query, store, dialogs, api, t, now);
+  return fromMessage(message, store, dialogs, api, t, now, env);
 }
 
 export default {
