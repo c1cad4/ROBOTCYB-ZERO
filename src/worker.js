@@ -7,6 +7,7 @@ const PRIVACY_URL = "https://robotcyb.ai/privacy/";
 
 const copy = {
   ru: {
+    emptyDialogs: "Пока нет диалогов. Нажми «Новый диалог», чтобы начать.",
     startChat: "💬 Начать чат",
     resumeChat: "💬 Продолжить чат",
     home: "⌂ Меню",
@@ -56,6 +57,7 @@ const copy = {
     tooLong: "Текст слишком длинный. Пришлите фрагмент до 3 400 символов.",
   },
   en: {
+    emptyDialogs: "No conversations yet. Choose New conversation to start.",
     startChat: "💬 Start chat",
     resumeChat: "💬 Resume chat",
     home: "⌂ Menu",
@@ -172,9 +174,10 @@ function modes(t) {
 
 async function showHome(dialogs, owner, render, t, aiAvailable) {
   const active = aiAvailable && await dialogs.active(owner);
+  const previous = aiAvailable && (active || await dialogs.latest(owner));
   const rows = [
     ...(aiAvailable ? [
-      [button(active ? t.resumeChat : t.startChat, "mode:chat"), button(t.ideas, "help:ideas")],
+      [button(previous ? t.resumeChat : t.startChat, "mode:chat"), button(t.ideas, "help:ideas")],
       [button(t.chatList, "mode:list"), button(t.researchHelp, "help:research")],
     ] : []),
     [button(t.taskMode, "mode:tasks"), button(t.recent, "list")],
@@ -190,13 +193,17 @@ async function changeMode(action, dialogs, owner, render, t, now) {
   }
   if (action === "list") {
     const list = await dialogs.list(owner);
-    return render(t.chatList, [
+    return render(list.length ? t.chatList : t.emptyDialogs, [
       ...list.map((dialog) => [button(dialog.title, `dialog:${dialog.id}`)]),
-      ...modes(t),
+      [button(t.chatNew, "mode:new"), button(t.home, "home")],
     ]);
   }
-  if (action === "new" || !await dialogs.active(owner)) {
+  if (action === "new") {
     await dialogs.create(owner, t.chatTitle, now);
+  } else if (!await dialogs.active(owner)) {
+    const previous = await dialogs.latest(owner);
+    if (previous) await dialogs.select(owner, previous.id);
+    else await dialogs.ensureFirst(owner, t.chatTitle, now);
   }
   return render(t.chatReady, modes(t));
 }
@@ -216,10 +223,17 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     case "help:research":
       return render(t.researchGuide, [homeRow]);
     case "help:knowledge":
-      return render(knowledgeCard("", t === copy.ru), [homeRow]);
+      return render(t.knowledge, [
+        [button("RobotCYB", "kb:robotcyb"), button("CicadaFarm", "kb:cicadafarm")],
+        [button("Cyb / Cyberia", "kb:cyb"), button("MasterCYB", "kb:mastercyb")],
+        homeRow,
+      ]);
     case "list":
       return showList(render, await store.latest(query.from.id), t, [homeRow]);
   }
+  const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
+  if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
+    [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
   const mode = /^mode:(chat|tasks|new|list)$/u.exec(query.data ?? "");
   if (mode) {
     if (!env.AI && ["chat", "new"].includes(mode[1])) return render(t.chatOffline, [homeRow]);
@@ -331,6 +345,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
       case "/start":
+        if (env.AI) await dialogs.ensureFirst(message.from.id, t.chatTitle, now);
+        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
+      case "/menu":
       case "/help":
         return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
       case "/privacy":
@@ -370,6 +387,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       case "/dialogs":
         return changeMode("list", dialogs, message.from.id, render, t, now);
       case "/new":
+        if (!env.AI) return render(t.chatOffline, [[button(t.home, "home")]]);
         return changeMode("new", dialogs, message.from.id, render, t, now);
       case "/chat":
       case "/research":
