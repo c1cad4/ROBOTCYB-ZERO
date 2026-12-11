@@ -124,19 +124,32 @@ export async function telegramFile(token, id, limit) {
     redirect: "error",
     signal: AbortSignal.timeout(8_000),
   });
+  if (!meta.ok) throw new MediaError("telegram_metadata", meta.status);
   const result = await meta.json();
   const file = result.result;
-  if (!meta.ok || !result.ok || !file?.file_path ||
-      !/^[a-z0-9_/-]+\.[a-z0-9]+$/iu.test(file.file_path) || file.file_size > limit) {
-    throw new Error("Telegram file unavailable");
+  if (!result.ok || typeof file?.file_path !== "string") {
+    throw new MediaError("telegram_metadata", result.error_code);
   }
-  const response = await fetch(api + "/file/bot" + token + "/" + file.file_path, {
+  const segments = file.file_path.split("/");
+  if (!segments.every((part) => part && part !== "." && part !== "..") || file.file_size > limit) {
+    throw new MediaError("telegram_file_path");
+  }
+  const response = await fetch(api + "/file/bot" + token + "/" + segments.map(encodeURIComponent).join("/"), {
     redirect: "error", signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok || Number(response.headers.get("content-length")) > limit) throw new Error("File unavailable");
+  if (!response.ok) throw new MediaError("telegram_download", response.status);
+  if (Number(response.headers.get("content-length")) > limit) throw new MediaError("telegram_file_size");
   const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > limit) throw new Error("File is too large");
+  if (buffer.byteLength === 0 || buffer.byteLength > limit) throw new MediaError("telegram_file_size");
   return buffer;
+}
+
+class MediaError extends Error {
+  constructor(stage, status) {
+    super(stage);
+    this.stage = stage;
+    this.status = Number.isSafeInteger(status) ? status : undefined;
+  }
 }
 
 export function audioBase64(buffer) {
@@ -146,4 +159,25 @@ export function audioBase64(buffer) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 8_192));
   }
   return btoa(binary);
+}
+
+
+export async function transcribeVoice(ai, buffer) {
+  const available = [
+    ["@cf/openai/whisper-large-v3-turbo", () => ({ audio: audioBase64(buffer), task: "transcribe" })],
+    ["@cf/openai/whisper", () => ({ audio: Array.from(new Uint8Array(buffer)) })],
+  ];
+  for (const [model, input] of available) {
+    try {
+      const result = await ai.run(model, input());
+      const text = typeof result?.text === "string" ? result.text.trim() : "";
+      if (text) return text;
+      console.warn("voice_provider_empty", { model });
+    } catch (error) {
+      // Only numeric provider codes are safe to log. Error messages may contain file or request data.
+      const code = error?.code ?? error?.status;
+      console.warn("voice_provider_failed", { model, code: Number.isSafeInteger(code) ? code : undefined });
+    }
+  }
+  return "";
 }
