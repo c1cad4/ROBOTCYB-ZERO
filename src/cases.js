@@ -72,25 +72,29 @@ export function caseStore(db) {
     },
     // D1 batch is atomic: a repeated/expired callback cannot erase later data.
     async confirmDeletion(ownerId, token, now) {
+      const processing = `SELECT 1 FROM media_jobs
+        WHERE owner_id = ? AND state = 'running' AND lease_until > ?`;
+      const authorized = `SELECT 1 FROM deletion_requests
+        WHERE owner_id = ? AND token = ? AND expires_at > ?`;
       const result = await db.batch([
-        statement(
-          `DELETE FROM cases WHERE owner_id = ?
-           AND EXISTS (SELECT 1 FROM deletion_requests
-                       WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
-          ownerId, ownerId, token, now,
-        ),
-        ...["dialog_turns", "dialogs", "everyday_items"].map((table) => statement(
+        statement(`SELECT 1 AS busy WHERE EXISTS (${authorized}) AND EXISTS (${processing})`,
+          ownerId, token, now, ownerId, now),
+        ...["cases", "dialog_turns", "dialogs", "everyday_items", "media_jobs"].map((table) => statement(
           `DELETE FROM ${table} WHERE owner_id = ?
-           AND EXISTS (SELECT 1 FROM deletion_requests
-                       WHERE owner_id = ? AND token = ? AND expires_at > ?)`,
-          ownerId, ownerId, token, now,
+           AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
+          ownerId, ownerId, token, now, ownerId, now,
         )),
         statement(
-          "DELETE FROM deletion_requests WHERE owner_id = ? AND token = ? AND expires_at > ?",
-          ownerId, token, now,
+          `DELETE FROM deletion_requests WHERE owner_id = ? AND token = ? AND expires_at > ?
+           AND NOT EXISTS (${processing})`,
+          ownerId, token, now, ownerId, now,
         ),
       ]);
-      return { authorized: Boolean(result.at(-1)?.meta?.changes), removed: result[0]?.meta?.changes ?? 0 };
+      return {
+        authorized: Boolean(result.at(-1)?.meta?.changes),
+        busy: Boolean(result[0]?.results?.length),
+        removed: result.slice(1, -1).reduce((total, item) => total + (item.meta?.changes ?? 0), 0),
+      };
     },
     cancelDeletion(ownerId) {
       return statement("DELETE FROM deletion_requests WHERE owner_id = ?", ownerId).run();
