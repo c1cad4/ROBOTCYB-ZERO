@@ -14,6 +14,7 @@ const copy = {
     knowledge: "📚 База знаний",
     ideas: "✨ Что можно спросить",
     recent: "📋 Мои поручения",
+    makeAssignment: "Сделать поручением",
     researchHelp: "🔎 Поиск с источниками",
     homeChat: "Сейчас открыт ИИ-чат. Напиши сообщение, чтобы продолжить.",
     homeTasks: "Сейчас открыт режим поручений. Чтобы поговорить, нажми «Начать чат».",
@@ -64,6 +65,7 @@ const copy = {
     knowledge: "📚 Project knowledge",
     ideas: "✨ What can I ask?",
     recent: "📋 My assignments",
+    makeAssignment: "Turn into assignment",
     researchHelp: "🔎 Research with sources",
     homeChat: "Chat mode is on. Send a message to continue.",
     homeTasks: "Assignment mode is on. To talk, choose Start chat.",
@@ -167,6 +169,13 @@ function showList(render, items, t, navigation = []) {
   return render(rows.length ? t.list : t.empty, [...rows, ...navigation]);
 }
 
+function answerActions(answer, messageId, t) {
+  const numberedSteps = answer.split("\n").filter((line) => /^\s*\d+[.)]\s+\S/u.test(line));
+  return numberedSteps.length >= 2 && answer.length <= 3_400
+    ? [[button(t.makeAssignment, `casefrom:${messageId}`)]]
+    : [];
+}
+
 function modes(t) {
   return [[button(t.chatNew, "mode:new"), button(t.chatList, "mode:list")],
     [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
@@ -234,6 +243,20 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
+  const assignment = /^casefrom:(\d{1,15})$/u.exec(query.data ?? "");
+  if (assignment) {
+    const owner = query.from.id;
+    const messageId = Number(assignment[1]);
+    const savedAnswer = await dialogs.answer(owner, messageId);
+    if (!savedAnswer || !answerActions(savedAnswer.answer, messageId, t).length) return render(t.unavailable, [homeRow]);
+    await store.addDraft(owner, messageId, savedAnswer.answer, now);
+    const item = await store.byMessage(owner, messageId);
+    if (!item || (item.state === "draft" && item.created_at <= now - draftLifetimeMs)) {
+      return render(t.unavailable, [homeRow]);
+    }
+    // Keep the original answer visible and send the draft separately.
+    return showCard(makeView(api, query.message.chat.id), item, t);
+  }
   const mode = /^mode:(chat|tasks|new|list)$/u.exec(query.data ?? "");
   if (mode) {
     if (!env.AI && ["chat", "new"].includes(mode[1])) return render(t.chatOffline, [homeRow]);
@@ -401,7 +424,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         if (command === "/chat" && !prompt && env.AI) {
           return changeMode("chat", dialogs, message.from.id, render, t, now);
         }
-        return answerWithAI(command, prompt, env, render, t, listButton);
+        return answerWithAI(command, prompt, env, render, t, []);
       }
       case "/status":
         return render(t.status + (env.AI ? t.aiOn : t.aiOff), listButton);
@@ -422,11 +445,12 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (!message.forward_origin) {
     const owner = message.from.id;
     const saved = await dialogs.answer(owner, message.message_id);
-    if (saved) return render(saved.answer, modes(t));
+    const reply = (answer) => render(answer, answerActions(answer, message.message_id, t));
+    if (saved) return reply(saved.answer);
     const active = await dialogs.active(owner);
     if (active) {
       const history = await dialogs.history(owner, active.id, message.message_id);
-      return answerWithAI("/chat", source, env, render, t, modes(t), history,
+      return answerWithAI("/chat", source, env, reply, t, [], history,
         (answer) => dialogs.save(owner, active.id, message.message_id, source, answer));
     }
   }
