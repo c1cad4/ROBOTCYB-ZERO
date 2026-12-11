@@ -235,3 +235,20 @@ test("research presents links from search results and never persists the query",
   assert.match(calls[0].body.text, /https:\/\/ru.wikipedia.org\/\?curid=42/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 0);
 });
+
+test("project knowledge uses sourced cards and supplies context to RobotCYB", async (t) => {
+  const f = fixture(t);
+  const card = await f.sendMessage(11, "/knowledge mastercyb");
+  assert.match(card[0].body.text, /https:\/\/github.com\/cyberia-to\/cyb\/releases/);
+  const catalog = await f.sendMessage(11, "/knowledge");
+  assert.match(catalog[0].body.text, /cicadafarm/);
+  f.env.AI = {
+    async run(model, { messages }) {
+      assert.match(messages[0].content, /CicadaFarm is associated/);
+      assert.match(messages[0].content, /Future plans/);
+      return { response: "Цикада Ферма" };
+    },
+  };
+  const chat = await f.sendMessage(11, "/chat Что такое Цикада Ферма?");
+  assert.equal(chat[0].body.text, "Цикада Ферма");
+});
