@@ -1,3 +1,4 @@
+import { knowledgeCard, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
 import { caseStore, draftLifetimeMs } from "./cases.js";
@@ -248,7 +249,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
       messages: [
-        { role: "system", content: "Your public name is RobotCYB. If asked who you are, identify yourself as RobotCYB (in Russian: «Я RobotCYB»). Write the name exactly as RobotCYB. Respond in the user's language. " + aiInstructions[command] },
+        { role: "system", content: "Your public name is RobotCYB. If asked who you are, identify yourself as RobotCYB (in Russian: «Я RobotCYB»). Write the name exactly as RobotCYB. Respond in the user's language. " + aiInstructions[command] + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
           { role: "assistant", content: turn.answer },
@@ -312,6 +313,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       case "/tasks":
       case "/memory":
         return showList(render, await store.latest(message.from.id), t);
+      case "/knowledge":
+        return render(knowledgeCard(source.replace(/^\S+\s*/u, "").trim(), t === copy.ru), listButton);
       case "/dialogs":
         return changeMode("list", dialogs, message.from.id, render, t, now);
       case "/new":
@@ -329,7 +332,6 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return render(t.status + (env.AI ? t.aiOn : t.aiOff), listButton);
       case "/services":
       case "/agents":
-      case "/knowledge":
       case "/orders":
       case "/settings":
       case "/language":
