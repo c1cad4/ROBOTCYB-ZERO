@@ -7,14 +7,27 @@ const PRIVACY_URL = "https://robotcyb.ai/privacy/";
 
 const copy = {
   ru: {
+    startChat: "💬 Начать чат",
+    resumeChat: "💬 Продолжить чат",
+    home: "⌂ Меню",
+    knowledge: "📚 База знаний",
+    ideas: "✨ Что можно спросить",
+    recent: "📋 Мои поручения",
+    researchHelp: "🔎 Поиск с источниками",
+    homeChat: "Сейчас открыт ИИ-чат. Напиши сообщение, чтобы продолжить.",
+    homeTasks: "Сейчас открыт режим поручений. Чтобы поговорить, нажми «Начать чат».",
+    chatOffline: "ИИ-чат временно недоступен. Поручения и база знаний работают.",
+    examples: "Идеи для первого сообщения\n\n• Составь план на неделю для Цикада Фермы.\n• Помоги написать объявление о продаже яиц.\n• Объясни, чем RobotCYB отличается от Cyb.\n\nНажми «В чат» и напиши свой вопрос.",
+    backChat: "💬 В чат",
+    researchGuide: "Напиши /research и тему в одном сообщении.\n\nНапример: /research Как пчёлы находят цветы?\n\nRobotCYB найдёт материалы в Википедии и приложит ссылки.",
     chatMode: "ИИ-чат",
     chatNew: "Новый диалог",
     chatList: "Диалоги",
     taskMode: "Поручения",
-    chatReady: "Напишите сообщение. Ответы сохраняются в этом диалоге.",
-    taskReady: "Отправьте текст поручения.",
+    chatReady: "💬 ИИ-чат открыт. Напиши вопрос обычным сообщением, без команды.\n\nИстория сохраняется в этом диалоге. Для другой темы можно начать новый.",
+    taskReady: "📋 Поручения. Напиши, что нужно сделать, или перешли сообщение. Покажу карточку, которую можно сохранить.",
     chatTitle: "Диалог",
-    welcome: "ROBOTCYB ZERO\n\nПерешлите текстовое сообщение или отправьте текст поручения. Проверьте карточку и нажмите «Сохранить».",
+    welcome: "Привет! Я RobotCYB. Помогу разобраться с вопросом, придумать текст или сохранить поручение.",
     privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
@@ -44,14 +57,27 @@ const copy = {
     tooLong: "Текст слишком длинный. Пришлите фрагмент до 3 400 символов.",
   },
   en: {
+    startChat: "💬 Start chat",
+    resumeChat: "💬 Resume chat",
+    home: "⌂ Menu",
+    knowledge: "📚 Project knowledge",
+    ideas: "✨ What can I ask?",
+    recent: "📋 My assignments",
+    researchHelp: "🔎 Research with sources",
+    homeChat: "Chat mode is on. Send a message to continue.",
+    homeTasks: "Assignment mode is on. To talk, choose Start chat.",
+    chatOffline: "AI chat is temporarily unavailable. Assignments and project knowledge are available.",
+    examples: "Try a first message\n\n• Plan a week at CicadaFarm.\n• Help me write an ad for farm eggs.\n• Explain how RobotCYB and Cyb are related.\n\nChoose Open chat and send your question.",
+    backChat: "💬 Open chat",
+    researchGuide: "Send /research followed by a topic in the same message.\n\nFor example: /research How do bees find flowers?\n\nRobotCYB searches Wikipedia and includes source links.",
     chatMode: "AI chat",
     chatNew: "New conversation",
     chatList: "Conversations",
     taskMode: "Assignments",
-    chatReady: "Send a message. Replies are saved in this conversation.",
-    taskReady: "Send an assignment.",
+    chatReady: "💬 AI chat is open. Type your question as a regular message.\n\nHistory stays in this conversation. Start a new one for a different topic.",
+    taskReady: "📋 Assignments. Type what needs to be done or forward a message. You can save the card I show you.",
     chatTitle: "Conversation",
-    welcome: "ROBOTCYB ZERO\n\nForward a text message or send an assignment. Review the card and choose Save.",
+    welcome: "Hi, I’m RobotCYB. Ask a question, draft something, or save an assignment. Forward a text message to turn it into an assignment card.",
     privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
@@ -136,20 +162,33 @@ function showCard(render, item, t) {
   return render(text, [actions]);
 }
 
-function showList(render, items, t) {
+function showList(render, items, t, navigation = []) {
   const rows = items.map((item) => [button(item.title, `open:${item.id}`)]);
-  return render(rows.length ? t.list : t.empty, rows);
+  return render(rows.length ? t.list : t.empty, [...rows, ...navigation]);
 }
 
 function modes(t) {
-  return [[button(t.chatMode, "mode:chat"), button(t.taskMode, "mode:tasks")],
-    [button(t.chatNew, "mode:new"), button(t.chatList, "mode:list")]];
+  return [[button(t.chatNew, "mode:new"), button(t.chatList, "mode:list")],
+    [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
+}
+
+async function showHome(dialogs, owner, render, t, aiAvailable) {
+  const active = aiAvailable && await dialogs.active(owner);
+  const rows = [
+    ...(aiAvailable ? [
+      [button(active ? t.resumeChat : t.startChat, "mode:chat"), button(t.ideas, "help:ideas")],
+      [button(t.chatList, "mode:list"), button(t.researchHelp, "help:research")],
+    ] : []),
+    [button(t.taskMode, "mode:tasks"), button(t.recent, "list")],
+    [button(t.knowledge, "help:knowledge")],
+  ];
+  return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
 }
 
 async function changeMode(action, dialogs, owner, render, t, now) {
   if (action === "tasks") {
     await dialogs.pause(owner);
-    return render(t.taskReady, modes(t));
+    return render(t.taskReady, [[button(t.recent, "list"), button(t.home, "home")]]);
   }
   if (action === "list") {
     const list = await dialogs.list(owner);
@@ -164,15 +203,30 @@ async function changeMode(action, dialogs, owner, render, t, now) {
   return render(t.chatReady, modes(t));
 }
 
-async function fromCallback(query, store, dialogs, api, t, now) {
+async function fromCallback(query, store, dialogs, api, t, now, env) {
   await api("answerCallbackQuery", { callback_query_id: query.id });
   // An inline callback may have inline_message_id without message/chat.
   // Never dereference a missing message, leak data into inline messages or throw 503.
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
-  if (query.data === "list") return showList(render, await store.latest(query.from.id), t);
+  const homeRow = [button(t.home, "home")];
+  switch (query.data) {
+    case "home":
+      return showHome(dialogs, query.from.id, render, t, Boolean(env.AI));
+    case "help:ideas":
+      return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
+    case "help:research":
+      return render(t.researchGuide, [homeRow]);
+    case "help:knowledge":
+      return render(knowledgeCard("", t === copy.ru), [homeRow]);
+    case "list":
+      return showList(render, await store.latest(query.from.id), t, [homeRow]);
+  }
   const mode = /^mode:(chat|tasks|new|list)$/u.exec(query.data ?? "");
-  if (mode) return changeMode(mode[1], dialogs, query.from.id, render, t, now);
+  if (mode) {
+    if (!env.AI && ["chat", "new"].includes(mode[1])) return render(t.chatOffline, [homeRow]);
+    return changeMode(mode[1], dialogs, query.from.id, render, t, now);
+  }
   const selected = /^dialog:([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (selected) {
     const opened = await dialogs.select(query.from.id, selected[1]);
@@ -280,7 +334,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     switch (command) {
       case "/start":
       case "/help":
-        return render(t.welcome + (env.AI ? "\n\n" + t.aiOn.trim() : ""), env.AI ? [...modes(t), ...listButton] : listButton);
+        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -387,7 +441,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
   const store = caseStore(env.DB);
   const dialogs = dialogStore(env.DB);
-  if (query) return fromCallback(query, store, dialogs, api, t, now);
+  if (query) return fromCallback(query, store, dialogs, api, t, now, env);
   return fromMessage(message, store, dialogs, api, t, now, env);
 }
 
