@@ -136,7 +136,7 @@ function telegram(token) {
     const payload = multipart ? new FormData() : null;
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
-        if (key === "photo") payload.append(key, value, "robotcyb.jpg");
+        if (key === "photo") payload.append(key, value, value.type === "image/png" ? "robotcyb.png" : "robotcyb.jpg");
         else if (key === "document") payload.append(key, value, value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }

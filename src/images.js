@@ -2,7 +2,11 @@ import { telegramFile } from "./everyday.js";
 
 const maxPhoto = 2_000_000;
 const maxOutput = 8_000_000;
-export const imagePrompt = /^(?:\/image(?:@\w+)?|(?:нарисуй|сгенерируй картинку|сделай картинку))(?:[\s,:]+([\s\S]+)|$)/iu;
+const imageWords = "картинку|изображение|фото(?:графию)?|иллюстрацию|постер|аватар(?:ку)?|обложку";
+const draw = "(?:нарисуй|нарисовать|draw|generate\\s+an?\\s+image)";
+const createImage = "(?:сгенерируй|сгенерировать|создай|создать|сделай|сделать|делай|рисуй)\\s+(?:" + imageWords + ")";
+const requestPrefix = "(?:(?:@?robotcyb(?:_bot)?|робот\\s*циб|робот\\s*сиб|пожалуйста|давай|(?:ты\\s+)?можешь|можно|мне нужен|мне нужна)[\\s,:—-]+)*";
+export const imagePrompt = new RegExp("^" + requestPrefix + "(?:/image(?:@\\w+)?|" + draw + "|" + createImage + ")(?:[\\s,:—-]+([\\s\\S]+)|[.!?]*$)", "iu");
 export const musicPrompt = /^(?:\/music(?:@\w+)?|(?:сделай|напиши)\s+(?:песню|музыку))(?:[\s,:]+([\s\S]+)|$)/iu;
 
 export function telegramPhoto(message) {
@@ -61,7 +65,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     }
     return true;
   }
-  const prompt = command[1]?.trim();
+  const prompt = command[1]?.replace(/^пожалуйста[\s,]+/iu, "").trim();
   if (!prompt || prompt.length > 1000) {
     await render(ru ? "Опиши картинку в одном сообщении до 1000 символов. Например: «Нарисуй постер CicadaFarm на фоне зимней тайги»." : "Describe the image in up to 1,000 characters.");
     return true;
@@ -69,11 +73,15 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
   let photo;
   try {
     const result = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", { prompt, steps: 4 });
-    if (typeof result?.image !== "string" || result.image.length > maxOutput) throw Error("Invalid generated image");
-    const bytes = Uint8Array.from(atob(result.image), (char) => char.charCodeAt(0));
-    if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw Error("Expected JPEG output");
-    photo = new Blob([bytes], { type: "image/jpeg" });
+    const encoded = result?.image?.replace(/^data:image\/(?:jpeg|png);base64,/u, "");
+    if (typeof encoded !== "string" || encoded.length > maxOutput) throw Error("Invalid generated image");
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+    const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+    if (!jpeg && !png) throw Error("Expected a JPEG or PNG result");
+    photo = new Blob([bytes], { type: jpeg ? "image/jpeg" : "image/png" });
   } catch {
+    console.warn("image_generation_failed");
     await render(ru ? "Генерация картинки сейчас недоступна. Попробуй чуть позже." : "I could not generate the image. Please try later.");
     return true;
   }

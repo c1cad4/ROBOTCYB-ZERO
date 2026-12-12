@@ -807,3 +807,30 @@ test("relative reminders resolve both before and after the task", async (t) => {
     ["проверить корм", f.time + 30 * 60_000, 2],
   ]);
 });
+
+test("a conversational drawing request queues and uploads a photo through the webhook", async (t) => {
+  const f = fixture(t);
+  const calls = [];
+  f.env.AI = { async run(model, payload) {
+    assert.match(model, /flux/);
+    assert.equal(payload.prompt, "синюю кружку");
+    return { image: "data:image/png;base64,iVBORw0KGgo=" };
+  } };
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ method: String(url).split("/").at(-1), body: options.body });
+    return Response.json({ ok: true });
+  });
+  const request = new Request("https://worker.test/telegram", {
+    method: "POST",
+    headers: { "X-Telegram-Bot-Api-Secret-Token": f.env.TELEGRAM_WEBHOOK_SECRET },
+    body: JSON.stringify({ message: f.message(11, "RobotCYB, можешь нарисовать синюю кружку") }),
+  });
+  let task;
+  const response = await worker.fetch(request, f.env, { waitUntil(pending) { task = pending; } });
+  assert.equal(response.status, 200);
+  await task;
+  assert.deepEqual(calls.map(({ method }) => method), ["sendMessage", "sendPhoto"]);
+  assert.match(JSON.parse(calls[0].body).text, /Рисую/);
+  assert.equal(calls[1].body.get("photo").type, "image/png");
+  assert.equal(calls[1].body.get("photo").name, "robotcyb.png");
+});
