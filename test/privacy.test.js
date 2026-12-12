@@ -1171,7 +1171,7 @@ test("CicadaFarm scenarios distinguish price, delivery and confirmed orders", as
   const scenarios = [
     ["В четверг пришлю цену на комбикорм", "Комбикорм стоит 1 400 ₽."],
     ["В четверг сообщу дату доставки пшеницы", "Пшеницу привезём в пятницу."],
-    ["В четверг подтвержу заказ овса", "Заказ овса: подтверждаю заказ."],
+    ["В четверг подтвержу тестовый заказ овса", "Заказ овса подтверждён."],
   ];
   for (const [promise, reply] of scenarios) {
     const offer = (await f.sendMessage(11, "/watch " + promise)).at(-1).body;
