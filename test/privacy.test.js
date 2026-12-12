@@ -962,3 +962,19 @@ test("a forwarded generated photo gets a description even when the vision query 
   assert.match(inputs[0].messages[1].content, /Кратко опиши фото/);
   assert.equal(inputs[2].task, "caption");
 });
+
+test("photo description reaches Gemma even when both existing image models fail", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run(model, payload) {
+    if (!model.includes("gemma")) throw Error("Image model unavailable");
+    assert.equal(payload.messages[1].content[0].type, "image_url");
+    assert.match(payload.messages[1].content[0].image_url.url, /^data:image\/jpeg;base64,/);
+    assert.match(payload.messages[1].content[1].text, /Кратко опиши фото/);
+    return { choices: [{ message: { content: "На изображении французский бульдог на синем диване." } }] };
+  } };
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(Uint8Array.of(255, 216, 255, 217)));
+  const [reply] = await f.sendMessage(11, "", { photo: [{ file_id: "dog" }] });
+  assert.match(reply.body.text, /бульдог на синем диване/);
+});

@@ -15,6 +15,17 @@ const freshMs = 60_000;
 const staleMs = 30 * 60_000;
 
 
+async function fetchMarket(url, headers) {
+  const signal = AbortSignal.timeout(6500);
+  const response = await fetch(url, { headers, signal, redirect: "manual" });
+  if (response.status < 300 || response.status >= 400) return response;
+  const location = response.headers.get("location");
+  if (!location) return response;
+  const target = new URL(location, url);
+  if (target.origin !== new URL(url).origin || target.username || target.password) return response;
+  return fetch(target.href, { headers, signal, redirect: "manual" });
+}
+
 async function marketSnapshot(key, headers) {
   const edge = globalThis.caches?.default;
   const cacheKey = new Request("https://robotcyb-zero-staging.dmitry-suh.workers.dev/_market-cache/" + encodeURIComponent(key));
@@ -44,7 +55,7 @@ async function marketSnapshot(key, headers) {
   }
 
   try {
-    const response = await fetch(key, { headers, signal: AbortSignal.timeout(6500), redirect: "error" });
+    const response = await fetchMarket(key, headers);
     if (!response.ok) {
       console.warn("market_upstream_http", { provider: new URL(key).hostname, status: response.status });
       const after = response.headers.get("retry-after");
@@ -59,7 +70,11 @@ async function marketSnapshot(key, headers) {
     await remember({ snapshot, retryAt: 0 });
     return snapshot;
   } catch (error) {
-    if (!error.status) console.warn("market_upstream_error", { provider: new URL(key).hostname, type: error.name });
+    if (!error.status) {
+      const knownReasons = /timed out|timeout|aborted|redirect|fetch failed|network|dns|ssl|tls|different request|subrequest/iu;
+      const reason = knownReasons.exec(error.message ?? "")?.[0]?.toLowerCase() ?? "unknown";
+      console.warn("market_upstream_error", { provider: new URL(key).hostname, type: error.name, reason });
+    }
     if (!cache.get(key)?.retryAt || cache.get(key).retryAt <= now) {
       await remember({ snapshot: last ?? null, retryAt: Date.now() + 15_000 });
     }
