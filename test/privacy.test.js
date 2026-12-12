@@ -758,7 +758,8 @@ test("photos are queued with their caption and generated images are sent as Tele
   const models = [];
   f.env.AI = { async run(model, payload) {
     models.push({ model, payload });
-    return model.endsWith("schnell") ? { image: "/9j/2Q==" } : { response: "На ценнике 1 400 ₽." };
+    if (model.endsWith("schnell")) return { image: "/9j/2Q==" };
+    return { response: model.includes("vision") ? "На ценнике 1 400 ₽." : "winter taiga" };
   } };
   t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
     ? Response.json({ ok: true, result: { file_path: "photos/file.jpg" } }) : new Response(jpeg));
@@ -769,7 +770,7 @@ test("photos are queued with their caption and generated images are sent as Tele
   const created = await f.sendMessage(11, "Нарисуй зимнюю тайгу");
   assert.equal(created[0].method, "sendPhoto");
   assert.equal(created[0].body.photo.type, "image/jpeg");
-  assert.equal(models[1].payload.prompt, "зимнюю тайгу");
+  assert.equal(models.at(-1).payload.prompt, "winter taiga");
   const jobs = mediaJobs(f.env.DB);
   const message = f.message(11, "", { photo: [{ file_id: "photo" }], caption: "Сколько стоит?" });
   assert.equal(await jobs.enqueue(message, "document", f.time), "queued");
@@ -812,8 +813,8 @@ test("a conversational drawing request queues and uploads a photo through the we
   const f = fixture(t);
   const calls = [];
   f.env.AI = { async run(model, payload) {
-    assert.match(model, /flux/);
-    assert.equal(payload.prompt, "синюю кружку");
+    if (!model.includes("flux")) return { response: "a blue mug" };
+    assert.equal(payload.prompt, "a blue mug");
     return { image: "data:image/png;base64,iVBORw0KGgo=" };
   } };
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -833,4 +834,30 @@ test("a conversational drawing request queues and uploads a photo through the we
   assert.match(JSON.parse(calls[0].body).text, /Рисую/);
   assert.equal(calls[1].body.get("photo").type, "image/png");
   assert.equal(calls[1].body.get("photo").name, "robotcyb.png");
+});
+
+test("the dog stays the subject and blank-caption images use the fallback if vision is unavailable", async (t) => {
+  const f = fixture(t);
+  const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+  const called = [];
+  f.env.AI = { async run(model, payload) {
+    called.push(model);
+    if (model.endsWith("schnell")) {
+      assert.match(payload.prompt, /single clearly visible domestic dog/);
+      return { image: "/9j/2Q==" };
+    }
+    if (model.includes("llama")) throw Object.assign(new Error("not available"), { code: 403 });
+    assert.match(model, /moondream/);
+    assert.match(payload.image, /^data:image\/png;base64,/);
+    assert.match(payload.question, /Кратко опиши фото/);
+    return { answer: "На снимке собака." };
+  } };
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "documents/p.png" } }) : new Response(png));
+  const [generated] = await f.sendMessage(11, "Нарисуй мне собаку");
+  assert.equal(generated.method, "sendPhoto");
+  assert.match(generated.body.caption, /собаку/);
+  const [described] = await f.sendMessage(11, "", { document: { file_id: "png", file_name: "test.png" } });
+  assert.match(described.body.text, /На снимке собака/);
+  assert.equal(called.length, 3);
 });

@@ -1,4 +1,4 @@
-import { imagePrompt, telegramPhoto } from "./images.js";
+import { imageDocument, imagePrompt, telegramPhoto } from "./images.js";
 
 const maxAttempts = 3;
 const leaseMs = 180_000;
@@ -17,8 +17,9 @@ export function mediaJobs(db) {
         chat: { id: owner, type: "private" },
         from: { id: owner, language_code: message.from.language_code },
         ...(file ? { [kind]: { file_id: file.file_id, file_size: file.file_size,
-          duration: file.duration, file_name: file.file_name } } : {}),
+          duration: file.duration, file_name: file.file_name, mime_type: file.mime_type } } : {}),
         ...(message.photo ? { photo: [telegramPhoto(message)].filter(Boolean), caption: message.caption?.slice(0, 1000) } : {}),
+        ...(imageDocument(message.document) ? { caption: message.caption?.slice(0, 1000) } : {}),
         ...(!file && !message.photo ? { text: message.text } : {}),
       });
       const { meta } = await q(`INSERT INTO media_jobs
