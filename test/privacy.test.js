@@ -245,6 +245,22 @@ test("project knowledge uses sourced cards and supplies context to RobotCYB", as
   assert.match(card[0].body.text, /https:\/\/github.com\/cyberia-to\/cyb\/releases/);
   const catalog = await f.sendMessage(11, "/knowledge");
   assert.match(catalog[0].body.text, /cicadafarm/);
+  assert.doesNotMatch(catalog[0].body.text, /mastercyb/iu);
+  for (const action of ["help:knowledge", "kb:mastercyb"]) {
+    const menu = await f.click(11, action);
+    const buttons = menu.at(-1).body.reply_markup.inline_keyboard.flat();
+    assert.deepEqual(buttons.map(({ callback_data }) => callback_data),
+      ["kb:robotcyb", "kb:cicadafarm", "kb:cyb", "home"]);
+  }
+  f.env.AI = {
+    async run(model, { messages }) {
+      assert.match(messages[0].content, /MasterCYB is a public contributor/);
+      assert.match(messages[0].content, /https:\/\/github.com\/cyberia-to\/cyb\/releases/);
+      return { response: "MasterCYB публиковал релизы Cyb." };
+    },
+  };
+  const masterChat = await f.sendMessage(11, "/chat Кто такой MasterCYB?");
+  assert.match(masterChat[0].body.text, /публиковал релизы/u);
   f.env.AI = {
     async run(model, { messages }) {
       assert.match(messages[0].content, /CicadaFarm is associated/);

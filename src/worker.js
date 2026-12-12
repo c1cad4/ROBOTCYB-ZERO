@@ -256,16 +256,17 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
       return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
     case "help:research":
       return render(t.researchGuide, [homeRow]);
+    case "kb:mastercyb":
     case "help:knowledge":
       return render(t.knowledge, [
         [button("RobotCYB", "kb:robotcyb"), button("CicadaFarm", "kb:cicadafarm")],
-        [button("Cyb / Cyberia", "kb:cyb"), button("MasterCYB", "kb:mastercyb")],
+        [button("Cyb / Cyberia", "kb:cyb")],
         homeRow,
       ]);
     case "list":
       return showList(render, await store.latest(query.from.id), t, [homeRow]);
   }
-  const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
+  const knowledge = /^kb:(robotcyb|cicadafarm|cyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
   if (query.data === "watchkeep") return render("✓ Ожидание осталось открытым. Список — /waiting.");

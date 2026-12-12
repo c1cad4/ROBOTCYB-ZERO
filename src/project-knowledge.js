@@ -78,8 +78,8 @@ export function knowledgeCard(topic, russian) {
     key ? Object.values(projectKnowledge).find((item) => item.match.test(key)) : null;
   if (!entry) {
     return russian
-      ? "База знаний RobotCYB\n/knowledge robotcyb — история и планы\n/knowledge cicadafarm — Цикада Ферма\n/knowledge cyb — Cyberia и Soft3\n/knowledge mastercyb — автор релизов Cyb и Cyber"
-      : "RobotCYB project knowledge\n/knowledge robotcyb\n/knowledge cicadafarm\n/knowledge cyb\n/knowledge mastercyb";
+      ? "База знаний RobotCYB\n/knowledge robotcyb — история и планы\n/knowledge cicadafarm — Цикада Ферма\n/knowledge cyb — Cyberia и Soft3"
+      : "RobotCYB project knowledge\n/knowledge robotcyb\n/knowledge cicadafarm\n/knowledge cyb";
   }
   const paragraphs = russian ? entry.ru :
     ["Past. " + entry.past, "Present. " + entry.present, "Plans. " + entry.future];
