@@ -291,7 +291,7 @@ export function everydayStore(db) {
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved' AND due_at > ?`, owner, id, now).first();
     },
     async due(now) {
-      return (await q(`SELECT id, owner_id, content, repeats_left FROM everyday_items WHERE kind = 'reminder'
+      return (await q(`SELECT id, owner_id, title, content, repeats_left FROM everyday_items WHERE kind = 'reminder'
         AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
         ORDER BY due_at LIMIT 20`, now, now).all()).results;
     },

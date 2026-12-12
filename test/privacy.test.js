@@ -1074,3 +1074,30 @@ test("weekly fiction is opt-in, owner-scoped, deduplicated and erased on unsubsc
   assert.equal((await profile.read(11)).weekly, 0);
   assert.deepEqual(await profile.snippets(11, sunday + 5 * 60_000), []);
 });
+
+test("forwarded supplier promise needs confirmation and only its owner can close it", async (t) => {
+  const f = fixture(t);
+  const draft = await f.sendMessage(11, "В четверг пришлю новую цену на комбикорм. Скажи до пятницы, сколько мешков брать.", {
+    forward_origin: { type: "hidden_user" },
+  });
+  assert.match(draft.at(-1).body.text, /Тебя просят: «Скажи до пятницы/u);
+  const save = draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет/u);
+  assert.match((await f.click(12, save)).at(-1).body.text, /уже обработано/u);
+  assert.match((await f.click(11, save)).at(-1).body.text, /Поставил на контроль/u);
+  const listing = await f.sendMessage(11, "/waiting");
+  const close = listing.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(listing.at(-1).body.text, /пришлю новую цену/u);
+  assert.match((await f.click(11, close)).at(-1).body.text, /Ответ получен/u);
+  assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет/u);
+});
+
+test("non-pilot Domino is fixed public content with no model or database access", async (t) => {
+  const f = fixture(t);
+  const start = await f.sendMessage(13, "/start domino");
+  const action = start.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  const demo = await f.click(13, action);
+  assert.match(demo.at(-1).body.text, /вымышленная история/u);
+  assert.match(demo.at(-1).body.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t.me\/share\/url/u);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items").get().n, 0);
+});

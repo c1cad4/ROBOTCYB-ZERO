@@ -1,3 +1,5 @@
+import { followupTitle, followupRequest, offerFollowup, followupAction, showFollowups } from "./followups.js";
+import { publicDemo } from "./demo.js";
 import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { handleImages, musicPrompt } from "./images.js";
@@ -266,6 +268,8 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
+  const watch = /^watch(save|close):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  if (watch) return followupAction(env.DB, query.from.id, watch[2], watch[1], now, render);
   const momentAction = /^moment(cancel|done):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (momentAction) {
     const done = momentAction[1] === "done";
@@ -677,6 +681,10 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const owner = message.from.id;
   const preferences = personalityStore(env.DB);
   const profile = await preferences.read(owner);
+  const followup = followupRequest(message, source);
+  if (followup !== null && (!message.forward_origin || profile.mode !== "subtext")) {
+    return offerFollowup(env, message, followup, now, render);
+  }
   const special = specialRequest(source, profile, Boolean(message.forward_origin));
   if (special) {
     if (!special.prompt && special.mode === "subtext") {
@@ -753,6 +761,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         }
         return whileTyping(api, owner, () => answerWithAI(command, prompt, env, render, t, [], [], undefined, profile));
       }
+      case "/waiting":
+      case "/received":
+        return showFollowups(env.DB, owner, render);
       case "/settings":
       case "/character":
         return showPersonality(profile, render);
@@ -815,6 +826,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
 
   const t = /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
+  if (await publicDemo(update, api, allowed.includes(String(user.id)))) return;
   if (!allowed.includes(String(user.id))) {
     // An unauthorised user must still be able to read our privacy policy.
     if (!query && /^\/(?:start|help|privacy)(?:[\s@]|$)/u.test(message.text ?? "")) {
@@ -839,7 +851,7 @@ async function deliverReminders(env, now) {
     try {
       await send("sendMessage", {
         chat_id: item.owner_id, text: "🔔 " + item.content,
-        ...(item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
+        ...(item.title === followupTitle ? { reply_markup: { inline_keyboard: [[button("Ответ получен", `watchclose:${item.id}`)]] } } : item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
       });
       await items.sent(item.id, now);
     } catch (error) {
