@@ -943,3 +943,22 @@ test("market quotes use a labeled backup when CoinGecko is unavailable", async (
   const [reply] = await f.sendMessage(11, "Покажи SOL и BTC за сутки");
   assert.match(reply.body.text, /Coinbase Exchange.*BTC.*\+2%.*SOL.*\+2%/s);
 });
+
+test("a forwarded generated photo gets a description even when the vision query is empty", async (t) => {
+  const f = fixture(t);
+  const inputs = [];
+  f.env.AI = { async run(model, payload) {
+    inputs.push(payload);
+    if (model.includes("vision")) throw Error("unavailable");
+    if (payload.task === "query") return { answer: "" };
+    if (payload.task === "caption") return { caption: "A French bulldog is sitting." };
+    return { response: "На снимке сидит французский бульдог." };
+  } };
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(Uint8Array.of(255, 216, 255, 217)));
+  const [reply] = await f.sendMessage(11, "", { photo: [{ file_id: "dog" }], caption: "🎨 французского бульдога", forward_origin: { type: "user" } });
+  assert.match(reply.body.text, /сидит французский бульдог/);
+  assert.match(inputs[0].messages[1].content, /Кратко опиши фото/);
+  assert.equal(inputs[2].task, "caption");
+});

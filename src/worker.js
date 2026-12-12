@@ -775,7 +775,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     return;
   }
 
-  const t = /^ru(?:-|$)/iu.test(user.language_code ?? "") ? copy.ru : copy.en;
+  const t = /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
   if (!allowed.includes(String(user.id))) {
     // An unauthorised user must still be able to read our privacy policy.
     if (!query && /^\/(?:start|help|privacy)(?:[\s@]|$)/u.test(message.text ?? "")) {
@@ -842,7 +842,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
   } catch {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {
-      const ru = /^ru(?:-|$)/iu.test(JSON.parse(job.payload).from.language_code ?? "");
+      const ru = /^ru(?:-|$)/iu.test(JSON.parse(job.payload).from.language_code ?? "ru");
       await guardedApi("sendMessage", {
         chat_id: owner,
         text: ru ? "Не удалось обработать файл. Попробуй отправить его ещё раз." :
@@ -871,7 +871,7 @@ async function acceptMedia(env, queued, ctx, now) {
   const state = await jobs.enqueue(message, kind, now);
   if (state === "duplicate") return;
 
-  const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "");
+  const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "ru");
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   const busy = state === "busy";
   const generating = !message.photo && !message.document && !message.voice;

@@ -13,7 +13,7 @@ const pct = (value) => marketNumber(value) === null ? "нет данных" : Nu
 
 const freshMs = 60_000;
 const staleMs = 30 * 60_000;
-const inflight = new Map();
+
 
 async function marketSnapshot(key, headers) {
   const edge = globalThis.caches?.default;
@@ -44,18 +44,22 @@ async function marketSnapshot(key, headers) {
   }
 
   try {
-    const response = await fetch(key, { headers, signal: AbortSignal.timeout(4500), redirect: "error" });
+    const response = await fetch(key, { headers, signal: AbortSignal.timeout(6500), redirect: "error" });
     if (!response.ok) {
+      console.warn("market_upstream_http", { provider: new URL(key).hostname, status: response.status });
       const after = response.headers.get("retry-after");
       const seconds = after && /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
       const delay = response.status === 429 ? Math.min(900_000, Math.max(60_000, seconds || 0)) : 15_000;
       await remember({ snapshot: last ?? null, retryAt: Date.now() + delay });
-      throw new Error("Market API unavailable");
+      const error = new Error("Market API unavailable");
+      error.status = response.status;
+      throw error;
     }
     const snapshot = { payload: await response.json(), fetchedAt: Date.now() };
     await remember({ snapshot, retryAt: 0 });
     return snapshot;
   } catch (error) {
+    if (!error.status) console.warn("market_upstream_error", { provider: new URL(key).hostname, type: error.name });
     if (!cache.get(key)?.retryAt || cache.get(key).retryAt <= now) {
       await remember({ snapshot: last ?? null, retryAt: Date.now() + 15_000 });
     }
@@ -64,15 +68,9 @@ async function marketSnapshot(key, headers) {
   }
 }
 
-async function data(key, headers = {}) {
-  if (inflight.has(key)) return inflight.get(key);
-  const pending = marketSnapshot(key, headers);
-  inflight.set(key, pending);
-  try {
-    return await pending;
-  } finally {
-    inflight.delete(key);
-  }
+function data(key, headers = {}) {
+  // A Worker request must own its network I/O; cache completed snapshots only.
+  return marketSnapshot(key, headers);
 }
 
 export function poolAddress(source) {
