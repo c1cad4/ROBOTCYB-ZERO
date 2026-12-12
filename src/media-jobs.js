@@ -23,10 +23,11 @@ export function mediaJobs(db) {
       const { meta } = await q(`INSERT INTO media_jobs
         (owner_id, message_id, kind, payload, created_at, ready_at, state)
         SELECT ?, ?, ?, ?, ?, ?, 'pending'
-        WHERE (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND created_at >= ?) < 3
+        WHERE (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND state IN ('pending','running')) < 3
+          AND (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND created_at >= ?) < 12
           AND (SELECT COUNT(*) FROM media_jobs WHERE state IN ('pending','running')) < 100
         ON CONFLICT(owner_id, message_id) DO NOTHING`,
-      owner, id, kind, payload, now, now, owner, now - repeatWindow).run();
+      owner, id, kind, payload, now, now, owner, owner, now - repeatWindow).run();
       if (meta.changes) return "queued";
       return await q("SELECT 1 FROM media_jobs WHERE owner_id = ? AND message_id = ?", owner, id).first()
         ? "duplicate" : "busy";
