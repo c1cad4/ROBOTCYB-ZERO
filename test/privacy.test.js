@@ -776,3 +776,34 @@ test("photos are queued with their caption and generated images are sent as Tele
   const { payload } = await jobs.claim(11, message.message_id, f.time);
   assert.equal(JSON.parse(payload).caption, "Сколько стоит?");
 });
+
+test("a receipt becomes an expense only after its owner confirms the amount", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() {
+    return { response: "В чеке читается 2 800 ₽.\nПОКУПКА: 2 мешка комбикорма за 2800" };
+  } };
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/r.jpg" } })
+    : new Response(Uint8Array.of(255, 216, 255, 217)));
+  const [reply] = await f.sendMessage(11, "", { photo: [{ file_id: "receipt" }], caption: "Разбери чек" });
+  assert.match(reply.body.text, /Проверь покупку.*2\s800/s);
+  const save = reply.body.reply_markup.inline_keyboard[0][0].callback_data;
+  const count = () => f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n;
+  assert.equal(count(), 0);
+  await f.click(12, save);
+  assert.equal(count(), 0);
+  await f.click(11, save);
+  assert.equal(count(), 1);
+  assert.match((await f.sendMessage(11, "Сколько я потратил на корм в этом месяце?"))[0].body.text, /2\s800/);
+});
+
+test("relative reminders resolve both before and after the task", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Через 20 минут напомни выключить насос");
+  await f.sendMessage(11, "Напомни проверить корм через полчаса");
+  const rows = f.sqlite.prepare("SELECT content, due_at, repeats_left FROM everyday_items ORDER BY due_at").all();
+  assert.deepEqual(rows.map(({ content, due_at, repeats_left }) => [content, due_at, repeats_left]), [
+    ["выключить насос", f.time + 20 * 60_000, 2],
+    ["проверить корм", f.time + 30 * 60_000, 2],
+  ]);
+});

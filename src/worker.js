@@ -288,6 +288,10 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     }
     const saved = await items.save(query.from.id, itemAction[2], now, itemAction[1] === "repeatitem" ? 2 : 0);
     if (!saved) return render("Черновик недоступен или время напоминания уже прошло.");
+    if (saved.kind === "note" && saved.title === purchaseTitle) {
+      return render("✓ Записал: " + purchaseSummary(parsePurchase(saved.content)),
+        [[button("Отменить запись", `discardpurchase:${saved.id}`)]]);
+    }
     return render(saved.kind === "reminder"
       ? "🔔 Напомню " + localDate(saved.due_at, saved.timezone || userTimezone) + " (" + (saved.timezone || userTimezone) + "): " + saved.content +
         (saved.repeats_left ? "\nЕсли не нажмёшь «Готово», напомню ещё дважды через 10 минут." : "")
@@ -474,7 +478,20 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
-  if (await handleImages(message, env, api, render, t === copy.ru)) return;
+  if (await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
+    const purchase = parsePurchase(candidate);
+    if (!purchase) return false;
+    const item = await everydayStore(env.DB).draft(
+      message.from.id, message.message_id, "note", purchaseTitle, candidate, now,
+    );
+    if (item.state === "draft") {
+      const storedPurchase = parsePurchase(item.content);
+      await render((text ? text + "\n\n" : "") + "Проверь покупку: " + purchaseSummary(storedPurchase), [
+        [button("Сохранить покупку", `saveitem:${item.id}`), button("Отмена", `cancelitem:${item.id}`)],
+      ]);
+    }
+    return true;
+  })) return;
   const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
   if (song) {
     if (!song[1]?.trim()) return render("Опиши тему песни, настроение и голоса. Например: «Сделай песню о зимней тайге, поют мужчина и женщина».");
@@ -570,7 +587,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         [button("Отменить", `stopreminder:${item.id}`), button("В календарь", `calendaritem:${item.id}`)],
       ]);
     }
-    const reminder = /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:[\s,:]+|$)(.*)$/isu.exec(source);
+    const shifted = /^(через\s+(?:\d{1,3}\s+(?:минут[уы]?|час(?:а|ов)?)|полчаса|час))\s*,?\s*напомни(?:\s+мне)?[\s,:]+(.+)$/isu.exec(source);
+    const reminder = shifted ? [shifted[0], shifted[1] + " " + shifted[2]] : /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:[\s,:]+|$)(.*)$/isu.exec(source);
     if (reminder) {
       const zone = await everydayStore(env.DB).timezone(message.from.id);
       const parsed = parseReminder(reminder[1].trim(), now, zone);

@@ -39,6 +39,16 @@ function toInstant(wall, zone) {
 }
 
 export function parseReminder(input, now, zone = userTimezone) {
+  const delay = "через\\s+(?:(\\d{1,3})\\s+(минут[уы]?|час(?:а|ов)?)|(полчаса|час))";
+  const leadingDelay = new RegExp("^" + delay + "[\\s,:]+(.+)$", "isu").exec(input);
+  const trailingDelay = leadingDelay ? null : new RegExp("^(.+?)\\s+" + delay + "[.!?]*$", "isu").exec(input);
+  if (leadingDelay || trailingDelay) {
+    const [count, unit, short, task] = leadingDelay ? leadingDelay.slice(1)
+      : [...trailingDelay.slice(2), trailingDelay[1]];
+    const minutes = short ? (short.toLowerCase() === "час" ? 60 : 30)
+      : Number(count) * (/^час/iu.test(unit) ? 60 : 1);
+    return minutes > 0 ? { due: now + minutes * 60_000, task: task.trim() } : null;
+  }
   const first = prefix.exec(input);
   const last = first ? null : suffix.exec(input);
   if (!first && !last) return null;
