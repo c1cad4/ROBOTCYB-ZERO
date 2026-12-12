@@ -10,7 +10,7 @@ import { deletionRequestLifetimeMs } from "../src/cases.js";
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -348,7 +348,7 @@ test("everyday actions require confirmation and are isolated by user", async (t)
   assert.match((await f.sendMessage(11, "/journal"))[0].body.text, /в записях: 15/);
 
   const pending = (await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи"))[0].body;
-  assert.match(pending.text, /09:00.*Владивосток/);
+  assert.match(pending.text, /09:00.*Asia\/Vladivostok/);
   await f.click(11, pending.reply_markup.inline_keyboard[0][0].callback_data);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 3);
 
@@ -538,4 +538,45 @@ test("Telegram file download follows same-origin redirects without forwarding to
   target = "https://example.org/should-not-be-requested";
   await assert.rejects(telegramFile("test", "voice", 100), /telegram_download_redirect/);
   assert.equal(urls.some((url) => url.startsWith("https://example.org/")), false);
+});
+
+test("a natural reminder uses the owner's local clock and stops repeats when marked done", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Часовой пояс: Амстердам");
+  const draft = (await f.sendMessage(11, "Напомни мне купить комбикорм в 12-30"))[0].body;
+  assert.match(draft.text, /12:30.*Europe\/Amsterdam/);
+  const repeat = draft.reply_markup.inline_keyboard[1][0].callback_data;
+  await f.click(11, repeat);
+  const due = f.sqlite.prepare("SELECT due_at FROM everyday_items WHERE kind = 'reminder'").get().due_at;
+  assert.equal(due, Date.UTC(2026, 11, 11, 11, 30));
+  const delivered = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    delivered.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  });
+  const tick = async (now) => {
+    let pending;
+    worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { pending = task; } });
+    await pending;
+  };
+  await tick(due);
+  await tick(due + 10 * 60_000);
+  assert.equal(delivered.length, 2);
+  assert.match(delivered[0].text, /купить комбикорм/);
+  await f.click(11, delivered[0].reply_markup.inline_keyboard[0][0].callback_data, due + 10 * 60_000);
+  await tick(due + 20 * 60_000);
+  assert.equal(delivered.length, 2);
+  const tooLate = (await f.sendMessage(11, "Напомни купить корм в 09-00", {}, due))[0].body;
+  assert.match(tooLate.text, /12\.12\.2026/);
+});
+
+test("finished voice jobs do not fill the concurrent file limit", async (t) => {
+  const f = fixture(t);
+  const jobs = mediaJobs(f.env.DB);
+  for (let id = 1; id <= 4; id += 1) {
+    const message = f.message(11, "", { message_id: id, voice: { file_id: "voice" } });
+    assert.equal(await jobs.enqueue(message, "voice", f.time), "queued");
+    const claimed = await jobs.claim(11, id, f.time);
+    await jobs.finish(claimed, "done");
+  }
 });
