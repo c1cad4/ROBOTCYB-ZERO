@@ -1,5 +1,5 @@
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { everydayStore, noteText, parseReminder, pricePerKg, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
+import { everydayStore, normalizeTimezone, noteText, parseReminder, pricePerKg, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -255,17 +255,22 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
-  const itemAction = /^(saveitem|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  const itemAction = /^(saveitem|repeatitem|stopreminder|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (itemAction) {
     const items = everydayStore(env.DB);
+    if (itemAction[1] === "stopreminder") {
+      await items.stop(query.from.id, itemAction[2]);
+      return render("✓ Готово. Повторов больше не будет.");
+    }
     if (itemAction[1] === "cancelitem") {
       const result = await items.cancel(query.from.id, itemAction[2]);
       return render(result.meta.changes ? "Отменено." : "Этот черновик уже обработан.");
     }
-    const saved = await items.save(query.from.id, itemAction[2], now);
+    const saved = await items.save(query.from.id, itemAction[2], now, itemAction[1] === "repeatitem" ? 2 : 0);
     if (!saved) return render("Черновик недоступен или время напоминания уже прошло.");
     return render(saved.kind === "reminder"
-      ? "🔔 Напомню " + localDate(saved.due_at) + " (Владивосток): " + saved.content
+      ? "🔔 Напомню " + localDate(saved.due_at, saved.timezone || userTimezone) + " (" + (saved.timezone || userTimezone) + "): " + saved.content +
+        (saved.repeats_left ? "\nЕсли не нажмёшь «Готово», напомню ещё дважды через 10 минут." : "")
       : "✓ Сохранено: " + saved.title + (saved.kind === "note" && pricePerKg(saved.content) ? "\n" + pricePerKg(saved.content) : ""));
   }
   const assignment = /^casefrom:(\d{1,15})$/u.exec(query.data ?? "");
@@ -391,21 +396,22 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   return render(answer, listButton);
 }
 
-const localDate = (time) => new Intl.DateTimeFormat("ru-RU", {
-  timeZone: userTimezone, dateStyle: "short", timeStyle: "short",
+const localDate = (time, zone = userTimezone) => new Intl.DateTimeFormat("ru-RU", {
+  timeZone: zone, dateStyle: "short", timeStyle: "short",
 }).format(time);
 
-async function proposeItem(env, message, render, { kind, title, content, due }, now) {
+async function proposeItem(env, message, render, { kind, title, content, due, zone }, now) {
   const draft = await everydayStore(env.DB).draft(
-    message.from.id, message.message_id, kind, title, content, now, due,
+    message.from.id, message.message_id, kind, title, content, now, due, zone,
   );
   if (draft.state !== "draft") return render("✓ Уже сохранено: " + draft.title);
   const preview = content.length > 700 ? content.slice(0, 700) + "…" : content;
   const calculation = kind === "note" ? pricePerKg(content) : null;
-  const label = kind === "reminder" ? "🔔 " + localDate(due) + " (Владивосток)" : title;
+  const label = kind === "reminder" ? "🔔 " + localDate(draft.due_at, draft.timezone || userTimezone) + " (" + (draft.timezone || userTimezone) + ")" : title;
   return render(label + "\n\n" + preview + (calculation ? "\n\nЦена: " + calculation : ""),
     [[button(kind === "reminder" ? "Поставить напоминание" : "Сохранить", `saveitem:${draft.id}`),
-      button("Отмена", `cancelitem:${draft.id}`)]]);
+      button("Отмена", `cancelitem:${draft.id}`)],
+      ...(kind === "reminder" ? [[button("Напомнить 3 раза", `repeatitem:${draft.id}`)]] : [])]);
 }
 
 async function documentText(env, file) {
@@ -493,14 +499,25 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin) {
+    const zoneCommand = /^(?:часовой\s+пояс|\/timezone(?:@\w+)?)(?:[\s:]+(.*))?$/isu.exec(source);
+    if (zoneCommand) {
+      const items = everydayStore(env.DB);
+      if (!zoneCommand[1]?.trim()) return render("Часовой пояс: " + await items.timezone(message.from.id) +
+        "\nЧтобы изменить, напиши «Часовой пояс: Амстердам» или укажи зону вроде Europe/Moscow.");
+      const zone = normalizeTimezone(zoneCommand[1].trim());
+      if (!zone) return render("Не узнал часовой пояс. Примеры: «Амстердам», «Владивосток», Europe/Moscow.");
+      await items.setTimezone(message.from.id, zone);
+      return render("✓ Часовой пояс: " + zone + ". Сейчас " + localDate(now, zone) + ".");
+    }
     const reminder = /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:\s+|$)(.*)$/isu.exec(source);
     if (reminder) {
-      const parsed = parseReminder(reminder[1].trim(), now);
+      const zone = await everydayStore(env.DB).timezone(message.from.id);
+      const parsed = parseReminder(reminder[1].trim(), now, zone);
       if (!parsed || !parsed.task || parsed.task.length > 500) {
-        return render("Укажи будущие дату и время по Владивостоку. Например: «Напомни завтра в 09:00 проверить ульи».");
+        return render("Укажи время. Например: «Напомни купить комбикорм в 12-30» или «Напомни завтра в 09:00 проверить ульи».");
       }
       return proposeItem(env, message, render, {
-        kind: "reminder", title: "Напоминание", content: parsed.task, due: parsed.due,
+        kind: "reminder", title: "Напоминание", content: parsed.task, due: parsed.due, zone,
       }, now);
     }
     if (/^(?:\/journal(?:@\w+)?|(?:покажи\s+)?(?:журнал|сводка)(?:\s+за\s+неделю)?)$/iu.test(source)) {
@@ -548,6 +565,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
           cases,
           ...await dialogs.exportAll(message.from.id),
           saved_materials: await everydayStore(env.DB).exportAll(message.from.id),
+          reminder_timezone: await everydayStore(env.DB).timezone(message.from.id),
           media_jobs: await mediaJobs(env.DB).exportAll(message.from.id),
         }, null, 2);
         // Keep the entire export private; never publish files on a public URL.
@@ -657,8 +675,11 @@ async function deliverReminders(env, now) {
   const due = await items.due(now);
   await Promise.allSettled(due.map(async (item) => {
     if (!allowed.has(String(item.owner_id)) || !await items.claim(item.id, now)) return;
-    await send("sendMessage", { chat_id: item.owner_id, text: "🔔 " + item.content });
-    await items.sent(item.id);
+    await send("sendMessage", {
+      chat_id: item.owner_id, text: "🔔 " + item.content,
+      ...(item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
+    });
+    await items.sent(item.id, now);
   }));
 }
 
