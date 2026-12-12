@@ -87,6 +87,72 @@ export function matchReminders(rows, input) {
   });
 }
 
+export const purchaseTitle = "Покупка";
+const purchaseStart = /^(?:купил[аи]?|взял[аи]?|закупил[аи]?|купили)\s+(.+)$/iu;
+const purchaseEnd = /[\s,.!]+(?:запиши(?:\s+покупку)?|сохрани)[.!]*$/iu;
+const amountPattern = "(\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+|\\d+)(?:[,.](\\d{1,2}))?";
+const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 2 });
+const spokenQuantity = { один: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10 };
+const months = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
+
+export function purchaseInput(source) {
+  const match = purchaseStart.exec(source.replace(purchaseEnd, "").replace(/^запиши\s+покупку[\s:]+/iu, "").trim());
+  return match && (purchaseEnd.test(source) || /^запиши\s+покупку[\s:]/iu.test(source)) ? match[1] : null;
+}
+
+export function parsePurchase(input) {
+  const parts = new RegExp("^(.+?)\\s+(по|за|всего)\\s+" + amountPattern
+    + "(?:\\s*(?:₽|руб(?:\\.|л(?:ь|я|ей))?))?(?:\\s+за\\s+(?:вс[её]|оба|обе))?(?:[,\\s]+у\\s+(.+?))?[.!]?$", "iu").exec(input);
+  if (!parts) return null;
+  const [, item, mode, rub, kop, supplier] = parts;
+  if (mode.toLowerCase() === "по" && /по\s+.+?\s+за\s+(?:вс[её]|оба|обе)(?=[,.\s]|$)/iu.test(input)) return null;
+  const amount = Number(rub.replace(/\s/gu, "")) * 100 + Number((kop ?? "").padEnd(2, "0"));
+  const [first, ...rest] = item.toLowerCase().split(/\s+/u);
+  const kg = /^(\d+(?:[,.]\d+)?)\s+кг(?:\s|$)/iu.exec(item);
+  const quantity = kg ? Number(kg[1].replace(",", ".")) : spokenQuantity[first] ?? (/^\d+$/u.test(first) && rest.length ? Number(first) : 1);
+  if (mode.toLowerCase() === "по" && !kg && spokenQuantity[first] === undefined && !/^\d+$/u.test(first)) return null;
+  const total = mode.toLowerCase() === "по" ? Math.round(quantity * amount) : amount;
+  if (!Number.isSafeInteger(total) || total <= 0 || total > 100_000_000_000 || quantity <= 0) return null;
+  return { item, supplier, total, unitPrice: mode.toLowerCase() === "по" ? amount : kg ? Math.round(total / quantity) : null, kg: Boolean(kg) };
+}
+
+export function purchaseSummary(purchase) {
+  return purchase.item + " — " + rubles.format(purchase.total / 100)
+    + (purchase.unitPrice === null ? "" : " (" + rubles.format(purchase.unitPrice / 100) + (purchase.kg ? "/кг" : " за единицу") + ")")
+    + (purchase.supplier ? " · у " + purchase.supplier : "");
+}
+
+export function purchaseQuery(source, now, zone) {
+  const spend = /^сколько\s+(?:(?:я|мы)\s+)?(?:потратил[аи]?|ушло)\s+на\s+(.+?)[?!.]*$/iu.exec(source);
+  const latest = /^(?:поч[её]м|сколько стоил[аои]?)\s+(?:(?:я|мы)\s+)?(?:в последний раз\s+)?(?:брал[аи]?\s+|покупал[аи]?\s+|купил[аи]?\s+)?(.+?)[?!.]*$/iu.exec(source);
+  if (!spend && !latest) return null;
+  const query = (spend ?? latest)[1].replace(/\s+в последний раз$/iu, "");
+  const period = /\s+(?:в этом месяце|за этот месяц|за\s+([а-яё]+)(?:\s+(\d{4}))?)$/iu.exec(query);
+  if (!spend || !period) return { item: query, latest: !spend };
+  const local = new Date(localWallClock(now, zone));
+  const month = period[1] ? months.findIndex((prefix) => period[1].toLowerCase().startsWith(prefix)) : local.getUTCMonth();
+  if (month < 0) return { item: query, latest: false };
+  const year = period[2] ? Number(period[2]) : local.getUTCFullYear() - Number(month > local.getUTCMonth());
+  return {
+    item: query.slice(0, period.index), latest: false,
+    from: toInstant(Date.UTC(year, month, 1), zone),
+    until: toInstant(Date.UTC(year, month + 1, 1), zone),
+    period: new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" }).format(Date.UTC(year, month, 1)),
+  };
+}
+
+export function matchPurchase(purchase, input) {
+  const words = (value) => (value.toLowerCase().replace(/ё/gu, "е").match(/[а-я]+|[a-z]+/gu) ?? [])
+    .map((word) => word.length > 3 ? word.replace(/(?:ами|ями|ом|ем|ой|ей|[аыиеуяю])$/u, "") : word);
+  const name = words(purchase.item);
+  const query = words(input);
+  return query.length > 0 && query.every((word) => name.some((part) => part.endsWith(word)));
+}
+
+export function purchaseTotal(rows) {
+  return rubles.format(rows.reduce((total, row) => total + row.purchase.total, 0) / 100);
+}
+
 export function noteText(message) {
   const beginning = /^(?:запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(message);
   if (beginning) return beginning[1].trim();
@@ -160,6 +226,15 @@ export function everydayStore(db) {
     },
     cancel(owner, id) {
       return q("DELETE FROM everyday_items WHERE owner_id = ? AND id = ? AND state = 'draft'", owner, id).run();
+    },
+    async purchases(owner, from = 0, until = Number.MAX_SAFE_INTEGER) {
+      return (await q(`SELECT content, created_at FROM everyday_items WHERE owner_id = ?
+        AND kind = 'note' AND title = ? AND state = 'saved' AND created_at >= ? AND created_at < ?
+        ORDER BY created_at DESC, id`, owner, purchaseTitle, from, until).all()).results;
+    },
+    discardPurchase(owner, id) {
+      return q(`UPDATE everyday_items SET state = 'sent' WHERE owner_id = ? AND id = ?
+        AND kind = 'note' AND title = ? AND state = 'saved'`, owner, id, purchaseTitle).run();
     },
     async journal(owner, now) {
       return (await q(`SELECT title, content, created_at FROM everyday_items

@@ -1,5 +1,5 @@
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { everydayStore, matchReminders, normalizeTimezone, noteText, parseReminder, pricePerKg, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
+import { everydayStore, matchPurchase, matchReminders, normalizeTimezone, noteText, parsePurchase, parseReminder, pricePerKg, purchaseInput, purchaseQuery, purchaseSummary, purchaseTitle, purchaseTotal, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -255,9 +255,13 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
-  const itemAction = /^(saveitem|repeatitem|stopreminder|calendaritem|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  const itemAction = /^(saveitem|repeatitem|stopreminder|calendaritem|discardpurchase|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (itemAction) {
     const items = everydayStore(env.DB);
+    if (itemAction[1] === "discardpurchase") {
+      const result = await items.discardPurchase(query.from.id, itemAction[2]);
+      return render(result.meta.changes ? "✓ Запись отменена. Можешь продиктовать покупку с исправлением." : "Активная запись уже недоступна.");
+    }
     if (itemAction[1] === "stopreminder") {
       const result = await items.stop(query.from.id, itemAction[2]);
       return render(result.meta.changes ? "✓ Оставшиеся уведомления отменены." : "Активных уведомлений уже нет.");
@@ -573,6 +577,36 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       const heading = "📒 Журнал · последние 7 дней\nЗаписей в выборке: " + rows.length;
       const totals = eggs.length ? "\nКоличество яиц, упомянутое в записях: " + eggs.reduce((a, b) => a + b, 0) : "";
       return render(heading + totals + "\n\n" + lines.join("\n"));
+    }
+    const purchase = purchaseInput(source);
+    if (purchase !== null) {
+      const parsed = purchase.length <= 500 && parsePurchase(purchase);
+      if (!parsed) return render("Уточни сумму за штуку или за всё. Например: «Купил два мешка комбикорма по 1400, запиши».");
+      const items = everydayStore(env.DB);
+      const item = await items.draft(message.from.id, message.message_id, "note", purchaseTitle, purchase, now);
+      if (item.state !== "draft") return;
+      const saved = await items.save(message.from.id, item.id, now);
+      if (!saved) return render("Запись уже отменена. Можешь продиктовать покупку заново.");
+      return render("✓ Записал: " + purchaseSummary(parsed), [[button("Отменить запись", `discardpurchase:${saved.id}`)]]);
+    }
+    if (/^(?:поч[её]м|сколько\s+(?:(?:я|мы)\s+)?(?:потратил[аи]?|ушло|стоил[аои]?))\s/iu.test(source)) {
+      const items = everydayStore(env.DB);
+      const zone = await items.timezone(message.from.id);
+      const filter = purchaseQuery(source, now, zone);
+      if (filter) {
+        const rows = (await items.purchases(message.from.id, filter.from, filter.until))
+          .map((row) => ({ ...row, purchase: parsePurchase(row.content) }))
+          .filter((row) => row.purchase && matchPurchase(row.purchase, filter.item));
+        const line = (row) => localDate(row.created_at, zone) + " · " + purchaseSummary(row.purchase);
+        if (filter.latest && rows.length) return render("Последняя покупка\n" + line(rows[0]));
+        if (!filter.latest && !rows.length) return render("Подходящих покупок в учёте пока нет.");
+        if (!filter.latest) {
+          const period = filter.period ? " · " + filter.period : " · за всё время";
+          const list = rows.slice(0, 5).map(line);
+          if (rows.length > list.length) list.push("Ещё покупок: " + (rows.length - list.length));
+          return render("Расходы" + period + " — " + purchaseTotal(rows) + "\n\n" + list.join("\n"));
+        }
+      }
     }
     const journal = /^(?:запиши\s+в\s+журнал|\/journal(?:@\w+)?)[\s:]+(.+)$/isu.exec(source);
     const note = noteText(source);

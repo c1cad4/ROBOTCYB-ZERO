@@ -614,3 +614,26 @@ test("today lists private local reminders and a move replaces the old schedule",
   const rows = f.sqlite.prepare("SELECT due_at, repeats_left FROM everyday_items WHERE owner_id = 11 AND content = 'забрать корм'").all();
   assert.deepEqual(rows.map(({ due_at, repeats_left }) => [due_at, repeats_left]), [[Date.UTC(2026, 11, 12, 9), 2]]);
 });
+
+test("purchase register calculates totals, filters by month and owner, and supports undo", async (t) => {
+  const f = fixture(t);
+  const dec = Date.UTC(2026, 11, 11, 11, 0);
+  const nov = Date.UTC(2026, 10, 29, 11, 0);
+  const first = (await f.sendMessage(11, "Купил два мешка комбикорма по 1400, запиши", {}, dec))[0].body;
+  assert.match(first.text, /Записал.*2\s800.*1\s400/s);
+  await f.sendMessage(11, "Купил два мешка комбикорма за 1400 за оба, запиши", {}, dec + 100);
+  await f.sendMessage(11, "Купил два мешка комбикорма за 800, запиши", {}, nov);
+  await f.sendMessage(12, "Купил два мешка комбикорма по 900, запиши", {}, dec);
+  const wheat = (await f.sendMessage(11, "Купил 40 кг пшеницы за 1350 рублей у Ивана, запиши", {}, dec))[0].body;
+  assert.match(wheat.text, /33,75.*кг.*у Ивана/);
+  const latest = (await f.sendMessage(11, "Почём я в последний раз брал пшеницу?", {}, dec))[0].body;
+  assert.match(latest.text, /Последняя покупка.*33,75/s);
+  const ask = async () => (await f.sendMessage(11, "Сколько я потратил на корм в этом месяце?", {}, dec))[0].body.text;
+  assert.match(await ask(), /4\s200/);
+  await f.click(12, first.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match(await ask(), /4\s200/);
+  await f.click(11, first.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match(await ask(), /1\s400/);
+  const ambiguous = (await f.sendMessage(11, "Купил два мешка комбикорма 1400, запиши", {}, dec))[0].body;
+  assert.match(ambiguous.text, /Уточни сумму/);
+});
