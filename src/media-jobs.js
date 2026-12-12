@@ -1,4 +1,4 @@
-import { imageDocument, imagePrompt, telegramPhoto } from "./images.js";
+import { getImageRequest, imageDocument, telegramPhoto } from "./images.js";
 
 const maxAttempts = 3;
 const leaseMs = 180_000;
@@ -21,6 +21,11 @@ export function mediaJobs(db) {
         ...(message.photo ? { photo: [telegramPhoto(message)].filter(Boolean), caption: message.caption?.slice(0, 1000) } : {}),
         ...(imageDocument(message.document) ? { caption: message.caption?.slice(0, 1000) } : {}),
         ...(!file && !message.photo ? { text: message.text } : {}),
+        ...(message.reply_to_message ? { reply_to_message: {
+          from: { is_bot: message.reply_to_message.from?.is_bot },
+          caption: message.reply_to_message.caption?.slice(0, 1024),
+          photo: message.reply_to_message.photo?.length ? [{}] : undefined,
+        } } : {}),
       });
       const { meta } = await q(`INSERT INTO media_jobs
         (owner_id, message_id, kind, payload, created_at, ready_at, state)
@@ -85,8 +90,8 @@ export function mediaUpdate(update, allowlist) {
       message.chat?.type !== "private" || message.chat.id !== owner ||
       !allowlist.includes(String(owner))) return null;
   // D1 uses its existing document category for non-audio media work.
-  if (telegramPhoto(message) || (!message.forward_origin && typeof message.text === "string"
-    && message.text.length <= 1030 && imagePrompt.exec(message.text.trim())?.[1])) {
+  if (telegramPhoto(message) || (typeof message.text === "string"
+    && message.text.length <= 1030 && getImageRequest(message))) {
     return { message, kind: "document" };
   }
   const kind = message.voice?.file_id ? "voice" : message.document?.file_id ? "document" : null;

@@ -7,6 +7,24 @@ const draw = "(?:нарисуй|нарисовать|draw|generate\\s+an?\\s+ima
 const createImage = "(?:сгенерируй|сгенерировать|создай|создать|сделай|сделать|делай|рисуй)\\s+(?:" + imageWords + ")";
 const requestPrefix = "(?:(?:@?robotcyb(?:_bot)?|робот\\s*циб|робот\\s*сиб|пожалуйста|давай|(?:ты\\s+)?можешь|можно|мне нужен|мне нужна)[\\s,:—-]+)*";
 export const imagePrompt = new RegExp("^" + requestPrefix + "(?:/image(?:@\\w+)?|" + draw + "|" + createImage + ")(?:[\\s,:—-]+([\\s\\S]+)|[.!?]*$)", "iu");
+const frenchBulldog = /^(?:французский бульдог|французского бульдога)[.!?]*$/iu;
+
+export function getImageRequest(message) {
+  if (message.forward_origin) return null;
+  const text = (message.text ?? "").trim();
+  const explicit = imagePrompt.exec(text);
+  if (explicit) return explicit[1] ?? "";
+  if (frenchBulldog.test(text)) return text;
+
+  const previous = message.reply_to_message;
+  if (text && !text.startsWith("/") && previous?.from?.is_bot && previous.photo?.length && previous.caption?.startsWith("🎨 ")) {
+    if (/^(?:сделай|измени|добавь|убери|теперь|а теперь|пусть|перерисуй)\s/iu.test(text)) {
+      return (previous.caption.slice(3).trim() + ". Измени описание по уточнению: " + text).slice(0, 1000);
+    }
+  }
+  return null;
+}
+
 export const musicPrompt = /^(?:\/music(?:@\w+)?|(?:сделай|напиши)\s+(?:песню|музыку))(?:[\s,:]+([\s\S]+)|$)/iu;
 
 export function telegramPhoto(message) {
@@ -30,6 +48,9 @@ async function generationPrompt(prompt, ai) {
   const subject = prompt.replace(/^мне\s+/iu, "").trim();
   if (/^(?:собаку|собака|пса|пёс|пес)[.!?]*$/iu.test(subject)) {
     return "A single clearly visible domestic dog, full body, centered against a simple neutral background.";
+  }
+  if (frenchBulldog.test(subject)) {
+    return "A single French Bulldog, full-body portrait, compact muscular build, short flat muzzle and large upright bat ears, simple neutral background.";
   }
   if (!/[а-яё]/iu.test(subject)) return subject;
   try {
@@ -93,8 +114,8 @@ async function inspectPhoto(message, env, ru) {
 
 export async function handleImages(message, env, api, render, ru, offerPurchase) {
   const photos = (Array.isArray(message.photo) && message.photo.length) || imageDocument(message.document);
-  const command = imagePrompt.exec((message.text ?? "").trim());
-  if (!photos && (!command || message.forward_origin)) return false;
+  const command = getImageRequest(message);
+  if (!photos && command === null) return false;
   if (!env.AI) {
     await render(ru ? "Обработка изображений сейчас недоступна." : "Image processing is unavailable.");
     return true;
@@ -110,7 +131,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     }
     return true;
   }
-  const prompt = command[1]?.replace(/^пожалуйста[\s,]+/iu, "").trim();
+  const prompt = command?.replace(/^пожалуйста[\s,]+/iu, "").trim();
   if (!prompt || prompt.length > 1000) {
     await render(ru ? "Опиши картинку в одном сообщении до 1000 символов. Например: «Нарисуй постер CicadaFarm на фоне зимней тайги»." : "Describe the image in up to 1,000 characters.");
     return true;

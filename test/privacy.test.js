@@ -861,3 +861,28 @@ test("the dog stays the subject and blank-caption images use the fallback if vis
   assert.match(described.body.text, /На снимке собака/);
   assert.equal(called.length, 3);
 });
+
+test("French bulldog requests generate a breed-specific image while informational questions stay in chat", async (t) => {
+  const f = fixture(t);
+  const modelCalls = [];
+  f.env.AI = { async run(model, payload) {
+    modelCalls.push({ model, payload });
+    return model.endsWith("schnell") ? { image: "/9j/2Q==" } : { response: "Текстовый ответ." };
+  } };
+  for (const text of ["Французский бульдог", "Нарисуй французского бульдога"]) {
+    assert.equal((await f.sendMessage(11, text))[0].method, "sendPhoto");
+    assert.match(modelCalls.at(-1).payload.prompt, /French Bulldog.*upright bat ears/);
+  }
+  await f.sendMessage(11, "/start");
+  assert.equal((await f.sendMessage(11, "Расскажи о французском бульдоге"))[0].method, "sendMessage");
+  const reply = f.message(11, "Теперь пусть он будет на диване", {
+    reply_to_message: { from: { is_bot: true }, photo: [{}], caption: "🎨 французский бульдог" },
+  });
+  const jobs = mediaJobs(f.env.DB);
+  await jobs.enqueue(reply, "document", f.time);
+  const job = await jobs.claim(11, reply.message_id, f.time);
+  const sent = [];
+  await handleUpdate({ message: JSON.parse(job.payload) }, f.env, async (method) => sent.push(method));
+  assert.deepEqual(sent, ["sendPhoto"]);
+  assert.match(modelCalls.at(-2).payload.messages.at(-1).content, /французский бульдог.*на диване/);
+});
