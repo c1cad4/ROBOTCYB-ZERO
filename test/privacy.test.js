@@ -1041,7 +1041,7 @@ test("styles are private and independent of modes, with typing and a styled fail
   assert.match((await f.sendMessage(11, "Сделай как знаешь", {
     forward_origin: { type: "hidden_user" },
   })).at(-1).body.text, /Версия событий/u);
-  assert.match(prompts.at(-1)[0].content, /правдоподобных трактовок/u);
+  assert.match(prompts.at(-1)[0].content, /Две возможные трактовки/u);
   assert.match((await f.sendMessage(11, "Напомни через 20 минут выключить насос")).at(-1).body.text, /насос/u);
 });
 
