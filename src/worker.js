@@ -1,4 +1,4 @@
-import { followupTitle, followupRequest, offerFollowup, followupAction, showFollowups } from "./followups.js";
+import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups } from "./followups.js";
 import { publicDemo } from "./demo.js";
 import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
@@ -268,6 +268,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
+  if (query.data === "watchkeep") return render("✓ Ожидание осталось открытым. Список — /waiting.");
   const watch = /^watch(save|close):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (watch) return followupAction(env.DB, query.from.id, watch[2], watch[1], now, render);
   const momentAction = /^moment(cancel|done):([0-9a-f-]{36})$/u.exec(query.data ?? "");
@@ -681,6 +682,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const owner = message.from.id;
   const preferences = personalityStore(env.DB);
   const profile = await preferences.read(owner);
+  if ((!message.forward_origin || profile.mode !== "subtext") &&
+      await offerFollowupClosure(env.DB, message, source, render)) return;
   const followup = followupRequest(message, source);
   if (followup !== null && (!message.forward_origin || profile.mode !== "subtext")) {
     return offerFollowup(env, message, followup, now, render);

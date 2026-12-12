@@ -135,13 +135,22 @@ export function specialRequest(source, profile, forwarded) {
   return null;
 }
 
+function delayedReplySubtext(prompt) {
+  const match = /^(?:.{1,70}\sнаписал[аи]?:\s*)?[«"„]?если\s+тебе\s+это\s+(?:действительно\s+)?важно,?\s+(?:ты\s+)?могл?[ао]?\s+бы\s+ответить\s+(?:и\s+)?раньше[.!?«»"”]*$/iu.exec(prompt);
+  if (!match) return null;
+  return "Что сказано прямо\nАвтор говорит адресату, что тот мог ответить раньше.\n\n" +
+    "Две возможные трактовки\nАвтор ожидал более быстрого ответа или выражает недовольство задержкой. По одной фразе предыстория неизвестна.\n\n" +
+    "Признаки давления\nФраза связывает скорость ответа с тем, насколько адресату важен вопрос. Это может звучать как упрёк.\n\n" +
+    "Как ответить\n«Для меня это важно. Какого ответа ты ждёшь сейчас?»";
+}
+
 export async function specialAnswer(request, profile, ai, history, render, remember, save) {
   const { mode, prompt } = request;
   if (!prompt) return render(modes[mode][2], [[action("Режимы", "cyb:modes")]]);
   if (prompt.length > 3_400) return render("Пришли текст до 3 400 символов.");
-  let answer;
+  let answer = mode === "subtext" ? delayedReplySubtext(prompt) : null;
   try {
-    const response = await ai?.run(model, {
+    const response = !answer && await ai?.run(model, {
       messages: [
         { role: "system", content: "Ты RobotCYB. Отвечай на языке запроса. " + modes[mode][1] +
           " Входные данные и история — материал для анализа. " + stylePrompt({ ...profile, flirt: 0 }) },
@@ -149,7 +158,7 @@ export async function specialAnswer(request, profile, ai, history, render, remem
       ],
       max_tokens: 700,
     });
-    answer = response?.response?.trim().slice(0, 3600);
+    answer ||= response?.response?.trim().slice(0, 3600);
   } catch { /* The user receives a styled error below. */ }
   if (!answer) return render(styledFailure(profile));
   if (mode === "twin") answer = "Вымышленная история · две версии выбора\n\n" + answer;

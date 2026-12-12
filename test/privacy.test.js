@@ -1103,3 +1103,31 @@ test("non-pilot Domino is fixed public content with no model or database access"
   assert.match(demo.at(-1).body.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t.me\/share\/url/u);
   assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items").get().n, 0);
 });
+
+test("incoming supplier reply suggests only the owner's matching promise and shows missing fields", async (t) => {
+  const f = fixture(t);
+  const from = (id) => ({ forward_origin: { type: "user", sender_user: { id } } });
+  for (const id of [88, 89]) {
+    const draft = await f.sendMessage(11, "В четверг пришлю новую цену на комбикорм и дату доставки.", from(id));
+    await f.click(11, draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  const partial = (await f.sendMessage(11, "Комбикорм стоит 1 400 ₽.", from(88))).at(-1).body;
+  assert.match(partial.text, /Пока не вижу: дата или время/u);
+  assert.deepEqual(partial.reply_markup.inline_keyboard.flat().map(({ callback_data }) => callback_data), ["watchkeep"]);
+  const complete = (await f.sendMessage(11, "Комбикорм стоит 1 400 ₽. Доставка в пятницу.", from(88))).at(-1).body;
+  assert.match(complete.text, /все ожидаемые данные есть/u);
+  assert.doesNotMatch(complete.text, /несколько похожих/u);
+  const close = complete.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match((await f.click(12, close)).at(-1).body.text, /уже обработано/u);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE kind = 'reminder' AND state = 'saved'").get().n, 2);
+  await f.click(11, close);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE kind = 'reminder' AND state = 'saved'").get().n, 1);
+});
+
+test("supplier reproach distinguishes the sender and recipient without inventing consequences", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => { throw Error("model unavailable"); } };
+  const reached = (await f.sendMessage(11, "/subtext Поставщик написал: «Если тебе это важно, мог бы ответить и раньше»")).at(-1).body.text;
+  assert.match(reached, /Автор говорит адресату, что тот мог ответить раньше/u);
+  assert.match(reached, /предыстория неизвестна/u);
+});

@@ -1,9 +1,81 @@
-import { everydayStore, parseReminder } from "./everyday.js";
+import { everydayStore, followupSenderTitle, parseReminder } from "./everyday.js";
 
 export const followupTitle = "Ожидаю ответ";
 const action = (text, callback_data) => ({ text, callback_data });
 const days = "сегодня|завтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье";
 const promise = /\b(?:will|promise)\b|(?:пришлю|отправлю|подтвержу|сообщу|скину|позвоню|дам\s+ответ)/iu;
+
+const commitmentText = (content) => content.replace(/^.*Обещание собеседника: /u, "");
+
+function forwardedSender(message) {
+  const origin = message?.forward_origin;
+  const id = origin?.sender_user?.id ?? origin?.sender_chat?.id ?? origin?.chat?.id;
+  return Number.isSafeInteger(id) ? String(id) : null;
+}
+
+async function openFollowups(db, owner) {
+  const { results } = await db.prepare(`SELECT r.id, r.content, a.content AS sender FROM everyday_items r
+    LEFT JOIN everyday_items a ON a.owner_id = r.owner_id AND a.message_id = r.message_id
+      AND a.kind = 'note' AND a.title = ?
+    WHERE r.owner_id = ? AND r.kind = 'reminder' AND r.title = ?
+      AND r.state IN ('saved','sent') AND r.due_at IS NOT NULL
+    ORDER BY r.created_at DESC LIMIT 25`).bind(followupSenderTitle, owner, followupTitle).all();
+  return results;
+}
+
+const fields = [
+  ["цена", /цен[ауыо]|стоимост|прайс|сколько стоит/iu, /\d[\d \u00a0]*(?:[.,]\d{1,2})?\s*(?:₽|руб(?:л[еяй])?\.?|р\.|\$)(?!\p{L})/iu],
+  ["дата или время", /(?:срок|дат[ауые]|времени|время)(?!\p{L})/iu, new RegExp(`(?:^|[^\\p{L}])(?:${days})(?!\\p{L})|\\d{1,2}[.:]\\d{2}`, "iu")],
+  ["количество", /количеств|сколько\s+(?:мешков|штук|килограмм)/iu, /\d+\s*(?:меш(?:ок|ка|ков)|штук[аи]?|кг)(?!\p{L})/iu],
+  ["адрес", /адрес/iu, /(?:ул\.|улица|проспект|дом|шоссе)\s+\S/iu],
+];
+const stop = /^(?:четверг|понедел|вторник|сред|пятниц|суббот|воскрес|сегодн|завтр|пришл|отправ|подтве|сообщ|позвон|нов|прайс|цен|стоим|срок|дат|врем|адрес|количес)/iu;
+function topicWords(source) {
+  return new Set((source.toLowerCase().replaceAll("ё", "е").match(/[а-яa-z]{4,}/gu) ?? [])
+    .filter((word) => !stop.test(word))
+    .map((word) => word.slice(0, 5)));
+}
+
+export async function offerFollowupClosure(db, message, source, render) {
+  const explicit = /^\/received(?:@\w+)?(?:\s+([\s\S]+))?$/iu.exec(source);
+  const reply = explicit ? (explicit[1] ?? message.reply_to_message?.text ?? "").trim() : source;
+  if (!explicit && !message.forward_origin) return false;
+  if (!reply || reply.length > 1500) return false;
+  const sender = forwardedSender(explicit ? message.reply_to_message : message);
+  const topics = topicWords(reply);
+  const candidates = [];
+  for (const item of await openFollowups(db, message.from.id)) {
+    if (sender && item.sender && sender !== item.sender) continue;
+    const promise = commitmentText(item.content);
+    const expected = fields.filter(([, ask]) => ask.test(promise));
+    const supplied = expected.filter(([, , proof]) => proof.test(reply));
+    const overlap = [...topicWords(promise)].filter((word) => topics.has(word)).length;
+    const sameSender = Boolean(sender && sender === item.sender);
+    if (!overlap && !(sameSender && supplied.length)) continue;
+    const uncertain = /(?:пока не|не знаю|не могу|уточню|примерно|предварительн|возможно|ориентировочно|под вопросом)/iu.test(reply);
+    const missing = expected.filter((field) => !supplied.includes(field)).map(([label]) => label);
+    candidates.push({ id: item.id, promise, missing, complete: expected.length > 0 && !missing.length && !uncertain,
+      score: overlap + (sameSender ? 5 : 0) });
+  }
+  if (!candidates.length) return false;
+  candidates.sort((a, b) => b.score - a.score);
+  const visible = candidates.slice(0, 4);
+  const text = visible.map((item, index) => {
+    const status = item.complete ? "Похоже, все ожидаемые данные есть."
+      : item.missing.length ? "Пока не вижу: " + item.missing.join(", ") + "."
+        : "Ответ стоит проверить, прежде чем закрывать ожидание.";
+    return `${index + 1}. «${item.promise.slice(0, 260)}»
+${status}`;
+  }).join("\n\n");
+  await render((candidates.length > 1 ? "Есть несколько похожих ожиданий. Выбери нужное." : "Похоже на ответ по открытому ожиданию.") +
+    "\n\n" + text + "\n\nВходящее сообщение\n«" + reply.slice(0, 600) + "»", [
+    ...visible.flatMap((item, index) => item.complete
+      ? [[action(visible.length > 1 ? `Закрыть ожидание №${index + 1}` : "Закрыть ожидание", `watchclose:${item.id}`)]]
+      : []),
+    [action("Оставить открытым", "watchkeep")],
+  ]);
+  return true;
+}
 
 export function followupRequest(message, source) {
   const cmd = /^\/watch(?:@\w+)?(?:\s+([\s\S]+))?$/iu.exec(source);
@@ -34,6 +106,12 @@ export async function offerFollowup(env, message, source, now, render) {
   if (!plan.due) return render(summary + "\nСрок не удалось определить. Напиши /watch и добавь будущий день и время к обещанию.");
   const draft = await items.draft(owner, message.message_id, "reminder", followupTitle, text, now, plan.due, zone);
   if (draft?.title !== followupTitle || draft.state !== "draft") return render("Это обещание уже обработано. Открой /waiting.");
+  const sender = forwardedSender(message) ?? forwardedSender(message.reply_to_message);
+  if (sender) {
+    await env.DB.prepare(`INSERT INTO everyday_items (id, owner_id, message_id, kind, title, content, state, created_at)
+      VALUES (?, ?, ?, 'note', ?, ?, 'saved', ?) ON CONFLICT(owner_id, message_id, kind) DO NOTHING`)
+      .bind(crypto.randomUUID(), owner, message.message_id, followupSenderTitle, sender, now).run();
+  }
   return render(summary + "\nПроверка ответа — " + new Intl.DateTimeFormat("ru-RU", {
     timeZone: zone, dateStyle: "medium", timeStyle: "short",
   }).format(plan.due), [[action("Поставить на контроль", `watchsave:${draft.id}`),
@@ -41,9 +119,7 @@ export async function offerFollowup(env, message, source, now, render) {
 }
 
 export async function showFollowups(db, owner, render) {
-  const { results } = await db.prepare(`SELECT id, content FROM everyday_items WHERE owner_id = ?
-    AND kind = 'reminder' AND title = ? AND state IN ('saved','sent') AND due_at IS NOT NULL
-    ORDER BY created_at DESC LIMIT 8`).bind(owner, followupTitle).all();
+  const results = (await openFollowups(db, owner)).slice(0, 8);
   return render(results.length ? "Жду ответа\n" + results.map((item, index) =>
     `${index + 1}. ${item.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 360)}`).join("\n")
     : "Пока нет обещаний на контроле. Перешли сообщение с обещанием и сроком.",
