@@ -115,17 +115,37 @@ export function everydayStore(db) {
   };
 }
 
+async function fetchTelegramFile(url, options, stage) {
+  let target = new URL(url);
+  for (let redirect = 0; redirect <= 2; redirect += 1) {
+    let response;
+    try {
+      response = await fetch(target.href, { ...options, redirect: "manual" });
+    } catch (error) {
+      throw new MediaError(error?.name === "TimeoutError" ? stage + "_timeout" : stage + "_transport");
+    }
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    if (!location || options.method === "POST") throw new MediaError(stage + "_redirect", response.status);
+    const next = new URL(location, target);
+    if (next.origin !== "https://api.telegram.org" || next.username || next.password) {
+      throw new MediaError(stage + "_redirect", response.status);
+    }
+    target = next;
+  }
+  throw new MediaError(stage + "_redirect");
+}
+
 export async function telegramFile(token, id, limit) {
   const api = "https://api.telegram.org";
-  const meta = await fetch(api + "/bot" + token + "/getFile", {
+  const meta = await fetchTelegramFile(api + "/bot" + token + "/getFile", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ file_id: id }),
-    redirect: "error",
     signal: AbortSignal.timeout(8_000),
-  });
+  }, "telegram_metadata");
   if (!meta.ok) throw new MediaError("telegram_metadata", meta.status);
-  const result = await meta.json();
+  const result = await meta.json().catch(() => { throw new MediaError("telegram_metadata_json"); });
   const file = result.result;
   if (!result.ok || typeof file?.file_path !== "string") {
     throw new MediaError("telegram_metadata", result.error_code);
@@ -134,12 +154,12 @@ export async function telegramFile(token, id, limit) {
   if (!segments.every((part) => part && part !== "." && part !== "..") || file.file_size > limit) {
     throw new MediaError("telegram_file_path");
   }
-  const response = await fetch(api + "/file/bot" + token + "/" + segments.map(encodeURIComponent).join("/"), {
-    redirect: "error", signal: AbortSignal.timeout(15_000),
-  });
+  const response = await fetchTelegramFile(api + "/file/bot" + token + "/" + segments.map(encodeURIComponent).join("/"), {
+    signal: AbortSignal.timeout(15_000),
+  }, "telegram_download");
   if (!response.ok) throw new MediaError("telegram_download", response.status);
   if (Number(response.headers.get("content-length")) > limit) throw new MediaError("telegram_file_size");
-  const buffer = await response.arrayBuffer();
+  const buffer = await response.arrayBuffer().catch(() => { throw new MediaError("telegram_download_body"); });
   if (buffer.byteLength === 0 || buffer.byteLength > limit) throw new MediaError("telegram_file_size");
   return buffer;
 }
