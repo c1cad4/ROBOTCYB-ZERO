@@ -478,7 +478,7 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
-  if (await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
+  const image = await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
     const purchase = parsePurchase(candidate);
     if (!purchase) return false;
     const item = await everydayStore(env.DB).draft(
@@ -491,7 +491,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       ]);
     }
     return true;
-  })) return;
+  });
+  if (image) return image === "failed" ? { mediaFailed: true } : undefined;
   const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
   if (song) {
     if (!song[1]?.trim()) return render("Опиши тему песни, настроение и голоса. Например: «Сделай песню о зимней тайге, поют мужчина и женщина».");
@@ -796,11 +797,17 @@ async function deliverReminders(env, now) {
   const due = await items.due(now);
   await Promise.allSettled(due.map(async (item) => {
     if (!allowed.has(String(item.owner_id)) || !await items.claim(item.id, now)) return;
-    await send("sendMessage", {
-      chat_id: item.owner_id, text: "🔔 " + item.content,
-      ...(item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
-    });
-    await items.sent(item.id, now);
+    try {
+      await send("sendMessage", {
+        chat_id: item.owner_id, text: "🔔 " + item.content,
+        ...(item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
+      });
+      await items.sent(item.id, now);
+    } catch (error) {
+      const rateLimited = Number.isSafeInteger(error.retryAfter);
+      if (rateLimited) await items.defer(item.id, now, now + Math.max(1000, error.retryAfter * 1000));
+      console.warn("reminder_delivery_failed", { rate_limited: rateLimited });
+    }
   }));
 }
 
@@ -819,16 +826,19 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
   const started = clock();
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   let firstResponse = null;
+  let photoSent = false;
   const guardedApi = async (method, body) => {
     if (!await jobs.active(job)) return;
     await api(method, body);
+    if (method === "sendPhoto") photoSent = true;
     if (["sendMessage", "sendPhoto"].includes(method) && firstResponse === null) firstResponse = clock() - job.created_at;
   };
 
   let outcome = "done";
   try {
-    await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
-    await jobs.finish(job, "done");
+    const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
+    if (result?.mediaFailed) outcome = "failed";
+    await jobs.finish(job, outcome);
   } catch {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {
@@ -844,7 +854,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
   console.info("media_job", {
     kind: job.kind, outcome, attempts: job.attempts,
     waiting_ms: started - job.created_at, processing_ms: clock() - started,
-    first_reply_ms: firstResponse,
+    first_reply_ms: firstResponse, photo_sent: photoSent,
   });
 }
 

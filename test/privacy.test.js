@@ -886,3 +886,60 @@ test("French bulldog requests generate a breed-specific image while informationa
   assert.deepEqual(sent, ["sendPhoto"]);
   assert.match(modelCalls.at(-2).payload.messages.at(-1).content, /французский бульдог.*на диване/);
 });
+
+test("purchase reports match different adjective endings", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Купил два мешка тестового комбикорма по 1400, запиши");
+  const [report] = await f.sendMessage(11, "Сколько я потратил на тестовый комбикорм в этом месяце?");
+  assert.match(report.body.text, /Расходы.*2\s800/s);
+});
+
+test("scheduled reminders honor Telegram retry_after without losing the reminder", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Через 2 минуты напомни проверить насос");
+  const due = f.time + 120_000;
+  let attempts = 0;
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    ++attempts === 1
+      ? Response.json({ ok: false, error_code: 429, parameters: { retry_after: 90 } }, { status: 429 })
+      : Response.json({ ok: true }));
+  const tick = async (now) => {
+    let pending;
+    worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { pending = task; } });
+    await pending;
+  };
+  await tick(due);
+  await tick(due + 60_000);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  await tick(due + 120_000);
+  assert.equal(fetchMock.mock.callCount(), 2);
+  assert.equal(f.sqlite.prepare("SELECT repeats_left FROM everyday_items").get().repeats_left, 1);
+});
+
+test("image provider failure records a failed job instead of a successful generation", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run() { throw Error("Provider unavailable"); } };
+  const notices = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    notices.push(JSON.parse(options.body).text);
+    return Response.json({ ok: true });
+  });
+  const req = new Request("https://worker.test/telegram", {
+    method: "POST",
+    headers: { "X-Telegram-Bot-Api-Secret-Token": f.env.TELEGRAM_WEBHOOK_SECRET },
+    body: JSON.stringify({ message: f.message(11, "/image dog") }),
+  });
+  let pending;
+  assert.equal((await worker.fetch(req, f.env, { waitUntil(task) { pending = task; } })).status, 200);
+  await pending;
+  assert.match(notices[1], /Генерация картинки сейчас недоступна/);
+  assert.equal(f.sqlite.prepare("SELECT state FROM media_jobs").get().state, "failed");
+});
+
+test("market quotes use a labeled backup when CoinGecko is unavailable", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url) => String(url).includes("api.coingecko.com")
+    ? new Response(null, { status: 429 }) : Response.json({ open: "100", last: "102" }));
+  const [reply] = await f.sendMessage(11, "Покажи SOL и BTC за сутки");
+  assert.match(reply.body.text, /Coinbase Exchange.*BTC.*\+2%.*SOL.*\+2%/s);
+});

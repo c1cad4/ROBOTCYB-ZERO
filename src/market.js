@@ -87,6 +87,55 @@ export async function solanaPool(address) {
   return { pool, fetchedAt, stale };
 }
 
+async function dexPool(address, mint) {
+  const part = address ? "latest/dex/pairs/solana/" + address : "token-pairs/v1/solana/" + mint;
+  const { payload, fetchedAt, stale } = await data("https://api.dexscreener.com/" + part);
+  const pairs = (Array.isArray(payload) ? payload : payload.pairs ?? []).filter((pair) =>
+    pair.chainId === "solana" && solanaAddress.test(pair.pairAddress ?? "")
+    && (!address || pair.pairAddress === address)
+    && (!mint || [pair.baseToken?.address, pair.quoteToken?.address].includes(mint)));
+  pairs.sort((a, b) => (marketNumber(b.liquidity?.usd) ?? -1) - (marketNumber(a.liquidity?.usd) ?? -1));
+  const pair = pairs[0];
+  if (!pair) throw new Error("No matching Solana pool at DEX Screener");
+  return { fetchedAt, stale, source: "DEX Screener", pool: {
+    attributes: {
+      address: pair.pairAddress, name: [pair.baseToken?.symbol, pair.quoteToken?.symbol].join(" / "),
+      base_token_price_usd: pair.priceUsd, reserve_in_usd: pair.liquidity?.usd,
+      volume_usd: pair.volume, price_change_percentage: pair.priceChange,
+      fdv_usd: pair.fdv, market_cap_usd: pair.marketCap,
+    },
+    relationships: {
+      base_token: { data: { id: "solana_" + pair.baseToken?.address } },
+      quote_token: { data: { id: "solana_" + pair.quoteToken?.address } },
+    },
+  } };
+}
+
+async function displayedPool(address, token) {
+  try {
+    return await (token ? projectPool(token) : solanaPool(address));
+  } catch {
+    return dexPool(address ?? token.pool, token?.mint);
+  }
+}
+
+async function coinbaseCard(ids) {
+  const quotes = await Promise.allSettled(ids.map(async (id) => {
+    const symbol = id === "bitcoin" ? "BTC" : "SOL";
+    const { payload, fetchedAt, stale } = await data("https://api.exchange.coinbase.com/products/" + symbol + "-USD/stats");
+    const last = marketNumber(payload.last);
+    const open = marketNumber(payload.open);
+    if (last === null) throw new Error("No Coinbase price");
+    const change = open > 0 ? 100 * (last / open - 1) : null;
+    return symbol + " — " + money(last) + " · 24 ч: " + pct(change)
+      + " · " + new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC"
+      + (stale ? " · последний снимок" : "");
+  }));
+  if (quotes.every((result) => result.status === "rejected")) throw new Error("Coinbase unavailable");
+  return ["Coinbase Exchange", ...quotes.map((result, index) => result.status === "fulfilled" ? result.value
+    : (ids[index] === "bitcoin" ? "BTC" : "SOL") + " — данные недоступны")].join("\n");
+}
+
 function tokenSide(pool, mint) {
   if (!mint) return "base";
   for (const side of ["base", "quote"]) {
@@ -108,7 +157,7 @@ async function projectPool(token) {
   return { pool: pools[0], fetchedAt, stale };
 }
 
-export function poolCard({ pool, fetchedAt, stale }, token) {
+export function poolCard({ pool, fetchedAt, stale, source = "GeckoTerminal" }, token) {
   const a = pool.attributes;
   const side = tokenSide(pool, token?.mint);
   const heading = (token ? token.name + " · " : "") + (a.name || "Пул") + " · Solana";
@@ -120,7 +169,7 @@ export function poolCard({ pool, fetchedAt, stale }, token) {
     "Объём пула за 24 ч: " + money(a.volume_usd?.h24),
   ];
   if (side === "base") lines.push("Изменение цены за 24 ч: " + pct(a.price_change_percentage?.h24), "FDV: " + money(a.fdv_usd), "Рыночная капитализация: " + money(a.market_cap_usd));
-  lines.push("Получено от GeckoTerminal: " + new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC",
+  lines.push("Источник: " + source + " · " + new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC",
     "https://www.geckoterminal.com/ru/solana/pools/" + a.address);
   return lines.join("\n");
 }
@@ -151,12 +200,14 @@ export async function marketReply(source, env) {
   if (!address && !both && !project && !coins && !weekly) return null;
   try {
     if (weekly) return await weeklyCard(tokens[weekly[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]);
-    if (address) return poolCard(await solanaPool(address));
+    if (address) return poolCard(await displayedPool(address));
     if (coins) {
       const ids = [...new Set(coins.slice(1).filter(Boolean).map((coin) => coin.toLowerCase() === "btc" ? "bitcoin" : "solana"))];
       const url = "https://api.coingecko.com/api/v3/simple/price?ids=" + ids.sort().join(",") + "&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true";
       const headers = env.COINGECKO_DEMO_API_KEY ? { "x-cg-demo-api-key": env.COINGECKO_DEMO_API_KEY } : {};
-      const { payload, stale } = await data(url, headers);
+      const quote = await data(url, headers).catch(() => null);
+      if (!quote || ids.every((id) => marketNumber(quote.payload[id]?.usd) === null)) return await coinbaseCard(ids);
+      const { payload, stale } = quote;
       return [stale ? "CoinGecko · последний доступный снимок" : "CoinGecko", ...ids.map((id) => {
         const coin = payload[id];
         const stamp = Number.isSafeInteger(coin?.last_updated_at) && coin.last_updated_at > 0
@@ -167,7 +218,7 @@ export async function marketReply(source, env) {
     const selected = both ? Object.values(tokens) : [tokens[project[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]];
     const cards = await Promise.all(selected.map(async (token) => {
       try {
-        return poolCard(await projectPool(token), token);
+        return poolCard(await displayedPool(undefined, token), token);
       } catch {
         return token.name + " · Solana\nДанные пула сейчас недоступны.\nАдрес выпуска: " + token.mint;
       }

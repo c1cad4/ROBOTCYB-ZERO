@@ -153,7 +153,7 @@ export function purchaseQuery(source, now, zone) {
 
 export function matchPurchase(purchase, input) {
   const words = (value) => (value.toLowerCase().replace(/ё/gu, "е").match(/[а-я]+|[a-z]+/gu) ?? [])
-    .map((word) => word.length > 3 ? word.replace(/(?:ами|ями|ом|ем|ой|ей|[аыиеуяю])$/u, "") : word);
+    .map((word) => word.length > 3 ? word.replace(/(?:ами|ями|ого|его|ому|ему|ыми|ими|ый|ий|ым|им|ом|ем|ой|ей|[аыиеуяю])$/u, "") : word);
   const name = words(purchase.item);
   const query = words(input);
   return query.length > 0 && query.every((word) => name.some((part) => part.endsWith(word)));
@@ -298,12 +298,16 @@ export function everydayStore(db) {
         AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now, now).run();
       return Boolean(meta.changes);
     },
+    defer(id, now, retryAt) {
+      return q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved'
+        AND lease_until = ?`, retryAt, id, now + 5 * 60_000).run();
+    },
     sent(id, now) {
       return q(`UPDATE everyday_items SET
         state = CASE WHEN repeats_left > 0 THEN 'saved' ELSE 'sent' END,
         due_at = CASE WHEN repeats_left > 0 THEN ? ELSE due_at END,
         repeats_left = MAX(repeats_left - 1, 0), lease_until = NULL
-        WHERE id = ? AND state = 'saved'`, now + 10 * 60_000, id).run();
+        WHERE id = ? AND state = 'saved' AND lease_until = ?`, now + 10 * 60_000, id, now + 5 * 60_000).run();
     },
     stop(owner, id) {
       return q(`UPDATE everyday_items SET state = 'sent', repeats_left = 0, lease_until = NULL

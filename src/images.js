@@ -118,7 +118,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
   if (!photos && command === null) return false;
   if (!env.AI) {
     await render(ru ? "Обработка изображений сейчас недоступна." : "Image processing is unavailable.");
-    return true;
+    return "failed";
   }
   if (photos) {
     try {
@@ -128,6 +128,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     } catch (error) {
       console.warn("image_inspection_failed", { stage: error?.stage ?? "vision", code: Number.isSafeInteger(error?.code) ? error.code : undefined });
       await render(ru ? "Не удалось разобрать фото. Попробуй отправить его ещё раз." : "I could not process the photo. Please try again.");
+      return "failed";
     }
     return true;
   }
@@ -148,7 +149,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
   } catch {
     console.warn("image_generation_failed");
     await render(ru ? "Генерация картинки сейчас недоступна. Попробуй чуть позже." : "I could not generate the image. Please try later.");
-    return true;
+    return "failed";
   }
   await api("sendPhoto", { chat_id: message.chat.id, photo, caption: ("🎨 " + prompt).slice(0, 1024) });
   console.info("image_photo_sent");
