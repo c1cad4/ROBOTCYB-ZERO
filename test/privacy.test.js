@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker, { handleUpdate } from "../src/worker.js";
+import { deliverWeekly, personalityStore } from "../src/personality.js";
 import { mediaJobs } from "../src/media-jobs.js";
 import { telegramFile } from "../src/everyday.js";
 import { deletionRequestLifetimeMs } from "../src/cases.js";
@@ -58,7 +59,7 @@ function fixture(t) {
     apiCalls.length = 0;
     await handleUpdate({ message: message(id, text, extras) }, env,
       async (method, body) => apiCalls.push({ method, body }), now);
-    return apiCalls;
+    return apiCalls.filter(({ method }) => method !== "sendChatAction");
   }
   async function click(id, data, now = time) {
     apiCalls.length = 0;
@@ -262,7 +263,7 @@ test("home offers chat, examples and knowledge, and lists chats by first questio
   const home = await f.sendMessage(11, "/menu");
   const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
   assert.deepEqual(actions, ["mode:chat", "help:ideas", "mode:list", "help:research",
-    "mode:tasks", "list", "help:knowledge"]);
+    "mode:tasks", "list", "help:knowledge", "cyb:modes"]);
   const ideas = await f.click(11, "help:ideas");
   assert.match(ideas.at(-1).body.text, /Цикада Фермы/);
   const knowledge = await f.click(11, "help:knowledge");
@@ -1015,4 +1016,61 @@ test("a voice transcript can register and trigger a situational reminder", async
   const voice = { voice: { file_id: "voice", duration: 3 } };
   assert.match((await f.sendMessage(11, "", voice)).at(-1).body.text, /Запомнил условие/u);
   assert.equal((await f.sendMessage(11, "", voice)).at(-1).body.text, "🔔 Напоминаю: взять журнал");
+});
+
+test("styles are private and independent of modes, with typing and a styled failure", async (t) => {
+  const f = fixture(t);
+  const prompts = [];
+  f.env.AI = { async run(_, { messages }) {
+    prompts.push(messages);
+    if (JSON.stringify(messages.at(-1)).includes("сбой")) throw Error("offline");
+    return { response: "Версия событий." };
+  } };
+  await f.click(11, "cyb:style:skeptic");
+  await f.click(11, "cyb:flirt:1");
+  await f.click(11, "cyb:mode:domino");
+  assert.match((await f.sendMessage(11, "Разлил кофе")).at(-1).body.text, /Эффект Домино/u);
+  assert.match(prompts.at(-1)[0].content, /сухую иронию/u);
+  const calls = [];
+  await handleUpdate({ message: f.message(11, "сбой") }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+  assert.deepEqual(calls.map(({ method }) => method), ["sendChatAction","sendMessage"]);
+  assert.match(calls.at(-1).body.text, /матрицы бывают выходные/u);
+  assert.match((await f.sendMessage(12, "/settings")).at(-1).body.text, /Холодный Сверхразум/u);
+  assert.match((await f.sendMessage(11, "/twin менять работу?")).at(-1).body.text, /Вымышленная история/u);
+  await f.click(11, "cyb:mode:subtext");
+  assert.match((await f.sendMessage(11, "Сделай как знаешь", {
+    forward_origin: { type: "hidden_user" },
+  })).at(-1).body.text, /Версия событий/u);
+  assert.match(prompts.at(-1)[0].content, /правдоподобных трактовок/u);
+  assert.match((await f.sendMessage(11, "Напомни через 20 минут выключить насос")).at(-1).body.text, /насос/u);
+});
+
+test("weekly fiction is opt-in, owner-scoped, deduplicated and erased on unsubscribe", async (t) => {
+  const f = fixture(t);
+  const sunday = Date.UTC(2026, 11, 13, 9);
+  const prompts = [];
+  const sent = [];
+  f.env.AI = { async run(_, { messages }) {
+    prompts.push(messages.at(-1).content);
+    return { response: "Одна возможная развилка." };
+  } };
+  await f.sendMessage(11, "/start", {}, sunday - 2 * 60_000);
+  await f.sendMessage(11, "Не вошло до подписки", {}, sunday - 2 * 60_000);
+  await f.click(11, "cyb:weekly:1", sunday - 60_000);
+  await f.sendMessage(11, "Пролил чай по пути на ферму", {}, sunday - 30_000);
+  await f.sendMessage(12, "/start", {}, sunday - 30_000);
+  await f.sendMessage(12, "Чужой секрет", {}, sunday - 20_000);
+  const deliver = (now) => deliverWeekly(f.env, now, async (_, body) => sent.push(body), ["11","12"], "Asia/Vladivostok");
+  await deliver(sunday - 60_000);
+  assert.equal(sent.length, 0);
+  await Promise.all([deliver(sunday), deliver(sunday)]);
+  await deliver(sunday + 5 * 60_000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, 11);
+  assert.match(sent[0].text, /вымышленная развилка/u);
+  assert.equal(prompts.at(-1), JSON.stringify(["Пролил чай по пути на ферму"]));
+  await f.click(11, "cyb:weekly:0", sunday + 5 * 60_000);
+  const profile = personalityStore(f.env.DB);
+  assert.equal((await profile.read(11)).weekly, 0);
+  assert.deepEqual(await profile.snippets(11, sunday + 5 * 60_000), []);
 });

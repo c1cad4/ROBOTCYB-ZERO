@@ -1,3 +1,4 @@
+import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
@@ -40,7 +41,7 @@ const copy = {
     taskReady: "📋 Поручения. Напиши, что нужно сделать, или перешли сообщение. Покажу карточку, которую можно сохранить.",
     chatTitle: "Диалог",
     welcome: "🟢 RobotCYB\n\nПривет! Я RobotCYB. Помогу разобраться с вопросом, придумать текст или сохранить поручение.",
-    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые и PDF обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Очередь временно хранит данные для получения файла. После обработки удаляет их, оставляя статус задания до 48 часов. Сообщения Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые и PDF обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Очередь временно хранит данные для получения файла. После обработки удаляет их, оставляя статус задания до 48 часов. Еженедельная история включается в настройках. Для неё бот хранит до семи недавних сообщений из личного ИИ-чата до недели и передаёт их Cloudflare Workers AI. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
@@ -95,7 +96,7 @@ const copy = {
     taskReady: "📋 Assignments. Type what needs to be done or forward a message. You can save the card I show you.",
     chatTitle: "Conversation",
     welcome: "🟢 RobotCYB\n\nHi, I’m RobotCYB. Ask a question, draft something, or save an assignment. Forward a text message to turn it into an assignment card.",
-    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages and PDFs. Confirmed notes, documents, journal entries and reminders are saved in D1. File retrieval data is queued temporarily. After processing, only the job status is kept for up to 48 hours. Telegram messages are managed separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages and PDFs. Confirmed notes, documents, journal entries and reminders are saved in D1. File retrieval data is queued temporarily. After processing, only the job status is kept for up to 48 hours. The optional weekly story keeps up to seven recent private AI-chat prompts for up to one week and sends them to Cloudflare Workers AI. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
@@ -160,6 +161,7 @@ function telegram(token) {
     }
     const error = new Error("Telegram request failed");
     error.retryAfter = data.parameters?.retry_after;
+    error.telegramCode = data.error_code;
     throw error;
   };
 }
@@ -208,7 +210,7 @@ async function showHome(dialogs, owner, render, t, aiAvailable) {
       [button(t.chatList, "mode:list"), button(t.researchHelp, "help:research")],
     ] : []),
     [button(t.taskMode, "mode:tasks"), button(t.recent, "list")],
-    [button(t.knowledge, "help:knowledge")],
+    [button(t.knowledge, "help:knowledge"), button(t === copy.ru ? "Режимы" : "Modes", "cyb:modes")],
   ];
   return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
 }
@@ -242,6 +244,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   const homeRow = [button(t.home, "home")];
+  if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
   switch (query.data) {
     case "help:try":
       return render(t.tryExample);
@@ -381,8 +384,9 @@ const aiInstructions = {
   "/create": "Draft the content requested by the user. Deliver usable content, following their format and language.",
 };
 
-async function answerWithAI(command, prompt, env, render, t, listButton, history = [], saveAnswer) {
-  if (!env.AI) return render(t.notReady, listButton);
+async function answerWithAI(command, prompt, env, render, t, listButton, history = [], saveAnswer, profile) {
+  const failure = profile && t === copy.ru ? styledFailure(profile) : t.aiUnavailable;
+  if (!env.AI) return render(profile && prompt ? failure : t.notReady, listButton);
   if (!prompt) return render(t.aiUsage + command + " " + t.aiExample, listButton);
   if (prompt.length > 3_400) return render(t.tooLong, listButton);
   const comparison = command === "/chat" ? projectComparison(prompt, t === copy.ru) : null;
@@ -405,7 +409,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
       messages: [
-        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. " + aiInstructions[command] + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
+        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. " + aiInstructions[command] + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
           { role: "assistant", content: turn.answer },
@@ -416,10 +420,10 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
     });
     answer = typeof result?.response === "string" ? result.response.trim() : "";
   } catch {
-    return render(t.aiUnavailable, listButton);
+    return render(failure, listButton);
   }
 
-  if (!answer) return render(t.aiUnavailable, listButton);
+  if (!answer) return render(failure, listButton);
   const references = sources.length ? "\n\n" + t.researchSources + "\n" +
     sources.map((source, i) => `[${i + 1}] ${source.title} — ${source.url}`).join("\n") : "";
   answer = answer.slice(0, 3_900 - references.length).replace(/[\uD800-\uDBFF]$/u, "") + references;
@@ -519,7 +523,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         ? "Не удалось загрузить голосовое из Telegram. Запиши или отправь его ещё раз."
         : "I could not download the voice message from Telegram. Please send it again.");
     }
-    const transcript = await transcribeVoice(env.AI, buffer);
+    const transcript = await whileTyping(api, message.chat.id, () => transcribeVoice(env.AI, buffer));
     if (!transcript) return render(t === copy.ru
       ? "Не получилось разобрать речь. Попробуй короткую запись без фонового шума или отправь текст."
       : "I could not transcribe that audio. Try a short recording or send text.");
@@ -670,6 +674,24 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       return answerFromNotes(env, message.from.id, source.slice(0, 500), render, true);
     }
   }
+  const owner = message.from.id;
+  const preferences = personalityStore(env.DB);
+  const profile = await preferences.read(owner);
+  const special = specialRequest(source, profile, Boolean(message.forward_origin));
+  if (special) {
+    if (!special.prompt && special.mode === "subtext") {
+      special.prompt = (message.reply_to_message?.text ?? message.reply_to_message?.caption ?? "").trim();
+    }
+    const saved = await dialogs.answer(owner, message.message_id);
+    if (saved) return render(saved.answer);
+    const privateAnalysis = special.mode === "subtext";
+    const active = privateAnalysis ? null : await dialogs.active(owner);
+    const history = active ? await dialogs.history(owner, active.id, message.message_id) : [];
+    return whileTyping(api, owner, () => specialAnswer(special, profile, env.AI, history, render,
+      !privateAnalysis && profile.weekly && special.prompt
+        ? () => preferences.remember(owner, message.message_id, special.prompt, now) : undefined,
+      active ? (answer) => dialogs.save(owner, active.id, message.message_id, special.prompt, answer) : undefined));
+  }
   if (!message.forward_origin && /^\//u.test(source)) {
     const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
@@ -729,14 +751,20 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         if (command === "/chat" && !prompt && env.AI) {
           return changeMode("chat", dialogs, message.from.id, render, t, now);
         }
-        return answerWithAI(command, prompt, env, render, t, []);
+        return whileTyping(api, owner, () => answerWithAI(command, prompt, env, render, t, [], [], undefined, profile));
       }
+      case "/settings":
+      case "/character":
+        return showPersonality(profile, render);
+      case "/modes":
+        return showCybModes(profile, render);
+      case "/share":
+        return cybCallback("cyb:share", owner, env.DB, render, now);
       case "/status":
         return render(t.status + (env.AI ? t.aiOn : t.aiOff), listButton);
       case "/services":
       case "/agents":
       case "/orders":
-      case "/settings":
       case "/language":
       case "/support":
         return render(t.notReady, listButton);
@@ -748,15 +776,18 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (source.length > 3_400) return render(t.tooLong, listButton);
 
   if (!message.forward_origin) {
-    const owner = message.from.id;
     const saved = await dialogs.answer(owner, message.message_id);
     const reply = (answer) => render(answer, answerActions(answer, message.message_id, t));
     if (saved) return reply(saved.answer);
     const active = await dialogs.active(owner);
     if (active) {
       const history = await dialogs.history(owner, active.id, message.message_id);
-      return answerWithAI("/chat", source, env, reply, t, [], history,
-        (answer) => dialogs.save(owner, active.id, message.message_id, source, answer));
+      const save = async (answer) => {
+        if (!await dialogs.save(owner, active.id, message.message_id, source, answer)) return false;
+        if (profile.weekly) await preferences.remember(owner, message.message_id, source, now);
+        return true;
+      };
+      return whileTyping(api, owner, () => answerWithAI("/chat", source, env, reply, t, [], history, save, profile));
     }
   }
 
@@ -929,7 +960,9 @@ export default {
         deliverReminders(env, event.scheduledTime),
         drainMedia(env, event.scheduledTime),
         ...(event.scheduledTime % 300_000 < 60_000
-          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env))]
+          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env)),
+            deliverWeekly(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env),
+              userTimezone)]
           : []),
       ]));
       return;
