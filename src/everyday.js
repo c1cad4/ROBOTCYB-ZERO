@@ -2,9 +2,9 @@ const dayMs = 86_400_000;
 export const userTimezone = "Asia/Vladivostok";
 const weekdays = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"];
 const relativeDate = "сегодня|завтра|" + weekdays.join("|");
-const clockPattern = "(?:в\\s+)?(\\d{1,2})\\s*[:–-]\\s*(\\d{2})";
+const clockPattern = "(?:в\\s+)?(\\d{1,2})(?:\\s*[:.−—–-]\\s*|\\s+)(\\d{2})";
 const datePattern = "(?:(\\d{2})\\.(\\d{2})\\.(\\d{4})|(?:в\\s+)?(" + relativeDate + "))";
-const prefix = new RegExp("^" + datePattern + "\\s+" + clockPattern + "\\s+(.+)$", "isu");
+const prefix = new RegExp("^(?:" + datePattern + "\\s*,?\\s+)?" + clockPattern + "(?:\\s*[,;]\\s*|\\s+)(.+)$", "isu");
 const suffix = new RegExp("^(.+?)\\s+(?:" + datePattern + "\\s+)?" + clockPattern + "[.!?]?$", "isu");
 
 export function normalizeTimezone(input) {
@@ -67,7 +67,7 @@ export function parseReminder(input, now, zone = userTimezone) {
     if (candidate !== null && candidate <= now) midnight += dayMs;
   }
   const due = toInstant(midnight + clock, zone);
-  return due !== null && due > now ? { due, task: task.trim() } : null;
+  return due === null ? null : { due, task: task.trim() };
 }
 
 export function noteText(message) {

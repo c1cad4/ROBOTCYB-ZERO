@@ -582,3 +582,16 @@ test("finished voice jobs do not fill the concurrent file limit", async (t) => {
     await jobs.finish(claimed, "done");
   }
 });
+
+test("spoken reminder accepts spaced time and distinguishes a past time today", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Часовой пояс: Амстердам");
+  const now = Date.UTC(2026, 11, 11, 11, 40);
+  for (const clock of ["12 -47", "12 47", "12.47", "12 — 47"]) {
+    const reply = (await f.sendMessage(11, "Напомни мне сегодня в " + clock + " купить комбикорм", {}, now))[0].body;
+    assert.match(reply.text, /Готово.*купить комбикорм.*12:47/s);
+  }
+  const past = (await f.sendMessage(11, "Напомни мне сегодня в 12 27 купить комбикорм", {}, now))[0].body;
+  assert.match(past.text, /12:27.*уже прошло/s);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind = 'reminder' AND repeats_left = 2").get().n, 4);
+});

@@ -515,19 +515,22 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       await items.setTimezone(message.from.id, zone);
       return render("✓ Часовой пояс: " + zone + ". Сейчас " + localDate(now, zone) + ".");
     }
-    const reminder = /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:\s+|$)(.*)$/isu.exec(source);
+    const reminder = /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:[\s,:]+|$)(.*)$/isu.exec(source);
     if (reminder) {
       const zone = await everydayStore(env.DB).timezone(message.from.id);
       const parsed = parseReminder(reminder[1].trim(), now, zone);
       if (!parsed || !parsed.task || parsed.task.length > 500) {
         return render("Укажи время. Например: «Напомни купить комбикорм в 12-30» или «Напомни завтра в 09:00 проверить ульи».");
       }
+      if (parsed.due <= now) {
+        return render(`Я услышал ${localDate(parsed.due, zone)} (${zone}). Это время уже прошло. Если имел в виду завтра, скажи «напомни завтра» и назови время.`);
+      }
       const items = everydayStore(env.DB);
       const item = await items.draft(message.from.id, message.message_id, "reminder", "Напоминание", parsed.task, now, parsed.due, zone);
       if (item.state !== "draft") return;
       const saved = await items.save(message.from.id, item.id, now, 2);
       if (!saved) return render("Время напоминания уже прошло. Назови новое время.");
-      return render(`🔔 ${saved.content}\n${localDate(saved.due_at, zone)} (${zone})\nТри уведомления с интервалом 10 минут.`, [
+      return render(`🔔 Готово, напомню: ${saved.content}\n${localDate(saved.due_at, zone)} (${zone})\nПришлю три уведомления с интервалом 10 минут.`, [
         [button("Отменить", `stopreminder:${saved.id}`), button("В календарь", `calendaritem:${saved.id}`)],
       ]);
     }
