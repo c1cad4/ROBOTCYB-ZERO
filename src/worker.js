@@ -1,3 +1,7 @@
+import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
+import { marketReply } from "./market.js";
+import { publicPostReply } from "./public-posts.js";
+import { sharedChat } from "./shared-chat.js";
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
 import { everydayStore, matchPurchase, matchReminders, normalizeTimezone, noteText, parsePurchase, parseReminder, pricePerKg, purchaseInput, purchaseQuery, purchaseSummary, purchaseTitle, purchaseTotal, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
@@ -509,6 +513,14 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin) {
+    const subscription = await subscriptionReply(source, message.reply_to_message?.text ?? "", env, message.from.id);
+    if (subscription !== null) return render(subscription);
+    const market = await marketReply(source, env);
+    if (market !== null) return render(market);
+    const post = await publicPostReply(source, env);
+    if (post !== null) return render(post);
+  }
+  if (!message.forward_origin) {
     const zoneCommand = /^(?:часовой\s+пояс|\/timezone(?:@\w+)?)(?:[\s:]+(.*))?$/isu.exec(source);
     if (zoneCommand) {
       const items = everydayStore(env.DB);
@@ -644,6 +656,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
           ...await dialogs.exportAll(message.from.id),
           saved_materials: await everydayStore(env.DB).exportAll(message.from.id),
           reminder_timezone: await everydayStore(env.DB).timezone(message.from.id),
+          subscriptions: (await env.DB.prepare("SELECT kind, target, label, threshold, paused FROM external_subscriptions WHERE owner_id = ?").bind(message.from.id).all()).results,
           media_jobs: await mediaJobs(env.DB).exportAll(message.from.id),
         }, null, 2);
         // Keep the entire export private; never publish files on a public URL.
@@ -724,6 +737,9 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const message = query ? query.message : update?.message;
   const user = query ? query.from : message?.from;
   const allowed = pilotAllowlist(env);
+  if (update.guest_message || (!query && ["group", "supergroup"].includes(message?.chat?.type))) {
+    return sharedChat(update, env, api, allowed);
+  }
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
       || message.chat.id !== user.id) {
     // Do not process inline or group data in this private-chat-only pilot.
@@ -866,6 +882,9 @@ export default {
       ctx.waitUntil(Promise.all([
         deliverReminders(env, event.scheduledTime),
         drainMedia(env, event.scheduledTime),
+        ...(event.scheduledTime % 300_000 < 60_000
+          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env))]
+          : []),
       ]));
       return;
     }

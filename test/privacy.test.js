@@ -10,7 +10,7 @@ import { deletionRequestLifetimeMs } from "../src/cases.js";
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql", "0007_subscriptions.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -636,4 +636,69 @@ test("purchase register calculates totals, filters by month and owner, and suppo
   assert.match(await ask(), /1\s400/);
   const ambiguous = (await f.sendMessage(11, "Купил два мешка комбикорма 1400, запиши", {}, dec))[0].body;
   assert.match(ambiguous.text, /Уточни сумму/);
+});
+
+test("pool cards use the exact Solana address and shared chat replies don't run private commands", async (t) => {
+  const f = fixture(t);
+  const target = "5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+  const link = "https://www.geckoterminal.com/ru/solana/pools/" + target;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(String(url), "https://api.geckoterminal.com/api/v2/networks/solana/pools/" + target);
+    return Response.json({ data: { attributes: { address: target, name: "ROBOTCYB / SOL", reserve_in_usd: "27.34", base_token_price_usd: "0.000002", market_cap_usd: null } } });
+  });
+  const reply = (await f.sendMessage(11, link))[0].body.text;
+  assert.match(reply, /ROBOTCYB \/ SOL.*27,34.*Рыночная капитализация: нет данных/s);
+  const sent = [];
+  const api = async (method, body) => sent.push({ method, body });
+  await handleUpdate({ guest_message: {
+    from: { id: 11 }, guest_query_id: "query-1", text: "@robotcyb_bot покажи ликвидность",
+    reply_to_message: { text: link },
+  } }, f.env, api);
+  assert.equal(sent[0].method, "answerGuestQuery");
+  assert.match(sent[0].body.result.input_message_content.message_text, /27,34/);
+  await handleUpdate({ guest_message: { from: { id: 11 }, guest_query_id: "query-2", text: "/export_data" } }, f.env, api);
+  assert.equal(sent[1].method, "answerGuestQuery");
+  assert.match(sent[1].body.result.input_message_content.message_text, /Привет/);
+  await handleUpdate({ guest_message: { from: { id: 999 }, guest_query_id: "query-3", text: link } }, f.env, api);
+  assert.equal(sent.length, 2);
+});
+
+test("X subscriptions report missing credentials without fetching or creating a rule", async (t) => {
+  const f = fixture(t);
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected fetch"); });
+  assert.match((await f.sendMessage(11, "Следи за @example, только новые посты"))[0].body.text, /API X пока не подключён/);
+  assert.match((await f.sendMessage(11, "Мои подписки"))[0].body.text, /пока нет/);
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("liquidity subscription notifies only on downward threshold crossings", async (t) => {
+  const f = fixture(t);
+  const target = "4WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+  const link = "https://www.geckoterminal.com/solana/pools/" + target;
+  let clock = 1_798_000_000_000;
+  let liquidity = 60;
+  const sends = [];
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).endsWith("/sendMessage")) {
+      sends.push(JSON.parse(options.body));
+      return Response.json({ ok: true });
+    }
+    return Response.json({ data: { attributes: { address: target, name: "Test pool", reserve_in_usd: liquidity } } });
+  });
+  const reply = (await f.sendMessage(11, "Следи за ликвидностью " + link + " если ниже $50"))[0].body;
+  assert.match(reply.text, /Подписка включена/);
+  const tick = async (value) => {
+    liquidity = value;
+    clock = Math.ceil(clock / 300_000) * 300_000 + 300_000;
+    let pending;
+    worker.scheduled({ cron: "* * * * *", scheduledTime: clock }, f.env, { waitUntil(task) { pending = task; } });
+    await pending;
+  };
+  await tick(49);
+  await tick(44);
+  await tick(57);
+  await tick(49);
+  assert.equal(sends.length, 2);
+  assert.ok(sends.every((message) => message.chat_id === 11 && message.text.includes("$49")));
 });

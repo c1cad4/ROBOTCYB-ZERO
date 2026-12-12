@@ -79,7 +79,7 @@ export function caseStore(db) {
       const result = await db.batch([
         statement(`SELECT 1 AS busy WHERE EXISTS (${authorized}) AND EXISTS (${processing})`,
           ownerId, token, now, ownerId, now),
-        ...["cases", "dialog_turns", "dialogs", "everyday_items", "reminder_settings", "media_jobs"].map((table) => statement(
+        ...["cases", "dialog_turns", "dialogs", "everyday_items", "reminder_settings", "media_jobs", "external_subscriptions"].map((table) => statement(
           `DELETE FROM ${table} WHERE owner_id = ?
            AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
           ownerId, ownerId, token, now, ownerId, now,
