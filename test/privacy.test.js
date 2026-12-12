@@ -652,13 +652,14 @@ test("pool cards use the exact Solana address and shared chat replies don't run 
   const api = async (method, body) => sent.push({ method, body });
   await handleUpdate({ guest_message: {
     from: { id: 11 }, guest_query_id: "query-1", text: "@robotcyb_bot покажи ликвидность",
+    entities: [{ type: "mention", offset: 0, length: 13 }],
     reply_to_message: { text: link },
   } }, f.env, api);
   assert.equal(sent[0].method, "answerGuestQuery");
   assert.match(sent[0].body.result.input_message_content.message_text, /27,34/);
   await handleUpdate({ guest_message: { from: { id: 11 }, guest_query_id: "query-2", text: "/export_data" } }, f.env, api);
   assert.equal(sent[1].method, "answerGuestQuery");
-  assert.match(sent[1].body.result.input_message_content.message_text, /Привет/);
+  assert.match(sent[1].body.result.input_message_content.message_text, /личных записей/);
   await handleUpdate({ guest_message: { from: { id: 999 }, guest_query_id: "query-3", text: link } }, f.env, api);
   assert.equal(sent.length, 2);
 });
@@ -725,4 +726,28 @@ test("market keeps a labeled snapshot on 429 and honors cooldown before retrying
   fail = false;
   assert.doesNotMatch(await card(), /Последний доступный/);
   assert.equal(calls.mock.callCount(), 3);
+});
+
+test("two pilot participants can continue a guest conversation using the replied-to message", async (t) => {
+  const f = fixture(t);
+  const turns = [];
+  f.env.AI = { async run(model, payload) {
+    turns.push(JSON.parse(payload.messages.at(-1).content));
+    return { response: "Да, давайте обсудим." };
+  } };
+  const sent = [];
+  const api = async (method, body) => sent.push({ method, body });
+  const guest = (id, text, context) => handleUpdate({ guest_message: {
+    from: { id }, guest_query_id: String(sent.length), text,
+    reply_to_message: context ? { text: context } : undefined,
+  } }, f.env, api);
+  await guest(11, "Привет");
+  await guest(12, "Поможешь составить план?", "Привет! Я RobotCYB.");
+  await guest(11, "С чего начать?", "Да, давайте обсудим.");
+  assert.equal(sent.length, 3);
+  assert.deepEqual(turns, [
+    { request: "Поможешь составить план?", context: "Привет! Я RobotCYB." },
+    { request: "С чего начать?", context: "Да, давайте обсудим." },
+  ]);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 0);
 });
