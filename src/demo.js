@@ -26,3 +26,22 @@ export async function publicDemo(update, api, pilot) {
       : { text: "Открыть RobotCYB", url: "https://t.me/robotcyb_bot?start=share" }]] } });
   return true;
 }
+
+export async function inlineDemo(query, api) {
+  if (typeof query?.id !== "string") return;
+  const input = (typeof query.query === "string" ? query.query : "").trim().toLowerCase();
+  const candidates = Object.entries(examples).filter(([id, [title]]) =>
+    !input || input === "домино" || id.includes(input) || title.toLowerCase().includes(input));
+  return api("answerInlineQuery", {
+    inline_query_id: query.id,
+    cache_time: 300,
+    results: candidates.map(([id, [title, story]]) => ({
+      type: "article",
+      id: "domino-" + id,
+      title,
+      description: "Эффект Домино · вымышленная история",
+      input_message_content: { message_text: "Эффект Домино · вымышленная история\n\n" + story },
+      reply_markup: { inline_keyboard: [[{ text: "Попробовать Робота", url: botLink }]] },
+    })),
+  });
+}

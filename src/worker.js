@@ -1,5 +1,5 @@
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
-import { publicDemo } from "./demo.js";
+import { inlineDemo, publicDemo } from "./demo.js";
 import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { handleImages, musicPrompt } from "./images.js";
@@ -815,6 +815,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 }
 
 export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now()) {
+  if (update?.inline_query) return inlineDemo(update.inline_query, api);
   const query = update?.callback_query;
   const message = query ? query.message : update?.message;
   const user = query ? query.from : message?.from;

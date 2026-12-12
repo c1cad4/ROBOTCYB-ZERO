@@ -1165,3 +1165,49 @@ test("supplier follow-up sends a single due notification and drafts privately on
   await f.click(11, close.callback_data, due);
   assert.match((await f.click(11, compose.callback_data, due)).at(-1).body.text, /пока ожидание открыто/u);
 });
+
+test("CicadaFarm scenarios distinguish price, delivery and confirmed orders", async (t) => {
+  const f = fixture(t);
+  const scenarios = [
+    ["В четверг пришлю цену на комбикорм", "Комбикорм стоит 1 400 ₽."],
+    ["В четверг сообщу дату доставки пшеницы", "Пшеницу привезём в пятницу."],
+    ["В четверг подтвержу заказ овса", "Заказ овса: подтверждаю заказ."],
+  ];
+  for (const [promise, reply] of scenarios) {
+    const offer = (await f.sendMessage(11, "/watch " + promise)).at(-1).body;
+    await f.click(11, offer.reply_markup.inline_keyboard[0][0].callback_data);
+    const match = (await f.sendMessage(11, "/received " + reply)).at(-1).body;
+    assert.match(match.text, /все ожидаемые данные есть/u);
+    await f.click(11, match.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет обещаний/u);
+});
+
+test("inline Domino returns static shareable content without AI or database", async () => {
+  const calls = [];
+  await handleUpdate({ inline_query: { id: "test", query: "кофе", from: { id: 100 } } },
+    {}, async (method, body) => calls.push({ method, body }));
+  assert.equal(calls[0].method, "answerInlineQuery");
+  assert.equal(calls[0].body.results.length, 1);
+  assert.match(calls[0].body.results[0].input_message_content.message_text, /Пролил кофе/u);
+});
+
+test("weekly planner drains 48 subscriptions in bounded batches without duplicate delivery", async (t) => {
+  const f = fixture(t);
+  const sunday = Date.UTC(2026, 11, 13, 9);
+  const profiles = personalityStore(f.env.DB);
+  const owners = Array.from({ length: 48 }, (_, index) => 100 + index);
+  for (const owner of owners) {
+    await profiles.set(owner, "weekly", 1, sunday - 60_000);
+    await profiles.remember(owner, 1, "Тестовое событие недели", sunday - 30_000);
+  }
+  f.env.AI = { run: async () => ({ response: "Вымышленная тестовая развилка." }) };
+  const sent = [];
+  const allowed = owners.map(String);
+  for (let tick = 0; tick < 14; tick++) {
+    const before = sent.length;
+    await deliverWeekly(f.env, sunday + tick * 300_000, async (_, body) => sent.push(body.chat_id), allowed, "Asia/Vladivostok");
+    assert.ok(sent.length - before <= 4);
+  }
+  assert.deepEqual(sent, owners);
+});

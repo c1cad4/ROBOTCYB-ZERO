@@ -24,6 +24,8 @@ async function openFollowups(db, owner) {
 }
 
 const fields = [
+  ["подтверждение заказа", /подтвержу\s+(?:ваш\s+)?заказ/iu,
+    /заказ(?:\s*№?\s*[0-9]+)?\s+(?:подтвержд[её]н|принят)(?!\p{L})|подтверждаю\s+(?:ваш\s+)?заказ/iu],
   ["цена", /цен[ауыо]|стоимост|прайс|сколько стоит/iu, /\d[\d \u00a0]*(?:[.,]\d{1,2})?\s*(?:₽|руб(?:л[еяй])?\.?|р\.|\$)(?!\p{L})/iu],
   ["дата или время", /(?:срок|дат[ауые]|времени|время)(?!\p{L})/iu, new RegExp(`(?:^|[^\\p{L}])(?:${days})(?!\\p{L})|\\d{1,2}[.:]\\d{2}`, "iu")],
   ["количество", /количеств|сколько\s+(?:мешков|штук|килограмм)/iu, /\d+\s*(?:меш(?:ок|ка|ков)|штук[аи]?|кг)(?!\p{L})/iu],
@@ -52,7 +54,7 @@ export async function offerFollowupClosure(db, message, source, render) {
     const overlap = [...topicWords(promise)].filter((word) => topics.has(word)).length;
     const sameSender = Boolean(sender && sender === item.sender);
     if (!overlap && !(sameSender && supplied.length)) continue;
-    const uncertain = /(?:пока не|не знаю|не могу|уточню|примерно|предварительн|возможно|ориентировочно|под вопросом)/iu.test(reply);
+    const uncertain = /(?:пока не|не знаю|не могу|не подтверж|не принят|отмен[её]н|уточню|примерно|предварительн|возможно|ориентировочно|под вопросом)/iu.test(reply);
     const missing = expected.filter((field) => !supplied.includes(field)).map(([label]) => label);
     candidates.push({ id: item.id, promise, missing, complete: expected.length > 0 && !missing.length && !uncertain,
       score: overlap + (sameSender ? 5 : 0) });
