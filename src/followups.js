@@ -14,7 +14,7 @@ function forwardedSender(message) {
 }
 
 async function openFollowups(db, owner) {
-  const { results } = await db.prepare(`SELECT r.id, r.content, a.content AS sender FROM everyday_items r
+  const { results } = await db.prepare(`SELECT r.id, r.content, r.due_at, a.content AS sender FROM everyday_items r
     LEFT JOIN everyday_items a ON a.owner_id = r.owner_id AND a.message_id = r.message_id
       AND a.kind = 'note' AND a.title = ?
     WHERE r.owner_id = ? AND r.kind = 'reminder' AND r.title = ?
@@ -118,12 +118,35 @@ export async function offerFollowup(env, message, source, now, render) {
     action("Отмена", `cancelitem:${draft.id}`)]]);
 }
 
-export async function showFollowups(db, owner, render) {
+export async function showFollowups(db, owner, now, render) {
   const results = (await openFollowups(db, owner)).slice(0, 8);
   return render(results.length ? "Жду ответа\n" + results.map((item, index) =>
     `${index + 1}. ${item.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 360)}`).join("\n")
     : "Пока нет обещаний на контроле. Перешли сообщение с обещанием и сроком.",
-  results.map((item, index) => [action(`Ответ получен №${index + 1}`, `watchclose:${item.id}`)]));
+  results.map((item, index) => [
+    action(`Ответ получен №${index + 1}`, `watchclose:${item.id}`),
+    ...(item.due_at <= now ? [action(`Составить сообщение №${index + 1}`, `watchdraft:${item.id}`)] : []),
+  ]));
+}
+
+export async function draftFollowupMessage(db, owner, id, now, render) {
+  const item = await db.prepare(`SELECT content FROM everyday_items WHERE owner_id = ? AND id = ?
+    AND kind = 'reminder' AND title = ? AND state IN ('saved','sent') AND due_at <= ?`)
+    .bind(owner, id, followupTitle, now).first();
+  if (!item) return render("Черновик доступен после срока, пока ожидание открыто. Список — /waiting.");
+
+  const promise = commitmentText(item.content);
+  const requested = [
+    [/цен[ауыо]|стоимост|прайс/iu, "актуальную цену"],
+    [/(?:дат[ауые]|срок|время)\s+(?:доставки|поставки|отгрузки)/iu, "срок доставки"],
+    [/количеств/iu, "доступное количество"],
+    [/адрес/iu, "адрес"],
+  ].filter(([pattern]) => pattern.test(promise)).map(([, phrase]) => phrase);
+  const detail = requested.length
+    ? "Подскажите, пожалуйста, " + new Intl.ListFormat("ru", { type: "conjunction" }).format(requested) + "."
+    : "Подскажите, пожалуйста, когда сможете вернуться с ответом?";
+  return render("Черновик для поставщика\n\nДобрый день! Возвращаюсь к нашей договорённости. " + detail,
+    [[action("Ответ получен", `watchclose:${id}`), action("Оставить открытым", "watchkeep")]]);
 }
 
 export async function followupAction(db, owner, id, operation, now, render) {

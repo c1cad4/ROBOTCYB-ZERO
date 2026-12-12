@@ -1131,3 +1131,37 @@ test("supplier reproach distinguishes the sender and recipient without inventing
   assert.match(reached, /Автор говорит адресату, что тот мог ответить раньше/u);
   assert.match(reached, /предыстория неизвестна/u);
 });
+
+test("supplier follow-up sends a single due notification and drafts privately only while open", async (t) => {
+  const f = fixture(t);
+  const draft = await f.sendMessage(11, "/watch сегодня в 10:02 пришлю цену на комбикорм и дату доставки.");
+  const save = draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  const draftAction = save.replace("watchsave:", "watchdraft:");
+  await f.click(11, save);
+  assert.match((await f.click(11, draftAction)).at(-1).body.text, /доступен после срока/u);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/sendMessage")) sent.push(JSON.parse(options.body));
+    return Response.json({ ok: true, result: {} });
+  });
+  const due = f.time + 120_000;
+  async function tick(now) {
+    const tasks = [];
+    worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { tasks.push(task); } });
+    await Promise.all(tasks);
+  }
+  await tick(due - 60_000);
+  assert.equal(sent.length, 0);
+  await tick(due);
+  await tick(due);
+  await tick(due + 60_000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, 11);
+  const [compose, close] = sent[0].reply_markup.inline_keyboard[0];
+  assert.equal(compose.text, "Составить сообщение");
+  assert.match((await f.click(12, compose.callback_data, due)).at(-1).body.text, /Черновик доступен после срока/u);
+  const preview = (await f.click(11, compose.callback_data, due)).at(-1).body.text;
+  assert.match(preview, /Подскажите, пожалуйста, актуальную цену и срок доставки/u);
+  await f.click(11, close.callback_data, due);
+  assert.match((await f.click(11, compose.callback_data, due)).at(-1).body.text, /пока ожидание открыто/u);
+});

@@ -1,4 +1,4 @@
-import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups } from "./followups.js";
+import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { publicDemo } from "./demo.js";
 import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
@@ -269,7 +269,8 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
   if (query.data === "watchkeep") return render("✓ Ожидание осталось открытым. Список — /waiting.");
-  const watch = /^watch(save|close):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  const watch = /^watch(save|close|draft):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  if (watch?.[1] === "draft") return draftFollowupMessage(env.DB, query.from.id, watch[2], now, render);
   if (watch) return followupAction(env.DB, query.from.id, watch[2], watch[1], now, render);
   const momentAction = /^moment(cancel|done):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (momentAction) {
@@ -766,7 +767,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       }
       case "/waiting":
       case "/received":
-        return showFollowups(env.DB, owner, render);
+        return showFollowups(env.DB, owner, now, render);
       case "/settings":
       case "/character":
         return showPersonality(profile, render);
@@ -854,7 +855,7 @@ async function deliverReminders(env, now) {
     try {
       await send("sendMessage", {
         chat_id: item.owner_id, text: "🔔 " + item.content,
-        ...(item.title === followupTitle ? { reply_markup: { inline_keyboard: [[button("Ответ получен", `watchclose:${item.id}`)]] } } : item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
+        ...(item.title === followupTitle ? { reply_markup: { inline_keyboard: [[button("Составить сообщение", `watchdraft:${item.id}`), button("Ответ получен", `watchclose:${item.id}`)]] } } : item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
       });
       await items.sent(item.id, now);
     } catch (error) {
