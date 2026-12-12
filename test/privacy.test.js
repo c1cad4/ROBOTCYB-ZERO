@@ -702,3 +702,27 @@ test("liquidity subscription notifies only on downward threshold crossings", asy
   assert.equal(sends.length, 2);
   assert.ok(sends.every((message) => message.chat_id === 11 && message.text.includes("$49")));
 });
+
+test("market keeps a labeled snapshot on 429 and honors cooldown before retrying", async (t) => {
+  const f = fixture(t);
+  const target = "3WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+  const link = "https://www.geckoterminal.com/solana/pools/" + target;
+  let clock = 1_798_000_000_000;
+  let fail = false;
+  t.mock.method(Date, "now", () => clock);
+  const calls = t.mock.method(globalThis, "fetch", async () => fail
+    ? new Response(null, { status: 429, headers: { "retry-after": "120" } })
+    : Response.json({ data: { attributes: { address: target, name: "Test pool", reserve_in_usd: 61 } } }));
+  const card = async () => (await f.sendMessage(11, link))[0].body.text;
+  assert.doesNotMatch(await card(), /Последний доступный/);
+  clock += 61_000;
+  fail = true;
+  assert.match(await card(), /Последний доступный.*61/s);
+  clock += 61_000;
+  assert.match(await card(), /Последний доступный/);
+  assert.equal(calls.mock.callCount(), 2);
+  clock += 60_000;
+  fail = false;
+  assert.doesNotMatch(await card(), /Последний доступный/);
+  assert.equal(calls.mock.callCount(), 3);
+});

@@ -77,7 +77,8 @@ export async function subscriptionReply(source, context, env, owner) {
       const value = /ниже\s+\$?\s*(\d+(?:[.,]\d{1,2})?)(?=$|\s|[.!?])/iu.exec(source);
       const threshold = value ? Number(value[1].replace(",", ".")) : 0;
       if (!target || threshold <= 0 || threshold > 1e9) return "Пришли ссылку на пул и напиши, например: «Следи за ликвидностью, если ниже $50».";
-      const { pool: current } = await solanaPool(target);
+      const { pool: current, stale } = await solanaPool(target);
+      if (stale) return "Данные пула временно устарели. Попробуй добавить подписку позже.";
       const liquidity = marketNumber(current.attributes.reserve_in_usd);
       if (liquidity === null) return "Источник пока не дал ликвидность этого пула.";
       row = { owner_id: owner, kind: "pool", target, label: current.attributes.name || target, threshold, cursor: liquidity < threshold ? "below" : "above" };
@@ -110,8 +111,8 @@ export async function deliverSubscriptions(env, now, api, allowed) {
     if ((row.kind === "x" && !env.X_BEARER_TOKEN) || !(await subscriptions.claim(row, now)).meta.changes) return;
     let cursor = row.cursor;
     if (row.kind === "pool") {
-      const { pool } = await readOnce(row.target, () => solanaPool(row.target));
-      const liquidity = marketNumber(pool.attributes.reserve_in_usd);
+      const { pool, stale } = await readOnce(row.target, () => solanaPool(row.target));
+      const liquidity = stale ? null : marketNumber(pool.attributes.reserve_in_usd);
       if (liquidity !== null) {
         const state = liquidity < row.threshold ? "below" : "above";
         if (state === "below" && cursor === "above") await api("sendMessage", {

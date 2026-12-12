@@ -11,22 +11,67 @@ export const marketNumber = (value) => typeof value === "number" || (typeof valu
 const money = (value) => marketNumber(value) === null ? "нет данных" : usd.format(Number(value));
 const pct = (value) => marketNumber(value) === null ? "нет данных" : Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 2, signDisplay: "exceptZero" }) + "%";
 
-async function data(url, headers = {}) {
-  const key = String(url);
-  const old = cache.get(key);
-  if (old && old.until > Date.now()) return old.pending;
-  const pending = (async () => {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(4500), redirect: "error" });
-    if (!response.ok) throw new Error("Market API unavailable");
-    return { payload: await response.json(), fetchedAt: Date.now() };
-  })();
-  if (cache.size >= 100) cache.delete(cache.keys().next().value);
-  cache.set(key, { until: Date.now() + 60_000, pending });
+const freshMs = 60_000;
+const staleMs = 30 * 60_000;
+const inflight = new Map();
+
+async function marketSnapshot(key, headers) {
+  const edge = globalThis.caches?.default;
+  const cacheKey = new Request("https://robotcyb-zero-staging.dmitry-suh.workers.dev/_market-cache/" + encodeURIComponent(key));
+  const now = Date.now();
+  let old = cache.get(key);
+  if (!old && edge) {
+    try {
+      old = await (await edge.match(cacheKey))?.json();
+    } catch { /* Continue with the upstream API if edge cache is unavailable. */ }
+  }
+  const last = old?.snapshot;
+  if (last && now - last.fetchedAt < freshMs) return last;
+  const stale = last && now - last.fetchedAt < staleMs ? { ...last, stale: true } : null;
+  if (old?.retryAt > now) {
+    if (stale) return stale;
+    throw new Error("Market API cooldown");
+  }
+
+  async function remember(entry) {
+    if (!cache.has(key) && cache.size >= 100) cache.delete(cache.keys().next().value);
+    cache.set(key, entry);
+    if (edge) {
+      try {
+        await edge.put(cacheKey, Response.json(entry, { headers: { "cache-control": "max-age=3600" } }));
+      } catch { /* The in-memory snapshot still works. */ }
+    }
+  }
+
+  try {
+    const response = await fetch(key, { headers, signal: AbortSignal.timeout(4500), redirect: "error" });
+    if (!response.ok) {
+      const after = response.headers.get("retry-after");
+      const seconds = after && /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
+      const delay = response.status === 429 ? Math.min(900_000, Math.max(60_000, seconds || 0)) : 15_000;
+      await remember({ snapshot: last ?? null, retryAt: Date.now() + delay });
+      throw new Error("Market API unavailable");
+    }
+    const snapshot = { payload: await response.json(), fetchedAt: Date.now() };
+    await remember({ snapshot, retryAt: 0 });
+    return snapshot;
+  } catch (error) {
+    if (!cache.get(key)?.retryAt || cache.get(key).retryAt <= now) {
+      await remember({ snapshot: last ?? null, retryAt: Date.now() + 15_000 });
+    }
+    if (stale) return stale;
+    throw error;
+  }
+}
+
+async function data(key, headers = {}) {
+  if (inflight.has(key)) return inflight.get(key);
+  const pending = marketSnapshot(key, headers);
+  inflight.set(key, pending);
   try {
     return await pending;
-  } catch (error) {
-    if (cache.get(key)?.pending === pending) cache.delete(key);
-    throw error;
+  } finally {
+    inflight.delete(key);
   }
 }
 
@@ -36,10 +81,10 @@ export function poolAddress(source) {
 
 export async function solanaPool(address) {
   if (!solanaAddress.test(address)) throw new Error("Invalid pool address");
-  const { payload, fetchedAt } = await data(gecko + "/pools/" + address);
+  const { payload, fetchedAt, stale } = await data(gecko + "/pools/" + address);
   const pool = payload.data;
   if (pool?.attributes?.address !== address) throw new Error("Pool mismatch");
-  return { pool, fetchedAt };
+  return { pool, fetchedAt, stale };
 }
 
 function tokenSide(pool, mint) {
@@ -56,19 +101,20 @@ async function projectPool(token) {
     if (!tokenSide(result.pool, token.mint)) throw new Error("Mint mismatch");
     return result;
   }
-  const { payload, fetchedAt } = await data(gecko + "/tokens/" + token.mint + "/pools");
+  const { payload, fetchedAt, stale } = await data(gecko + "/tokens/" + token.mint + "/pools");
   const pools = (payload.data ?? []).filter((pool) => tokenSide(pool, token.mint) && solanaAddress.test(pool.attributes?.address ?? ""));
   pools.sort((a, b) => (marketNumber(b.attributes.reserve_in_usd) ?? -1) - (marketNumber(a.attributes.reserve_in_usd) ?? -1));
   if (!pools.length) throw new Error("No matching pools");
-  return { pool: pools[0], fetchedAt };
+  return { pool: pools[0], fetchedAt, stale };
 }
 
-export function poolCard({ pool, fetchedAt }, token) {
+export function poolCard({ pool, fetchedAt, stale }, token) {
   const a = pool.attributes;
   const side = tokenSide(pool, token?.mint);
   const heading = (token ? token.name + " · " : "") + (a.name || "Пул") + " · Solana";
   const lines = [
     heading,
+    ...(stale ? ["Последний доступный снимок · источник временно недоступен"] : []),
     "Цена токена в пуле: " + money(side === "quote" ? a.quote_token_price_usd : a.base_token_price_usd),
     "Ликвидность пула: " + money(a.reserve_in_usd),
     "Объём пула за 24 ч: " + money(a.volume_usd?.h24),
@@ -84,13 +130,14 @@ async function weeklyCard(token) {
   const side = tokenSide(pool, token.mint);
   const address = pool.attributes.address;
   const url = gecko + "/pools/" + address + "/ohlcv/day?aggregate=1&limit=8&currency=usd&include_empty_intervals=true&token=" + side;
-  const { payload } = await data(url);
+  const { payload, stale } = await data(url);
   const candles = payload.data?.attributes?.ohlcv_list ?? [];
   if (candles.length < 8 || candles[0][0] - candles[7][0] !== 7 * 86400) return "За семь дней пока нет полной истории цены в выбранном пуле.";
   const start = marketNumber(candles[7][4]);
   const end = marketNumber(candles[0][4]);
   if (start === null || start <= 0 || end === null) return "Источник пока не дал цены для сравнения за неделю.";
   return token.name + " · цена за 7 дней по дневным свечам\n" +
+    (stale ? "Последний доступный снимок\n" : "") +
     money(start) + " → " + money(end) + " (" + pct(100 * (end / start - 1)) + ")\n" +
     "https://www.geckoterminal.com/ru/solana/pools/" + address;
 }
@@ -109,8 +156,8 @@ export async function marketReply(source, env) {
       const ids = [...new Set(coins.slice(1).filter(Boolean).map((coin) => coin.toLowerCase() === "btc" ? "bitcoin" : "solana"))];
       const url = "https://api.coingecko.com/api/v3/simple/price?ids=" + ids.sort().join(",") + "&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true";
       const headers = env.COINGECKO_DEMO_API_KEY ? { "x-cg-demo-api-key": env.COINGECKO_DEMO_API_KEY } : {};
-      const { payload } = await data(url, headers);
-      return ["CoinGecko", ...ids.map((id) => {
+      const { payload, stale } = await data(url, headers);
+      return [stale ? "CoinGecko · последний доступный снимок" : "CoinGecko", ...ids.map((id) => {
         const coin = payload[id];
         const stamp = Number.isSafeInteger(coin?.last_updated_at) && coin.last_updated_at > 0
           ? " · " + new Date(coin.last_updated_at * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "";
