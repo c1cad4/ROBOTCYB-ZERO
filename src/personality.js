@@ -59,17 +59,25 @@ export function personalityStore(db) {
         AND created_at >= ? AND created_at <= ? ORDER BY created_at, message_id`, owner, weeklyTitle, now - 7 * day, now).all();
       return results.map((item) => item.content);
     },
-    async claim(owner, week, now) {
+    schedule(owner, due) {
+      return q(`UPDATE everyday_items SET due_at = ?, repeats_left = 1
+        WHERE owner_id = ? AND ${scope} AND message_id = 0 AND lease_until IS NULL
+          AND json_extract(content, '$.weekly') = 1`, due, owner, profileTitle).run();
+    },
+    async claim(owner, before, week, now) {
       const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE owner_id = ? AND ${scope}
         AND message_id = 0 AND json_extract(content, '$.weekly') = 1
-        AND (due_at IS NULL OR due_at < ?) AND (lease_until IS NULL OR lease_until <= ?)`,
-      now + 5 * 60_000, owner, profileTitle, week, now).run();
+        AND COALESCE(json_extract(content, '$.lastWeekly'), 0) < ?
+        AND (due_at IS NULL OR due_at <= ?) AND (lease_until IS NULL OR lease_until <= ?)`,
+      now + 5 * 60_000, owner, profileTitle, week, before, now).run();
       return Boolean(meta.changes);
     },
-    async finish(owner, week, now, delivered) {
-      await q(`UPDATE everyday_items SET due_at = CASE WHEN ? THEN ? ELSE due_at END, lease_until = ?
+    async finish(owner, next, week, now, delivered) {
+      await q(`UPDATE everyday_items SET due_at = CASE WHEN ? THEN ? ELSE due_at END,
+        repeats_left = CASE WHEN ? THEN 1 ELSE repeats_left END,
+        content = CASE WHEN ? THEN json_set(content, '$.lastWeekly', ?) ELSE content END, lease_until = ?
         WHERE owner_id = ? AND ${scope} AND message_id = 0 AND lease_until = ?`,
-      Number(delivered), week, delivered ? null : now + 15 * 60_000, owner, profileTitle, now + 5 * 60_000).run();
+      Number(delivered), next, Number(delivered), Number(delivered), week, delivered ? null : now + 15 * 60_000, owner, profileTitle, now + 5 * 60_000).run();
     },
   };
 }
@@ -152,6 +160,30 @@ export async function specialAnswer(request, profile, ai, history, render, remem
   return render(answer);
 }
 
+function nextWeekly(now, zone) {
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone, year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", hourCycle: "h23",
+  });
+  const wall = (time) => {
+    const { year, month, day, hour, minute } = Object.fromEntries(
+      format.formatToParts(time).map(({ type, value }) => [type, Number(value)]),
+    );
+    return Date.UTC(year, month - 1, day, hour, minute);
+  };
+  const local = new Date(wall(now));
+  let target = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(),
+    local.getUTCDate() + (7 - local.getUTCDay()) % 7, 19);
+  if (target <= +local) target += 7 * day;
+  let candidate = target;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const delta = target - wall(candidate);
+    if (!delta) break;
+    candidate += delta;
+  }
+  return candidate;
+}
+
 export async function deliverWeekly(env, now, api, allowed, defaultZone) {
   if (!env.AI) return;
   const store = personalityStore(env.DB);
@@ -159,25 +191,34 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
     await env.DB.prepare(`DELETE FROM everyday_items WHERE ${scope} AND created_at < ?`)
       .bind(weeklyTitle, now - 7 * day).run();
   }
-  const { results } = await env.DB.prepare(`SELECT e.owner_id, COALESCE(r.timezone, ?) AS timezone
+  const { results } = await env.DB.prepare(`SELECT e.owner_id, e.repeats_left AS scheduled,
+    json_extract(e.content, '$.lastWeekly') AS last_week,
+    COALESCE(r.timezone, ?) AS timezone
     FROM everyday_items e LEFT JOIN reminder_settings r ON r.owner_id = e.owner_id
-    WHERE e.kind = 'note' AND e.title = ? AND e.message_id = 0 AND json_extract(e.content, '$.weekly') = 1
-    AND (e.due_at IS NULL OR e.due_at < ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
-    ORDER BY COALESCE(e.due_at, 0), e.owner_id`).bind(defaultZone, profileTitle, now - 5 * day, now).all();
+    WHERE e.kind = 'note' AND e.state = 'saved' AND e.title = ? AND e.message_id = 0 AND json_extract(e.content, '$.weekly') = 1
+    AND (e.due_at IS NULL OR e.due_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
+    ORDER BY COALESCE(e.due_at, 0), e.owner_id`).bind(defaultZone, profileTitle, now, now).all();
   const due = [];
-  for (const { owner_id: owner, timezone } of results) {
+  for (const { owner_id: owner, timezone, scheduled, last_week } of results) {
     if (!allowed.includes(String(owner))) continue;
     const local = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
       timeZone: timezone, weekday: "short", year: "numeric", month: "numeric",
       day: "numeric", hour: "numeric", hourCycle: "h23",
     }).formatToParts(now).map(({ type, value }) => [type, value]));
-    if (local.weekday !== "Sun" || Number(local.hour) < 19) continue;
+    if (local.weekday !== "Sun" || Number(local.hour) < 19) {
+      await store.schedule(owner, nextWeekly(now, timezone));
+      continue;
+    }
     const week = Date.UTC(+local.year, +local.month - 1, +local.day);
-    due.push({ owner, week });
+    if (last_week >= week) {
+      await store.schedule(owner, nextWeekly(now, timezone));
+      continue;
+    }
+    due.push({ owner, week, scheduled, timezone });
     if (due.length === 4) break;
   }
-  await Promise.allSettled(due.map(async ({ owner, week }) => {
-    if (!await store.claim(owner, week, now)) return;
+  await Promise.allSettled(due.map(async ({ owner, week, scheduled, timezone }) => {
+    if (!await store.claim(owner, scheduled ? now : week - 1, week, now)) return;
     let finished = false;
     try {
       const [history, profile] = await Promise.all([store.snippets(owner, now), store.read(owner)]);
@@ -198,7 +239,7 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
       // A blocked bot cannot deliver further weekly messages.
       if (error?.telegramCode === 403) await store.set(owner, "weekly", 0, now);
     } finally {
-      await store.finish(owner, week, now, finished);
+      await store.finish(owner, nextWeekly(now, timezone), week, now, finished);
     }
   }));
 }

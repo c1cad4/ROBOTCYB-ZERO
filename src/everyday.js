@@ -221,8 +221,12 @@ export function everydayStore(db) {
       return (await q("SELECT timezone FROM reminder_settings WHERE owner_id = ?", owner).first())?.timezone ?? userTimezone;
     },
     setTimezone(owner, zone) {
-      return q(`INSERT INTO reminder_settings (owner_id, timezone) VALUES (?, ?)
-        ON CONFLICT(owner_id) DO UPDATE SET timezone = excluded.timezone`, owner, zone).run();
+      return db.batch([
+        q(`INSERT INTO reminder_settings (owner_id, timezone) VALUES (?, ?)
+          ON CONFLICT(owner_id) DO UPDATE SET timezone = excluded.timezone`, owner, zone),
+        q(`UPDATE everyday_items SET due_at = NULL WHERE owner_id = ? AND kind = 'note'
+          AND title = ? AND message_id = 0 AND lease_until IS NULL`, owner, profileTitle),
+      ]);
     },
     async draft(owner, message, kind, title, content, now, due = null, zone = null) {
       await q(`INSERT INTO everyday_items

@@ -968,13 +968,15 @@ export default {
   },
   scheduled(event, env, ctx) {
     if (event.cron === "* * * * *") {
+      if (event.scheduledTime % 300_000 < 60_000) {
+        ctx.waitUntil(deliverWeekly(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN),
+          pilotAllowlist(env), userTimezone));
+      }
       ctx.waitUntil(Promise.all([
         deliverReminders(env, event.scheduledTime),
         drainMedia(env, event.scheduledTime),
         ...(event.scheduledTime % 300_000 < 60_000
-          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env)),
-            deliverWeekly(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env),
-              userTimezone)]
+          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env))]
           : []),
       ]));
       return;

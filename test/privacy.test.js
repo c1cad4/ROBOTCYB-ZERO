@@ -1065,6 +1065,8 @@ test("weekly fiction is opt-in, owner-scoped, deduplicated and erased on unsubsc
   assert.equal(sent.length, 0);
   await Promise.all([deliver(sunday), deliver(sunday)]);
   await deliver(sunday + 5 * 60_000);
+  await f.sendMessage(11, "Часовой пояс: Владивосток", {}, sunday + 9 * 60_000);
+  await deliver(sunday + 10 * 60_000);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].chat_id, 11);
   assert.match(sent[0].text, /вымышленная развилка/u);
