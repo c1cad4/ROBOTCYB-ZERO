@@ -70,6 +70,23 @@ export function parseReminder(input, now, zone = userTimezone) {
   return due === null ? null : { due, task: task.trim() };
 }
 
+export function reminderDayEnd(now, zone) {
+  const local = localWallClock(now, zone);
+  return toInstant(Math.floor(local / dayMs) * dayMs + dayMs, zone);
+}
+
+export function matchReminders(rows, input) {
+  const normalize = (text) => text.toLowerCase().replace(/ё/gu, "е").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words = normalize(input);
+  if (!words.length) return [];
+  const exact = rows.filter((row) => normalize(row.content).join(" ") === words.join(" "));
+  if (exact.length) return exact;
+  return rows.filter((row) => {
+    const title = normalize(row.content).map(searchWord);
+    return words.every((word) => title.includes(searchWord(word)));
+  });
+}
+
 export function noteText(message) {
   const beginning = /^(?:запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(message);
   if (beginning) return beginning[1].trim();
@@ -171,6 +188,17 @@ export function everydayStore(db) {
       if (results.length > 5000) throw new Error("Export exceeds safe item limit");
       return results;
     },
+    async activeReminders(owner, before = Number.MAX_SAFE_INTEGER) {
+      return (await q(`SELECT id, content, due_at FROM everyday_items
+        WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND due_at < ?
+        ORDER BY due_at, id`, owner, before).all()).results;
+    },
+    moveReminder(owner, id, previousDue, due, zone, now) {
+      return q(`UPDATE everyday_items SET due_at = ?, timezone = ?, repeats_left = 2, lease_until = NULL
+        WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved'
+        AND due_at = ? AND (lease_until IS NULL OR lease_until <= ?)`,
+      due, zone, owner, id, previousDue, now).run();
+    },
     activeReminder(owner, id, now) {
       return q(`SELECT id, content, due_at FROM everyday_items
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved' AND due_at > ?`, owner, id, now).first();
@@ -181,8 +209,8 @@ export function everydayStore(db) {
         ORDER BY due_at LIMIT 20`, now, now).all()).results;
     },
     async claim(id, now) {
-      const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved'
-        AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now).run();
+      const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved' AND due_at <= ?
+        AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now, now).run();
       return Boolean(meta.changes);
     },
     sent(id, now) {

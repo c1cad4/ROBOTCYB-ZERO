@@ -595,3 +595,22 @@ test("spoken reminder accepts spaced time and distinguishes a past time today", 
   assert.match(past.text, /12:27.*уже прошло/s);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind = 'reminder' AND repeats_left = 2").get().n, 4);
 });
+
+test("today lists private local reminders and a move replaces the old schedule", async (t) => {
+  const f = fixture(t);
+  const now = Date.UTC(2026, 11, 11, 11, 0);
+  await f.sendMessage(11, "Часовой пояс: Амстердам", {}, now);
+  await f.sendMessage(11, "Напомни сегодня в 12:47 забрать корм", {}, now);
+  await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи", {}, now);
+  await f.sendMessage(12, "Напомни сегодня в 22:00 позвонить", {}, now);
+  const today = async () => (await f.sendMessage(11, "Что у меня сегодня?", {}, now))[0].body.text;
+  assert.match(await today(), /12:47 — забрать корм/);
+  assert.doesNotMatch(await today(), /ульи|позвонить/);
+  await f.sendMessage(11, "Напомни завтра в 08:00 купить корм", {}, now);
+  assert.match((await f.sendMessage(11, "Корм перенеси на завтра в 10", {}, now))[0].body.text, /несколько напоминаний/);
+  const confirmation = (await f.sendMessage(11, "Забрать корм перенеси на завтра в 10", {}, now))[0].body.text;
+  assert.match(confirmation, /Готово, перенёс: забрать корм.*12\.12\.2026.*10:00/s);
+  assert.match(await today(), /активных напоминаний нет/);
+  const rows = f.sqlite.prepare("SELECT due_at, repeats_left FROM everyday_items WHERE owner_id = 11 AND content = 'забрать корм'").all();
+  assert.deepEqual(rows.map(({ due_at, repeats_left }) => [due_at, repeats_left]), [[Date.UTC(2026, 11, 12, 9), 2]]);
+});

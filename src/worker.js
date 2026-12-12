@@ -1,5 +1,5 @@
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { everydayStore, normalizeTimezone, noteText, parseReminder, pricePerKg, reminderCalendar, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
+import { everydayStore, matchReminders, normalizeTimezone, noteText, parseReminder, pricePerKg, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -514,6 +514,36 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       if (!zone) return render("Не узнал часовой пояс. Примеры: «Амстердам», «Владивосток», Europe/Moscow.");
       await items.setTimezone(message.from.id, zone);
       return render("✓ Часовой пояс: " + zone + ". Сейчас " + localDate(now, zone) + ".");
+    }
+    if (/^(?:\/today(?:@\w+)?|(?:покажи\s+)?(?:что у меня сегодня|дела на сегодня|напоминания на сегодня|что сегодня))[.!?]*$/iu.test(source)) {
+      const items = everydayStore(env.DB);
+      const zone = await items.timezone(message.from.id);
+      const rows = await items.activeReminders(message.from.id, reminderDayEnd(now, zone) ?? now + 86_400_000);
+      if (!rows.length) return render("На сегодня активных напоминаний нет.");
+      const clock = new Intl.DateTimeFormat("ru-RU", { timeZone: zone, timeStyle: "short" });
+      const lines = rows.slice(0, 15).map((row) => "• " + (row.due_at < now ? "Просрочено · " : "")
+        + clock.format(row.due_at) + " — " + row.content.slice(0, 180));
+      if (rows.length > 15) lines.push("Ещё напоминаний: " + (rows.length - 15));
+      return render("📋 Сегодня · " + zone + "\n\n" + lines.join("\n"));
+    }
+    const move = /^(?:(?:перенеси(?:\s+напоминание)?\s+(.+?))|(.+?)\s+перенеси)\s+на\s+(.+)$/isu.exec(source);
+    if (move) {
+      const items = everydayStore(env.DB);
+      const owner = message.from.id;
+      const zone = await items.timezone(owner);
+      const when = move[3].trim().replace(/[.!?]+$/u, "").replace(/(^|\sв\s+|^в\s+)(\d{1,2})$/iu, "$1$2:00").trim();
+      const parsed = parseReminder(when + " напоминание", now, zone);
+      if (!parsed || parsed.due <= now) return render("Назови будущее время. Например: «Корм перенеси на завтра в 10».");
+      const matches = matchReminders(await items.activeReminders(owner), move[1] ?? move[2]);
+      if (!matches.length) return render("Не нашёл активное напоминание. Скажи, что именно перенести.");
+      if (matches.length > 1) return render("Нашёл несколько напоминаний. Назови дело точнее.\n" +
+        matches.slice(0, 5).map((row) => "• " + row.content.slice(0, 180) + " · " + localDate(row.due_at, zone)).join("\n"));
+      const item = matches[0];
+      const result = await items.moveReminder(owner, item.id, item.due_at, parsed.due, zone, now);
+      if (!result.meta.changes) return render("Напоминание только что изменилось или отправляется. Попробуй ещё раз.");
+      return render(`🔔 Готово, перенёс: ${item.content}\n${localDate(parsed.due, zone)} (${zone})\nПришлю три уведомления с интервалом 10 минут.`, [
+        [button("Отменить", `stopreminder:${item.id}`), button("В календарь", `calendaritem:${item.id}`)],
+      ]);
     }
     const reminder = /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:[\s,:]+|$)(.*)$/isu.exec(source);
     if (reminder) {
