@@ -1227,3 +1227,18 @@ test("weekly planner drains 48 subscriptions in bounded batches without duplicat
   }
   assert.deepEqual(sent, owners);
 });
+
+test("terminal assets are public while the Telegram launch button is staging-only", async (t) => {
+  const f = fixture(t);
+  const base = "https://robotcyb-zero-staging.dmitry-suh.workers.dev";
+  for (const [path, type] of [["/terminal", "text/html"], ["/terminal/style.css", "text/css"], ["/terminal/game.js", "application/javascript"]]) {
+    const response = await worker.fetch(new Request(base + path), {}, {});
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), new RegExp(type));
+    assert.match(response.headers.get("content-security-policy"), /default-src 'none'/u);
+  }
+  assert.match((await f.sendMessage(11, "/terminal")).at(-1).body.text, /пока недоступен/u);
+  f.env.TERMINAL_APP_URL = base + "/terminal";
+  const launch = (await f.sendMessage(11, "/terminal")).at(-1).body.reply_markup.inline_keyboard[0][0];
+  assert.equal(launch.web_app.url, base + "/terminal");
+});

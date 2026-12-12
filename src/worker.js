@@ -1,3 +1,4 @@
+import { terminalResponse, terminalUrl } from "./terminal-game.js";
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { inlineDemo, publicDemo } from "./demo.js";
 import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
@@ -766,6 +767,13 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         }
         return whileTyping(api, owner, () => answerWithAI(command, prompt, env, render, t, [], [], undefined, profile));
       }
+      case "/terminal":
+        if (env.TERMINAL_APP_URL !== terminalUrl) {
+          return render("Тестовый терминал пока недоступен.");
+        }
+        return render("Hack RobotCYB · восстанови связь с полевым модулем.", [[{
+          text: "Открыть терминал", web_app: { url: env.TERMINAL_APP_URL },
+        }]]);
       case "/waiting":
       case "/received":
         return showFollowups(env.DB, owner, now, render);
@@ -945,7 +953,11 @@ async function acceptMedia(env, queued, ctx, now) {
 
 export default {
   async fetch(request, env, ctx) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const onStaging = url.origin === new URL(terminalUrl).origin;
+    const terminal = onStaging && request.method === "GET" && terminalResponse(path);
+    if (terminal) return terminal;
     if (path === "/health" && request.method === "GET") return new Response("ok");
     if (path !== "/telegram") return new Response(null, { status: 404 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -965,7 +977,7 @@ export default {
       const now = Date.now();
       const queued = mediaUpdate(update, pilotAllowlist(env));
       if (queued) await acceptMedia(env, queued, ctx, now);
-      else await handleUpdate(update, env, undefined, now);
+      else await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl } : env, undefined, now);
       return new Response("ok");
     } catch (error) {
       const headers = Number.isSafeInteger(error.retryAfter) ? { "Retry-After": String(error.retryAfter) } : {};
