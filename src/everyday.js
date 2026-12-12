@@ -1,35 +1,73 @@
 const dayMs = 86_400_000;
-const timezoneOffset = 10 * 3_600_000;
 export const userTimezone = "Asia/Vladivostok";
 const weekdays = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"];
+const relativeDate = "сегодня|завтра|" + weekdays.join("|");
+const clockPattern = "(?:в\\s+)?(\\d{1,2})\\s*[:–-]\\s*(\\d{2})";
+const datePattern = "(?:(\\d{2})\\.(\\d{2})\\.(\\d{4})|(?:в\\s+)?(" + relativeDate + "))";
+const prefix = new RegExp("^" + datePattern + "\\s+" + clockPattern + "\\s+(.+)$", "isu");
+const suffix = new RegExp("^(.+?)\\s+(?:" + datePattern + "\\s+)?" + clockPattern + "[.!?]?$", "isu");
 
-export function parseReminder(input, now) {
-  const match = /^(?:(\d{2})\.(\d{2})\.(\d{4})|(?:в\s+)?(сегодня|завтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье))\s+(?:в\s+)?(\d{1,2}):(\d{2})\s+(.+)$/iu.exec(input);
-  if (!match) return null;
-  const [, day, month, year, relative, hours, minutes, task] = match;
+export function normalizeTimezone(input) {
+  const aliases = { "владивосток": "Asia/Vladivostok", "пластун": "Asia/Vladivostok",
+    "москва": "Europe/Moscow", "амстердам": "Europe/Amsterdam" };
+  const zone = aliases[input.toLowerCase()] ?? input;
+  if (!/^[a-z_]+(?:\/[a-z_+-]+)+$/iu.test(zone)) return null;
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+
+function localWallClock(time, zone) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(time);
+  const v = Object.fromEntries(parts.map(({ type, value }) => [type, Number(value)]));
+  return Date.UTC(v.year, v.month - 1, v.day, v.hour, v.minute, v.second);
+}
+
+function toInstant(wall, zone) {
+  let guess = wall;
+  for (let i = 0; i < 4; i += 1) {
+    const difference = wall - localWallClock(guess, zone);
+    if (!difference) return guess;
+    guess += difference;
+  }
+  return null; // Nonexistent local time during a daylight-saving transition.
+}
+
+export function parseReminder(input, now, zone = userTimezone) {
+  const first = prefix.exec(input);
+  const last = first ? null : suffix.exec(input);
+  if (!first && !last) return null;
+  const [day, month, year, relative, hours, minutes, task] = first
+    ? first.slice(1) : [...last.slice(2), last[1]];
   const hour = Number(hours);
   const minute = Number(minutes);
   if (hour > 23 || minute > 59) return null;
 
-  const local = new Date(now + timezoneOffset);
-  let midnight;
-  if (relative) {
-    midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
-    const dateWord = relative.toLowerCase();
-    if (dateWord === "завтра") midnight += dayMs;
-    else if (dateWord !== "сегодня") {
-      const days = (weekdays.indexOf(dateWord) - local.getUTCDay() + 7) % 7;
-      midnight += days * dayMs;
-      if (!days && midnight + (hour * 60 + minute) * 60_000 - timezoneOffset <= now) midnight += 7 * dayMs;
-    }
-  } else {
+  const local = new Date(localWallClock(now, zone));
+  let midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  const clock = (hour * 60 + minute) * 60_000;
+  const word = relative?.toLowerCase();
+  if (day) {
     midnight = Date.UTC(Number(year), Number(month) - 1, Number(day));
     const date = new Date(midnight);
     if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 ||
         date.getUTCDate() !== Number(day)) return null;
+  } else if (word === "завтра") midnight += dayMs;
+  else if (word && word !== "сегодня") {
+    midnight += ((weekdays.indexOf(word) - local.getUTCDay() + 7) % 7) * dayMs;
+    const candidate = toInstant(midnight + clock, zone);
+    if (candidate !== null && candidate <= now) midnight += 7 * dayMs;
+  } else if (!word) {
+    const candidate = toInstant(midnight + clock, zone);
+    if (candidate !== null && candidate <= now) midnight += dayMs;
   }
-  const due = midnight + (hour * 60 + minute) * 60_000 - timezoneOffset;
-  return due > now ? { due, task: task.trim() } : null;
+  const due = toInstant(midnight + clock, zone);
+  return due !== null && due > now ? { due, task: task.trim() } : null;
 }
 
 export function noteText(message) {
@@ -57,16 +95,23 @@ function searchWord(word) {
 export function everydayStore(db) {
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
   return {
-    async draft(owner, message, kind, title, content, now, due = null) {
+    async timezone(owner) {
+      return (await q("SELECT timezone FROM reminder_settings WHERE owner_id = ?", owner).first())?.timezone ?? userTimezone;
+    },
+    setTimezone(owner, zone) {
+      return q(`INSERT INTO reminder_settings (owner_id, timezone) VALUES (?, ?)
+        ON CONFLICT(owner_id) DO UPDATE SET timezone = excluded.timezone`, owner, zone).run();
+    },
+    async draft(owner, message, kind, title, content, now, due = null, zone = null) {
       await q(`INSERT INTO everyday_items
-        (id, owner_id, message_id, kind, title, content, state, created_at, due_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?) ON CONFLICT(owner_id, message_id, kind) DO NOTHING`,
-        crypto.randomUUID(), owner, message, kind, title, content, now, due).run();
+        (id, owner_id, message_id, kind, title, content, state, created_at, due_at, timezone)
+        VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?) ON CONFLICT(owner_id, message_id, kind) DO NOTHING`,
+        crypto.randomUUID(), owner, message, kind, title, content, now, due, zone).run();
       return q("SELECT * FROM everyday_items WHERE owner_id = ? AND message_id = ? AND kind = ?", owner, message, kind).first();
     },
-    async save(owner, id, now) {
-      await q(`UPDATE everyday_items SET state = 'saved' WHERE owner_id = ? AND id = ?
-        AND state = 'draft' AND (due_at IS NULL OR due_at > ?)`, owner, id, now).run();
+    async save(owner, id, now, repeats = 0) {
+      await q(`UPDATE everyday_items SET state = 'saved', repeats_left = CASE WHEN kind = 'reminder' THEN ? ELSE 0 END WHERE owner_id = ? AND id = ?
+        AND state = 'draft' AND (due_at IS NULL OR due_at > ?)`, repeats, owner, id, now).run();
       return q("SELECT * FROM everyday_items WHERE owner_id = ? AND id = ? AND state IN ('saved','sent')", owner, id).first();
     },
     cancel(owner, id) {
@@ -94,13 +139,13 @@ export function everydayStore(db) {
         .map(({ row, first }) => ({ ...row, content: row.content.slice(first, first + 1_800) }));
     },
     async exportAll(owner) {
-      const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at
+      const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at, timezone, repeats_left
         FROM everyday_items WHERE owner_id = ? ORDER BY created_at, id LIMIT 5001`, owner).all();
       if (results.length > 5000) throw new Error("Export exceeds safe item limit");
       return results;
     },
     async due(now) {
-      return (await q(`SELECT id, owner_id, content FROM everyday_items WHERE kind = 'reminder'
+      return (await q(`SELECT id, owner_id, content, repeats_left FROM everyday_items WHERE kind = 'reminder'
         AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
         ORDER BY due_at LIMIT 20`, now, now).all()).results;
     },
@@ -109,8 +154,16 @@ export function everydayStore(db) {
         AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now).run();
       return Boolean(meta.changes);
     },
-    sent(id) {
-      return q("UPDATE everyday_items SET state = 'sent', lease_until = NULL WHERE id = ?", id).run();
+    sent(id, now) {
+      return q(`UPDATE everyday_items SET
+        state = CASE WHEN repeats_left > 0 THEN 'saved' ELSE 'sent' END,
+        due_at = CASE WHEN repeats_left > 0 THEN ? ELSE due_at END,
+        repeats_left = MAX(repeats_left - 1, 0), lease_until = NULL
+        WHERE id = ? AND state = 'saved'`, now + 10 * 60_000, id).run();
+    },
+    stop(owner, id) {
+      return q(`UPDATE everyday_items SET state = 'sent', repeats_left = 0, lease_until = NULL
+        WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved'`, owner, id).run();
     },
   };
 }
