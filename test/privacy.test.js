@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import worker, { handleUpdate } from "../src/worker.js";
 import { mediaJobs } from "../src/media-jobs.js";
+import { telegramFile } from "../src/everyday.js";
 import { deletionRequestLifetimeMs } from "../src/cases.js";
 
 function fixture(t) {
@@ -520,4 +521,21 @@ test("voice metadata failure is reported separately without invoking AI", async 
   f.env.AI = { async run() { assert.fail("Unfetched audio must not reach AI"); } };
   const calls = await f.sendMessage(11, "", { voice: { file_id: "voice", duration: 5 } });
   assert.match(calls[0].body.text, /загрузить голосовое из Telegram/);
+});
+
+test("Telegram file download follows same-origin redirects without forwarding to a foreign host", async (t) => {
+  let target = "/file/redirected.oga";
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    urls.push(url);
+    assert.equal(options.redirect, "manual");
+    if (url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "voice/a.oga" } });
+    if (url.endsWith("/voice/a.oga")) return new Response(null, { status: 302, headers: { location: target } });
+    return new Response(new Uint8Array([79, 103, 103, 83]));
+  });
+  const result = await telegramFile("test", "voice", 100);
+  assert.deepEqual([...new Uint8Array(result)], [79, 103, 103, 83]);
+  target = "https://example.org/should-not-be-requested";
+  await assert.rejects(telegramFile("test", "voice", 100), /telegram_download_redirect/);
+  assert.equal(urls.some((url) => url.startsWith("https://example.org/")), false);
 });
