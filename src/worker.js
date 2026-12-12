@@ -1,5 +1,5 @@
 import { mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { everydayStore, normalizeTimezone, noteText, parseReminder, pricePerKg, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
+import { everydayStore, normalizeTimezone, noteText, parseReminder, pricePerKg, reminderCalendar, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -130,7 +130,7 @@ function telegram(token) {
     const payload = multipart ? new FormData() : null;
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
-        if (key === "document") payload.append(key, value, "robotcyb-zero-export.json");
+        if (key === "document") payload.append(key, value, value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }
     }
@@ -255,12 +255,21 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
-  const itemAction = /^(saveitem|repeatitem|stopreminder|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  const itemAction = /^(saveitem|repeatitem|stopreminder|calendaritem|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (itemAction) {
     const items = everydayStore(env.DB);
     if (itemAction[1] === "stopreminder") {
-      await items.stop(query.from.id, itemAction[2]);
-      return render("✓ Готово. Повторов больше не будет.");
+      const result = await items.stop(query.from.id, itemAction[2]);
+      return render(result.meta.changes ? "✓ Оставшиеся уведомления отменены." : "Активных уведомлений уже нет.");
+    }
+    if (itemAction[1] === "calendaritem") {
+      const reminder = await items.activeReminder(query.from.id, itemAction[2], now);
+      if (!reminder) return render("Активное напоминание уже недоступно.");
+      return api("sendDocument", {
+        chat_id: query.from.id,
+        document: reminderCalendar(reminder, now),
+        caption: "Открой файл и добавь событие в календарь телефона. Проверь, что у события включено оповещение.",
+      });
     }
     if (itemAction[1] === "cancelitem") {
       const result = await items.cancel(query.from.id, itemAction[2]);
@@ -400,18 +409,15 @@ const localDate = (time, zone = userTimezone) => new Intl.DateTimeFormat("ru-RU"
   timeZone: zone, dateStyle: "short", timeStyle: "short",
 }).format(time);
 
-async function proposeItem(env, message, render, { kind, title, content, due, zone }, now) {
+async function proposeItem(env, message, render, { kind, title, content }, now) {
   const draft = await everydayStore(env.DB).draft(
-    message.from.id, message.message_id, kind, title, content, now, due, zone,
+    message.from.id, message.message_id, kind, title, content, now,
   );
   if (draft.state !== "draft") return render("✓ Уже сохранено: " + draft.title);
   const preview = content.length > 700 ? content.slice(0, 700) + "…" : content;
   const calculation = kind === "note" ? pricePerKg(content) : null;
-  const label = kind === "reminder" ? "🔔 " + localDate(draft.due_at, draft.timezone || userTimezone) + " (" + (draft.timezone || userTimezone) + ")" : title;
-  return render(label + "\n\n" + preview + (calculation ? "\n\nЦена: " + calculation : ""),
-    [[button(kind === "reminder" ? "Поставить напоминание" : "Сохранить", `saveitem:${draft.id}`),
-      button("Отмена", `cancelitem:${draft.id}`)],
-      ...(kind === "reminder" ? [[button("Напомнить 3 раза", `repeatitem:${draft.id}`)]] : [])]);
+  return render(title + "\n\n" + preview + (calculation ? "\n\nЦена: " + calculation : ""),
+    [[button("Сохранить", `saveitem:${draft.id}`), button("Отмена", `cancelitem:${draft.id}`)]]);
 }
 
 async function documentText(env, file) {
@@ -516,9 +522,14 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       if (!parsed || !parsed.task || parsed.task.length > 500) {
         return render("Укажи время. Например: «Напомни купить комбикорм в 12-30» или «Напомни завтра в 09:00 проверить ульи».");
       }
-      return proposeItem(env, message, render, {
-        kind: "reminder", title: "Напоминание", content: parsed.task, due: parsed.due, zone,
-      }, now);
+      const items = everydayStore(env.DB);
+      const item = await items.draft(message.from.id, message.message_id, "reminder", "Напоминание", parsed.task, now, parsed.due, zone);
+      if (item.state !== "draft") return;
+      const saved = await items.save(message.from.id, item.id, now, 2);
+      if (!saved) return render("Время напоминания уже прошло. Назови новое время.");
+      return render(`🔔 ${saved.content}\n${localDate(saved.due_at, zone)} (${zone})\nТри уведомления с интервалом 10 минут.`, [
+        [button("Отменить", `stopreminder:${saved.id}`), button("В календарь", `calendaritem:${saved.id}`)],
+      ]);
     }
     if (/^(?:\/journal(?:@\w+)?|(?:покажи\s+)?(?:журнал|сводка)(?:\s+за\s+неделю)?)$/iu.test(source)) {
       const rows = await everydayStore(env.DB).journal(message.from.id, now);

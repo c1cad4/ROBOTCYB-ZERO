@@ -92,6 +92,33 @@ function searchWord(word) {
   return /^[а-яё]{6,}$/u.test(word) ? word.replace(/(?:ами|ями|ому|ему|ою|ой|ая|ую|[аяуыоеие])$/u, "") : word;
 }
 
+export function reminderCalendar(reminder, now) {
+  const stamp = (time) => new Date(time).toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const title = reminder.content.replace(/\\/g, "\\\\").replace(/[\r\n]+/g, " ").replace(/[,;]/g, "\\$&");
+  const encoder = new TextEncoder();
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//RobotCYB//Reminders//RU",
+    "BEGIN:VEVENT", "UID:" + reminder.id + "@robotcyb.ai", "DTSTAMP:" + stamp(now),
+    "DTSTART:" + stamp(reminder.due_at), "SUMMARY:" + title,
+    "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S", "DESCRIPTION:" + title,
+    "END:VALARM", "END:VEVENT", "END:VCALENDAR",
+  ].map((line) => {
+    let folded = "";
+    let bytes = 0;
+    for (const char of line) {
+      const length = encoder.encode(char).length;
+      if (bytes + length > 75) {
+        folded += "\r\n ";
+        bytes = 1;
+      }
+      folded += char;
+      bytes += length;
+    }
+    return folded;
+  });
+  return new Blob([lines.join("\r\n") + "\r\n"], { type: "text/calendar" });
+}
+
 export function everydayStore(db) {
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
   return {
@@ -143,6 +170,10 @@ export function everydayStore(db) {
         FROM everyday_items WHERE owner_id = ? ORDER BY created_at, id LIMIT 5001`, owner).all();
       if (results.length > 5000) throw new Error("Export exceeds safe item limit");
       return results;
+    },
+    activeReminder(owner, id, now) {
+      return q(`SELECT id, content, due_at FROM everyday_items
+        WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved' AND due_at > ?`, owner, id, now).first();
     },
     async due(now) {
       return (await q(`SELECT id, owner_id, content, repeats_left FROM everyday_items WHERE kind = 'reminder'

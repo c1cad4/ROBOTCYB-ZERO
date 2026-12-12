@@ -349,7 +349,6 @@ test("everyday actions require confirmation and are isolated by user", async (t)
 
   const pending = (await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи"))[0].body;
   assert.match(pending.text, /09:00.*Asia\/Vladivostok/);
-  await f.click(11, pending.reply_markup.inline_keyboard[0][0].callback_data);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 3);
 
   const exported = await f.sendMessage(11, "/export_data");
@@ -380,11 +379,9 @@ test("voice can propose a note and documents expose only confirmed text", async 
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state = 'saved'").get().n, 0);
 });
 
-test("scheduled delivery sends a confirmed reminder once and ignores drafts", async (t) => {
+test("scheduled delivery sends three reminders without a confirmation click", async (t) => {
   const f = fixture(t);
-  const draft = (await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи"))[0].body;
-  await f.click(11, draft.reply_markup.inline_keyboard[0][0].callback_data);
-  await f.sendMessage(11, "Напомни завтра в 09:00 купить корм");
+  await f.sendMessage(11, "Напомни завтра в 09:00 проверить ульи");
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.match(url, /sendMessage$/);
@@ -401,7 +398,11 @@ test("scheduled delivery sends a confirmed reminder once and ignores drafts", as
   assert.equal(calls.length, 0);
   await tick(due);
   await tick(due + 60_000);
-  assert.deepEqual(calls, [{ chat_id: 11, text: "🔔 проверить ульи" }]);
+  await tick(due + 10 * 60_000);
+  await tick(due + 20 * 60_000);
+  await tick(due + 30 * 60_000);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(({ chat_id, text }) => chat_id === 11 && text === "🔔 проверить ульи"));
 });
 
 test("first-use purchase can be confirmed and recalled in a new chat with plain Russian", async (t) => {
@@ -545,8 +546,9 @@ test("a natural reminder uses the owner's local clock and stops repeats when mar
   await f.sendMessage(11, "Часовой пояс: Амстердам");
   const draft = (await f.sendMessage(11, "Напомни мне купить комбикорм в 12-30"))[0].body;
   assert.match(draft.text, /12:30.*Europe\/Amsterdam/);
-  const repeat = draft.reply_markup.inline_keyboard[1][0].callback_data;
-  await f.click(11, repeat);
+  const calendar = draft.reply_markup.inline_keyboard[0][1].callback_data;
+  const file = (await f.click(11, calendar)).find(({ method }) => method === "sendDocument");
+  assert.match(await file.body.document.text(), /DTSTART:20261211T113000Z\r\n/);
   const due = f.sqlite.prepare("SELECT due_at FROM everyday_items WHERE kind = 'reminder'").get().due_at;
   assert.equal(due, Date.UTC(2026, 11, 11, 11, 30));
   const delivered = [];
