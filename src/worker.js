@@ -1,3 +1,4 @@
+import { handleMoments, momentStore } from "./moments.js";
 import { handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
 import { marketReply } from "./market.js";
@@ -262,6 +263,12 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const knowledge = /^kb:(robotcyb|cicadafarm|cyb|mastercyb)$/u.exec(query.data ?? "");
   if (knowledge) return render(knowledgeCard(knowledge[1], t === copy.ru),
     [[button(t.knowledge, "help:knowledge"), ...homeRow]]);
+  const momentAction = /^moment(cancel|done):([0-9a-f-]{36})$/u.exec(query.data ?? "");
+  if (momentAction) {
+    const done = momentAction[1] === "done";
+    const closed = await momentStore(env.DB).close(query.from.id, momentAction[2], done ? "sent" : "saved");
+    return render(closed ? (done ? "✓ Готово." : "✓ Условие отменено.") : "Это напоминание уже закрыто.");
+  }
   const itemAction = /^(saveitem|repeatitem|stopreminder|calendaritem|discardpurchase|cancelitem):([0-9a-f-]{36})$/u.exec(query.data ?? "");
   if (itemAction) {
     const items = everydayStore(env.DB);
@@ -547,6 +554,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const post = await publicPostReply(source, env);
     if (post !== null) return render(post);
   }
+  if (await handleMoments(source, message, env.DB, render, now)) return;
   if (!message.forward_origin) {
     const zoneCommand = /^(?:часовой\s+пояс|\/timezone(?:@\w+)?)(?:[\s:]+(.*))?$/isu.exec(source);
     if (zoneCommand) {

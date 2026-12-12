@@ -978,3 +978,41 @@ test("photo description reaches Gemma even when both existing image models fail"
   const [reply] = await f.sendMessage(11, "", { photo: [{ file_id: "dog" }] });
   assert.match(reply.body.text, /бульдог на синем диване/);
 });
+
+test("situational reminders are private, match paraphrases and deliver once", async (t) => {
+  const f = fixture(t);
+  const reminder = await f.sendMessage(11, "Когда поеду за кормом, напомни взять канистру");
+  const cancel = reminder.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(reminder.at(-1).body.text, /Запомнил условие/u);
+  await f.click(12, cancel);
+  assert.match((await f.sendMessage(11, "Мои условия")).at(-1).body.text, /канистру/u);
+  for (const [owner, phrase, extra] of [
+    [12, "Собираюсь за комбикормом"],
+    [11, "Не еду за комбикормом"],
+    [11, "Еду за комбикормом", { forward_origin: { type: "hidden_user" } }],
+  ]) {
+    assert.ok(!(await f.sendMessage(owner, phrase, extra)).some(({ body }) => /🔔 Напоминаю/u.test(body.text)));
+  }
+  const delivery = await f.sendMessage(11, "Собираюсь за комбикормом");
+  assert.equal(delivery.at(-1).body.text, "🔔 Напоминаю: взять канистру");
+  const done = delivery.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.ok(!(await f.sendMessage(11, "Еду за кормом")).some(({ body }) => /🔔 Напоминаю/u.test(body.text)));
+  assert.match((await f.click(11, done)).at(-1).body.text, /Готово/u);
+  assert.match((await f.sendMessage(11, "Мои условия")).at(-1).body.text, /Условий пока нет/u);
+});
+
+test("a voice transcript can register and trigger a situational reminder", async (t) => {
+  const f = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "file/input.ogg" } });
+    return new Response("mock audio");
+  });
+  const transcripts = [
+    "Напомни взять журнал, когда буду созваниваться с Вейсом",
+    "Сейчас позвоню Вейсу",
+  ];
+  f.env.AI = { run: async () => ({ text: transcripts.shift() }) };
+  const voice = { voice: { file_id: "voice", duration: 3 } };
+  assert.match((await f.sendMessage(11, "", voice)).at(-1).body.text, /Запомнил условие/u);
+  assert.equal((await f.sendMessage(11, "", voice)).at(-1).body.text, "🔔 Напоминаю: взять журнал");
+});

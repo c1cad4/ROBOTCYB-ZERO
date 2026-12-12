@@ -1,3 +1,4 @@
+import { momentTitle } from "./moments.js";
 const dayMs = 86_400_000;
 export const userTimezone = "Asia/Vladivostok";
 const weekdays = ["воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"];
@@ -257,8 +258,8 @@ export function everydayStore(db) {
         .map(searchWord).slice(0, 8);
       if (!words.length) return [];
       const rows = (await q(`SELECT id, title, content, kind, created_at FROM everyday_items
-        WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal')
-        ORDER BY created_at DESC LIMIT 100`, owner).all()).results;
+        WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal') AND title <> ?
+        ORDER BY created_at DESC LIMIT 100`, owner, momentTitle).all()).results;
       return rows.map((row) => {
         const source = (row.title + "\n" + row.content).toLowerCase();
         const matches = words.map((word) => source.indexOf(word)).filter((index) => index >= 0);
