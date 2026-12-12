@@ -47,6 +47,7 @@ jobs:
             'main = "src/worker.js"\n' +
             'compatibility_date = "2026-12-10"\n' +
             'keep_vars = true\n' +
+            '\n[secrets]\nrequired = ["TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_BOT_TOKEN", "PILOT_USER_IDS"]\n' +
             '\n[triggers]\ncrons = ["* * * * *"]\n' +
             '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n' +
             '\n[ai]\nbinding = "AI"\n' +
@@ -65,7 +66,26 @@ jobs:
           set -euo pipefail
           test -n "${CLOUDFLARE_API_TOKEN}" || { echo "::error::Missing CLOUDFLARE_API_TOKEN"; exit 1; }
           test -n "${CLOUDFLARE_ACCOUNT_ID}" || { echo "::error::Missing CLOUDFLARE_ACCOUNT_ID"; exit 1; }
-          npx --yes wrangler@4 deploy --config wrangler.staging.generated.toml
+          config=wrangler.staging.generated.toml
+          output=$(mktemp)
+          trap 'rm -f "$output"' EXIT
+          NO_COLOR=1 npx --yes wrangler@4 versions upload --keep-vars --config "$config" | tee "$output"
+          version=$(sed -nE 's/^Worker Version ID: ([0-9a-f-]{36})$/\1/p' "$output" | tail -n 1)
+          [[ "$version" =~ ^[0-9a-f-]{36}$ ]] || { echo "::error::Could not identify uploaded staging version"; exit 1; }
+          preview="https://${version:0:8}-robotcyb-zero-staging.dmitry-suh.workers.dev"
+          expected=403
+          status=000
+          for attempt in 1 2 3 4 5; do
+            status=$(curl --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' \
+              -H 'Content-Type: application/json' --data '{}' "$preview/telegram") || status=000
+            if [[ "$status" == "$expected" ]]; then break; fi
+            sleep 3
+          done
+          if [[ "$status" != "$expected" ]]; then
+            echo "::error::Candidate webhook returned HTTP $status, expected HTTP 403 with no credentials. Existing staging stays active."
+            exit 1
+          fi
+          npx --yes wrangler@4 versions deploy "${version}@100%" --yes --config "$config"
 
       - name: Deployment reminder
         run: |
