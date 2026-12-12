@@ -1,3 +1,5 @@
+import { imagePrompt, telegramPhoto } from "./images.js";
+
 const maxAttempts = 3;
 const leaseMs = 180_000;
 const repeatWindow = 120_000;
@@ -9,16 +11,15 @@ export function mediaJobs(db) {
     async enqueue(message, kind, now) {
       const owner = message.from.id;
       const id = message.message_id;
+      const file = message[kind];
       const payload = JSON.stringify({
         message_id: id,
         chat: { id: owner, type: "private" },
         from: { id: owner, language_code: message.from.language_code },
-        [kind]: {
-          file_id: message[kind].file_id,
-          file_size: message[kind].file_size,
-          duration: message[kind].duration,
-          file_name: message[kind].file_name,
-        },
+        ...(file ? { [kind]: { file_id: file.file_id, file_size: file.file_size,
+          duration: file.duration, file_name: file.file_name } } : {}),
+        ...(message.photo ? { photo: [telegramPhoto(message)].filter(Boolean), caption: message.caption?.slice(0, 1000) } : {}),
+        ...(!file && !message.photo ? { text: message.text } : {}),
       });
       const { meta } = await q(`INSERT INTO media_jobs
         (owner_id, message_id, kind, payload, created_at, ready_at, state)
@@ -82,6 +83,11 @@ export function mediaUpdate(update, allowlist) {
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(message.message_id) ||
       message.chat?.type !== "private" || message.chat.id !== owner ||
       !allowlist.includes(String(owner))) return null;
+  // D1 uses its existing document category for non-audio media work.
+  if (telegramPhoto(message) || (!message.forward_origin && typeof message.text === "string"
+    && message.text.length <= 1030 && imagePrompt.exec(message.text.trim())?.[1])) {
+    return { message, kind: "document" };
+  }
   const kind = message.voice?.file_id ? "voice" : message.document?.file_id ? "document" : null;
   if (!kind || typeof message[kind].file_id !== "string" || message[kind].file_id.length > 512) return null;
   return { message, kind };

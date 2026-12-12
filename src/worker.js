@@ -1,3 +1,4 @@
+import { handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
 import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
@@ -130,11 +131,13 @@ function button(text, callback_data) {
 
 function telegram(token) {
   return async (method, body) => {
-    const multipart = method === "sendDocument" && body.document instanceof Blob;
+    const multipart = (method === "sendDocument" && body.document instanceof Blob)
+      || (method === "sendPhoto" && body.photo instanceof Blob);
     const payload = multipart ? new FormData() : null;
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
-        if (key === "document") payload.append(key, value, value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
+        if (key === "photo") payload.append(key, value, "robotcyb.jpg");
+        else if (key === "document") payload.append(key, value, value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }
     }
@@ -471,6 +474,12 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
+  if (await handleImages(message, env, api, render, t === copy.ru)) return;
+  const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
+  if (song) {
+    if (!song[1]?.trim()) return render("Опиши тему песни, настроение и голоса. Например: «Сделай песню о зимней тайге, поют мужчина и женщина».");
+    return answerWithAI("/create", "Подготовь текст песни и отдельное описание звучания для музыкального генератора. Это текстовый черновик, не обещай аудиофайл. Запрос: " + song[1].trim(), env, render, t);
+  }
   if (message.voice?.file_id) {
     if (!env.AI) return render(t.aiUnavailable);
     if (message.voice.duration > 120 || message.voice.file_size > 2_000_000) {
@@ -795,7 +804,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
   const guardedApi = async (method, body) => {
     if (!await jobs.active(job)) return;
     await api(method, body);
-    if (method === "sendMessage" && firstResponse === null) firstResponse = clock() - job.created_at;
+    if (["sendMessage", "sendPhoto"].includes(method) && firstResponse === null) firstResponse = clock() - job.created_at;
   };
 
   let outcome = "done";
@@ -837,9 +846,10 @@ async function acceptMedia(env, queued, ctx, now) {
   const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "");
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   const busy = state === "busy";
+  const generating = !message.photo && !message.document && !message.voice;
   const text = busy
     ? (ru ? "Сейчас много файлов в обработке. Пришли файл чуть позже." : "The file queue is busy. Please resend your file in a moment.")
-    : (ru ? "Файл получил. Обрабатываю…" : "File received. Processing…");
+    : (generating ? (ru ? "Рисую…" : "Generating the image…") : (ru ? "Файл получил. Обрабатываю…" : "File received. Processing…"));
   const work = (async () => {
     await api("sendMessage", { chat_id: message.from.id, text }).catch(() => {});
     if (!busy) await processMedia(env, jobs, message.from.id, message.message_id);

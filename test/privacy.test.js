@@ -751,3 +751,28 @@ test("two pilot participants can continue a guest conversation using the replied
   ]);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM dialog_turns").get().n, 0);
 });
+
+test("photos are queued with their caption and generated images are sent as Telegram photos", async (t) => {
+  const f = fixture(t);
+  const jpeg = Uint8Array.of(255, 216, 255, 217);
+  const models = [];
+  f.env.AI = { async run(model, payload) {
+    models.push({ model, payload });
+    return model.endsWith("schnell") ? { image: "/9j/2Q==" } : { response: "На ценнике 1 400 ₽." };
+  } };
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/file.jpg" } }) : new Response(jpeg));
+  const result = await f.sendMessage(11, "", { photo: [{ file_id: "photo" }], caption: "Сколько стоит?" });
+  assert.match(result[0].body.text, /1 400/);
+  assert.match(models[0].payload.image, /^data:image\/jpeg;base64,/);
+  assert.equal(models[0].payload.messages[1].content, "Сколько стоит?");
+  const created = await f.sendMessage(11, "Нарисуй зимнюю тайгу");
+  assert.equal(created[0].method, "sendPhoto");
+  assert.equal(created[0].body.photo.type, "image/jpeg");
+  assert.equal(models[1].payload.prompt, "зимнюю тайгу");
+  const jobs = mediaJobs(f.env.DB);
+  const message = f.message(11, "", { photo: [{ file_id: "photo" }], caption: "Сколько стоит?" });
+  assert.equal(await jobs.enqueue(message, "document", f.time), "queued");
+  const { payload } = await jobs.claim(11, message.message_id, f.time);
+  assert.equal(JSON.parse(payload).caption, "Сколько стоит?");
+});
