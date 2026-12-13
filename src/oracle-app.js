@@ -1,28 +1,32 @@
+import { avatarBase64 } from "./oracle-avatar.js";
 import { posterBase64 } from "./oracle-poster.js";
 
-const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/style.css?v=3"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=3" defer></script></head>
+const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/style.css?v=4"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=4" defer></script></head>
 <body><main><header><button type="button" id="journal">Мои прогнозы</button></header>
-<section id="room"><div id="eye" aria-hidden="true"></div><h1>RobotCYB</h1>
+<section id="room"><div id="eye" aria-hidden="true"><img src="/oracle/avatar" width="640" height="360" alt="" fetchpriority="high"></div><h1>RobotCYB</h1>
 <section id="conversation" aria-label="Диалог" aria-live="polite"><p class="greeting">Я RobotCYB. О чём поговорим?</p></section>
 <p id="status" role="status"></p><form id="form"><label class="sr" for="question">Напиши RobotCYB</label><textarea id="question" maxlength="600" rows="1" required placeholder="Напиши RobotCYB…"></textarea>
 <button class="send" type="submit" aria-label="Отправить">↑</button></form></section>
 <section id="results" aria-label="Прогнозы" hidden></section></main></body></html>`;
 
-const css = `*{box-sizing:border-box}body{margin:0;background:#070c0a;color:#e8f4ec;font:16px system-ui,sans-serif}
-main{width:min(100%,36rem);min-height:100dvh;margin:auto;padding:.85rem 1rem max(1.2rem,env(safe-area-inset-bottom))}
+const css = `*{box-sizing:border-box}body{margin:0;background:#000;color:#e8f4ec;font:16px system-ui,sans-serif}
+main{width:min(100%,36rem);min-height:100dvh;margin:auto;padding:max(.85rem,env(safe-area-inset-top)) 1rem max(1.2rem,env(safe-area-inset-bottom))}
 header{display:flex;justify-content:flex-end;margin-bottom:.6rem}button,textarea{font:inherit}button{border:1px solid #335c49;background:#102019;border-radius:.65rem;color:#deffed;padding:.6rem .75rem;cursor:pointer}button:disabled{opacity:.55}button:focus-visible,textarea:focus-visible{outline:2px solid #83ffc4;outline-offset:3px}
 #room{display:flex;flex-direction:column;min-height:calc(100dvh - 5.2rem);align-items:stretch}
-#eye{flex:none;align-self:center;width:min(64vw,16rem);aspect-ratio:1;border-radius:50%;margin:clamp(.6rem,6vh,3rem) 0 .65rem;background:radial-gradient(ellipse at center,transparent 30%,#06120a66 65%,#070c0a 74%),url("/oracle/poster") center 35%/190% auto;box-shadow:0 0 3rem #31e68e32,inset 0 0 1.4rem #060d08;transition:filter .25s,box-shadow .25s}
-#eye[data-active]{filter:brightness(1.38);box-shadow:0 0 4rem #3df8a269}h1{text-align:center;margin:0 0 .7rem;font-size:clamp(1.75rem,8vw,3rem);letter-spacing:-.05em}
+#eye{flex:none;align-self:center;position:relative;isolation:isolate;width:min(100%,29rem);aspect-ratio:16/9;margin:clamp(.15rem,4vh,2rem) 0 .45rem}#eye img{display:block;width:100%;height:auto}#eye::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 56%,#78ff9c6b,transparent 29%);mix-blend-mode:screen;opacity:.12;animation:breathe 5s ease-in-out infinite}#eye[data-active]::after{animation:thinking 1.05s ease-in-out infinite}#eye[data-answer]::after{animation:signal .65s ease-out both}@keyframes breathe{50%{opacity:.42}}@keyframes thinking{0%,100%{opacity:.36}50%{opacity:.92}}@keyframes signal{15%{opacity:.95}100%{opacity:.12}}h1{text-align:center;margin:0 0 .7rem;font-size:clamp(1.75rem,8vw,3rem);letter-spacing:-.05em}
 #conversation{flex:1;max-height:47dvh;overflow:auto;overscroll-behavior:contain}.greeting{text-align:center;color:#c2d7ca}
 article{border:1px solid #284436;border-radius:.8rem;background:#111b17;padding:.7rem .85rem;margin:.5rem 0}article p{overflow-wrap:anywhere;margin:.35rem 0}.asked{color:#abd2bd;font-size:.86rem}.verdict{font-size:1.28rem;font-weight:750;color:#83ffc4}.actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}
-form{display:flex;gap:.5rem;align-items:end}textarea{flex:1;min-width:0;min-height:2.9rem;max-height:8rem;background:#111b17;color:#e8f4ec;border:1px solid #345447;border-radius:.85rem;padding:.7rem;resize:vertical}.send{flex:none;min-width:2.9rem;min-height:2.9rem;background:#83ffc4;color:#082719;font-size:1.25rem;font-weight:800}.telegram{color:#83ffc4}#status{color:#add0ba;min-height:1.2rem;margin:.35rem 0;font-size:.92rem}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}[hidden]{display:none!important}@media(prefers-reduced-motion:reduce){#eye{transition:none}}`;
+form{display:flex;gap:.5rem;align-items:end}textarea{flex:1;min-width:0;min-height:2.9rem;max-height:8rem;background:#111b17;color:#e8f4ec;border:1px solid #345447;border-radius:.85rem;padding:.7rem;resize:vertical}.send{flex:none;min-width:2.9rem;min-height:2.9rem;background:#83ffc4;color:#082719;font-size:1.25rem;font-weight:800}.telegram{color:#83ffc4}#status{color:#add0ba;min-height:1.2rem;margin:.35rem 0;font-size:.92rem}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}[hidden]{display:none!important}@media(prefers-reduced-motion:reduce){#eye::after{animation:none}#eye[data-active]::after,#eye[data-answer]::after{opacity:.35}}`;
 
 const js = `const app=window.Telegram?.WebApp;
 app?.ready();
 const byId=id=>document.getElementById(id);
 const result=byId("results"), status=byId("status"), question=byId("question"), form=byId("form"), conversation=byId("conversation");
 let timezone, busy=false, journal=false, forecastId, pendingRequest;
+const eye=byId("eye");
+eye.addEventListener("animationend",event=>{
+  if(event.animationName==="signal")delete eye.dataset.answer;
+});
 const history=[];
 function control(label, fn) {
   const button=document.createElement("button");
@@ -41,7 +45,7 @@ async function perform(fn) {
   if(busy)return;
   busy=true; status.textContent="";
   try{await fn();}catch(e){status.textContent=e.message||"RobotCYB временно недоступен.";}finally{
-    busy=false; delete byId("eye").dataset.active;
+    busy=false; delete eye.dataset.active;
   }
 }
 function paragraph(parent, text, style) {
@@ -97,7 +101,8 @@ async function ask() {
   const value=question.value.trim();
   if(!value){question.reportValidity();return;}
   status.textContent="RobotCYB думает…";
-  byId("eye").dataset.active="";
+  delete eye.dataset.answer;
+  eye.dataset.active="";
   if(pendingRequest?.value!==value) {
     pendingRequest={value,id:Array.from(crypto.getRandomValues(new Uint8Array(6)),x=>x.toString(16).padStart(2,"0")).join("")};
   }
@@ -111,6 +116,7 @@ async function ask() {
   history.push("Ты: "+value,"RobotCYB: "+(data.reply||entry.reply||[entry.verdict,entry.reason].filter(Boolean).join(" ")));
   if(history.length>8)history.splice(0,history.length-8);
   if(question.value.trim()===value)question.value="";
+  if(!matchMedia("(prefers-reduced-motion: reduce)").matches)eye.dataset.answer="";
   pendingRequest=null; status.textContent=""; conversation.scrollTop=conversation.scrollHeight;
 }
 form.addEventListener("submit",event=>{event.preventDefault();void perform(ask);});
@@ -128,6 +134,7 @@ const assets = new Map([
   ["/oracle",[html,"text/html"]],
   ["/oracle/style.css",[css,"text/css"]],
   ["/oracle/app.js",[js,"application/javascript"]],
+  ["/oracle/avatar",[Uint8Array.from(atob(avatarBase64),x=>x.charCodeAt(0)),"image/webp"]],
   ["/oracle/poster",[Uint8Array.from(atob(posterBase64),x=>x.charCodeAt(0)),"image/webp"]],
 ]);
 
