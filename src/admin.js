@@ -3,7 +3,7 @@ import { profileTitle } from "./personality.js";
 
 export async function ownerReport(db, now) {
   const cutoff = now - 300_000;
-  const [media, reminders, eye, weekly] = await db.batch([
+  const [media, reminders, eye, weekly, growth] = await db.batch([
     db.prepare(`SELECT count(*) AS total,
       count(*) FILTER (WHERE state = 'failed') AS failed,
       count(*) FILTER (WHERE state IN ('pending','running')) AS active,
@@ -18,11 +18,24 @@ export async function ownerReport(db, now) {
     db.prepare(`SELECT count(*) AS subscribers FROM everyday_items
       WHERE kind = 'note' AND title = ? AND message_id = 0 AND state = 'saved'
       AND CASE WHEN json_valid(content) THEN json_extract(content,'$.weekly') END = 1`).bind(profileTitle),
+    db.prepare(`SELECT count(*) FILTER (WHERE json_extract(content,'$.usage.day')=?) AS active,
+      sum(CASE WHEN json_extract(content,'$.usage.day')=? THEN json_extract(content,'$.usage.total') ELSE 0 END) AS requests,
+      count(json_extract(content,'$.referral')) AS referrals,
+      count(*) FILTER (WHERE json_extract(content,'$.feedback')='bug') AS bugs,
+      count(*) FILTER (WHERE json_extract(content,'$.feedback')='good') AS good,
+      count(*) FILTER (WHERE json_extract(content,'$.feedback')='confusing') AS confusing,
+      count(*) FILTER (WHERE json_extract(content,'$.proInterest')=1) AS interested
+      FROM everyday_items WHERE kind='note' AND title=? AND message_id=0`)
+      .bind(Math.floor(now / 86400000),Math.floor(now / 86400000),profileTitle),
   ]).then(results => results.map(result => result.results[0]));
   return [
     "🟢 RobotCYB · Состояние системы",
     new Date(now).toLocaleString("ru-RU", { timeZone: "Asia/Vladivostok" }) + " · Владивосток",
     "",
+    "ИИ-чат сегодня (UTC) · аккаунтов " + growth.active + ", запросов " + (growth.requests ?? 0),
+    "Новых запусков по приглашениям — " + growth.referrals,
+    "Отзывы · удобно " + growth.good + ", ошибки " + growth.bugs + ", сложно " + growth.confusing,
+    "Интерес к PRO — " + growth.interested,
     "Медиа за сутки — " + media.total + " заданий, ошибок " + media.failed,
     "В очереди и работе за сутки — " + media.active + ", истёк срок обработки у " + media.expired,
     "Напоминаний в расписании — " + reminders.pending,

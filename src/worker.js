@@ -1,3 +1,4 @@
+import { homeButtons, hub, registerInvite, reserveChat } from "./growth.js";
 import { watchRequest, stopWatch, checkWatches } from "./watch.js";
 import { businessReply, undoEntry } from "./business.js";
 import { configureCheck, deliverChecks, rememberStatement } from "./initiative.js";
@@ -214,18 +215,13 @@ function modes(t) {
     [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
 }
 
-async function showHome(dialogs, owner, render, t, aiAvailable, oracleUrl) {
+async function showHome(db, dialogs, owner, render, t, aiAvailable, oracleUrl) {
   const active = aiAvailable && await dialogs.active(owner);
   const previous = aiAvailable && (active || await dialogs.latest(owner));
-  const rows = [
-    ...(aiAvailable ? [
-      [button(previous ? t.resumeChat : t.startChat, "mode:chat"), button(t.ideas, "help:ideas")],
-      [button(t.chatList, "mode:list"), button(t.researchHelp, "help:research")],
-    ] : []),
-    [button(t.taskMode, "mode:tasks"), button(t.recent, "list")],
-    [button(t.knowledge, "help:knowledge"), button(t === copy.ru ? "Режимы" : "Modes", "cyb:modes")],
-    ...(oracleUrl ? [[{text:"👁 Спросить Око", web_app:{url:oracleUrl}},button("Мои прогнозы","eye:journal")]] : []),
-  ];
+  const language = (await personalityStore(db).read(owner)).language ?? (t === copy.ru ? "ru" : "en");
+  const rows = homeButtons(language, aiAvailable, oracleUrl);
+  if (language === "zh") return render("我是 RobotCYB。可以聊天、记录任务或设置提醒。", rows);
+  t = language === "ru" ? copy.ru : copy.en;
   return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
 }
 
@@ -266,6 +262,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   }
   if (/^watchurl:[a-f0-9-]{36}$/u.test(query.data)) return stopWatch(env.DB, query.from.id, query.data.slice(9), render);
   if (/^undoentry:[a-f0-9-]{36}$/u.test(query.data)) return undoEntry(env.DB, query.from.id, query.data.slice(10), render);
+  if (query.data?.startsWith("hub:")) return hub(query.data.slice(4), env.DB, query.from.id, render, now, t === copy.ru ? "ru" : "en");
   if (query.data === "eye:journal") return oracleJournal(env,query.from.id,render);
   if (query.data?.startsWith("eye:")) return oracleCallback(query.data,env,query.from.id,now,render);
   if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
@@ -273,7 +270,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     case "help:try":
       return render(t.tryExample);
     case "home":
-      return showHome(dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+      return showHome(env.DB, dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
     case "help:ideas":
       return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
     case "help:research":
@@ -794,6 +791,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
       case "/start":
+        await registerInvite(env.DB, owner, source, now);
         if (env.ORACLE_URL && /^\/start(?:@\w+)?\s+eye$/iu.test(source)) {
           return render("Око Вероятности",[[{text:"👁 Открыть Око",web_app:{url:env.ORACLE_URL}}]]);
         }
@@ -801,7 +799,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return render(t.hello, [[button(t.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
-        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+        return showHome(env.DB, dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -852,6 +850,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         if (command === "/chat" && !prompt && env.AI) {
           return changeMode("chat", dialogs, message.from.id, render, t, now);
         }
+        if (!await reserveChat(env.DB, owner, now)) return render("Лимит ИИ-чата — 12 запросов в минуту и 200 за сутки по UTC. Напоминания и записи доступны.");
         return whileTyping(api, owner, () => answerWithAI(command, prompt, env, render, t, [], [], undefined, profile));
       }
       case "/terminal":
@@ -875,11 +874,15 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return cybCallback("cyb:share", owner, env.DB, render, now);
       case "/status":
         return render(t.status + (env.AI ? t.aiOn : t.aiOff), listButton);
+      case "/invite":
+      case "/pro":
+      case "/language":
+      case "/feedback":
+      case "/support":
+        return hub(command === "/support" ? "feedback" : command.slice(1), env.DB, owner, render, now, t === copy.ru ? "ru" : "en");
       case "/services":
       case "/agents":
       case "/orders":
-      case "/language":
-      case "/support":
         return render(t.notReady, listButton);
       default:
         return render(t.add, listButton);
@@ -914,6 +917,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         if (profile.weekly) await preferences.remember(owner, message.message_id, source, now);
         return true;
       };
+      if (!await reserveChat(env.DB, owner, now)) return render("Лимит ИИ-чата — 12 запросов в минуту и 200 за сутки по UTC. Напоминания и записи доступны.");
       return whileTyping(api, owner, () => answerWithAI("/chat", source, env, reply, t, [], history, save, profile));
     }
   }

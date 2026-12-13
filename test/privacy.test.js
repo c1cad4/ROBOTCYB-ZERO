@@ -291,8 +291,11 @@ test("home offers chat, examples and knowledge, and lists chats by first questio
   await f.sendMessage(11, "/start");
   const home = await f.sendMessage(11, "/menu");
   const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
-  assert.deepEqual(actions, ["mode:chat", "help:ideas", "mode:list", "help:research",
-    "mode:tasks", "list", "help:knowledge", "cyb:modes"]);
+  assert.deepEqual(actions, ["mode:chat", "mode:tasks", "hub:tools", "cyb:settings"]);
+  const tools = (await f.click(11, "hub:tools")).at(-1).body.reply_markup.inline_keyboard.flat();
+  for (const action of ["help:ideas", "mode:list", "help:research", "list", "help:knowledge", "cyb:modes"]) {
+    assert.ok(tools.some(button => button.callback_data === action));
+  }
   const ideas = await f.click(11, "help:ideas");
   assert.match(ideas.at(-1).body.text, /Цикада Фермы/);
   const knowledge = await f.click(11, "help:knowledge");
@@ -1761,4 +1764,37 @@ test("purchase list uses latest minimum and preserves stock", async t => {
   assert.match(await reply("Что докупить?"), /докупить 10/);
   assert.match(await reply("Запасы"), /40/);
   assert.match(await reply("Прибыль: выручка 3000 затраты 2400"), /600/);
+});
+
+test("invite credits first start once and keeps profile private", async t => {
+  const f = fixture(t);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  f.env.AI = {run: async () => ({response:"ok"})};
+  const link = (await f.sendMessage(11,"/invite"))[0].body.text.split("\n")[0];
+  const start = "/start " + new URL(link).searchParams.get("start");
+  await f.sendMessage(11,start);
+  await f.sendMessage(13,start);
+  await f.sendMessage(13,start);
+  assert.match((await f.sendMessage(11,"/invite"))[0].body.text,/— 1$/);
+  await f.click(13,"hub:bug");
+  await f.click(13,"hub:yes");
+  await f.click(13,"hub:zh");
+  assert.match((await f.sendMessage(13,"/menu"))[0].body.text,/我是/);
+  f.env.ROBOTCYB_OWNER_ID = "11";
+  const report = (await f.sendMessage(11,"/admin"))[0].body.text;
+  assert.match(report,/ошибки 1/);
+  assert.match(report,/PRO — 1/);
+});
+
+test("chat quotas isolate accounts, roll over and retain preferences", async t => {
+  const f = fixture(t);
+  const { reserveChat } = await import("../src/growth.js");
+  await f.click(11,"hub:ru");
+  const results = await Promise.all(Array.from({length: 50}, () => reserveChat(f.env.DB,11,f.time)));
+  assert.equal(results.filter(Boolean).length,12);
+  assert.equal(await reserveChat(f.env.DB,12,f.time),true);
+  for (let i=12; i<200; i++) assert.ok(await reserveChat(f.env.DB,11,f.time+i*60000));
+  assert.equal(await reserveChat(f.env.DB,11,f.time+201*60000),false);
+  assert.ok(await reserveChat(f.env.DB,11,f.time+86400000));
+  assert.equal((await personalityStore(f.env.DB).read(11)).language,"ru");
 });
