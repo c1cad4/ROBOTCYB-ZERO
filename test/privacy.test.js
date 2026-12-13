@@ -1373,3 +1373,22 @@ test("decision modes can be selected, used once and reset", async (t) => {
   await f.click(11, "cyb:mode:chat");
   assert.equal((await store.read(11)).mode, "chat");
 });
+
+test("private profile updates fields independently, pauses, exports and forgets", async (t) => {
+  const f = fixture(t);
+  const { memoryContext } = await import("../src/personal-memory.js");
+  const profile = () => personalityStore(f.env.DB).read(11);
+  await f.sendMessage(11, "Запомни цель: пасека");
+  await f.sendMessage(11, "Запомни проект: Ферма");
+  await f.sendMessage(11, "Запомни цель: сад");
+  assert.deepEqual((await profile()).personal, { goal: "сад", project: "Ферма" });
+  assert.doesNotMatch((await f.sendMessage(12, "/profile"))[0].body.text, /Ферма/);
+  await f.click(11, "personal:pause");
+  assert.deepEqual(memoryContext(await profile()), []);
+  await f.click(11, "personal:resume");
+  assert.match(memoryContext(await profile())[0].content, /Ферма/);
+  await f.sendMessage(11, "Забудь цель");
+  assert.deepEqual((await profile()).personal, { project: "Ферма" });
+  const result = await f.sendMessage(11, "/export_data");
+  assert.match(await result.find(x => x.method === "sendDocument").body.document.text(), /Ферма/);
+});

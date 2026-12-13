@@ -1,3 +1,4 @@
+import { personalMemory, memoryContext } from "./personal-memory.js";
 import { ownerReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
 import { oracleAppResponse } from "./oracle-app.js";
@@ -251,6 +252,9 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   const homeRow = [button(t.home, "home")];
+  if (/^personal:(show|pause|resume)$/u.test(query.data)) {
+    return personalMemory(env.DB, query.from.id, query.data.slice(9), render, now);
+  }
   if (query.data === "eye:journal") return oracleJournal(env,query.from.id,render);
   if (query.data?.startsWith("eye:")) return oracleCallback(query.data,env,query.from.id,now,render);
   if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
@@ -424,6 +428,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
     const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
       messages: [
         { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. " + aiInstructions[command] + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
+        ...(command === "/chat" && profile ? memoryContext(profile) : []),
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
           { role: "assistant", content: turn.answer },
@@ -504,6 +509,10 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if (question && !message.forward_date && !message.reply_to_message &&
+      /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|работа|проект|цель|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
+    return personalMemory(env.DB, message.from.id, question, render, now);
+  }
   const eye = typeof question === "string" && /^\/eye(?:@\w+)?(?:\s+|$)([\s\S]*)$/iu.exec(question);
   const isEyeReply = question && message.reply_to_message?.from?.is_bot && message.reply_to_message.text === oraclePrompt;
   if (isEyeReply || (eye && env.ORACLE_URL)) {

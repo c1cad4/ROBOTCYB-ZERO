@@ -28,6 +28,7 @@ const own = (map, key) => Object.hasOwn(map, key);
 const scope = "kind = 'note' AND title = ?";
 const settingsKeyboard = (p) => [
   ...Object.entries(styles).map(([id, [label]]) => [action((p.style === id ? "✓ " : "") + label, "cyb:style:" + id)]),
+  [action("Мой профиль", "personal:show")],
   [action(p.flirt ? "Выключить флирт" : "Включить флирт", "cyb:flirt:" + Number(!p.flirt))],
   [action(p.weekly ? "Выключить рассылку" : "Включить рассылку", "cyb:weekly:" + Number(!p.weekly))],
   [action("Режимы", "cyb:modes"), action("Поделиться ботом", "cyb:share")],
