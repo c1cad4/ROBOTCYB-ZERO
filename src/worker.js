@@ -1,3 +1,4 @@
+import { budgetNotice } from "./analytics.js";
 import { deliverProjects } from "./project-clock.js";
 import { secretary, secretaryAction, expireMeetingDrafts } from "./secretary.js";
 import { homeButtons, hub, registerInvite, reserveChat } from "./growth.js";
@@ -328,7 +329,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     const saved = await items.save(query.from.id, itemAction[2], now, itemAction[1] === "repeatitem" ? 2 : 0);
     if (!saved) return render("Черновик недоступен или время напоминания уже прошло.");
     if (saved.kind === "note" && saved.title === purchaseTitle) {
-      return render("✓ Записал: " + purchaseSummary(parsePurchase(saved.content)),
+      return render("✓ Записал: " + purchaseSummary(parsePurchase(saved.content)) + await budgetNotice(env.DB,query.from.id,now),
         [[button("Отменить запись", `discardpurchase:${saved.id}`)]]);
     }
     return render(saved.kind === "reminder"
@@ -732,7 +733,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       if (item.state !== "draft") return;
       const saved = await items.save(message.from.id, item.id, now);
       if (!saved) return render("Запись уже отменена. Можешь продиктовать покупку заново.");
-      return render("✓ Записал: " + purchaseSummary(parsed), [[button("Отменить запись", `discardpurchase:${saved.id}`)]]);
+      return render("✓ Записал: " + purchaseSummary(parsed) + await budgetNotice(env.DB,message.from.id,now), [[button("Отменить запись", `discardpurchase:${saved.id}`)]]);
     }
     if (/^(?:поч[её]м|сколько\s+(?:(?:я|мы)\s+)?(?:потратил[аи]?|ушло|стоил[аои]?))\s/iu.test(source)) {
       const items = everydayStore(env.DB);

@@ -2007,3 +2007,55 @@ test("minute scheduler delivers an unblocked project reminder once alongside reg
   assert.ok(delivered.some(m=>m.text.includes("остатки") && m.chat_id===11));
   assert.ok(delivered.some(m=>m.text.includes("грядки")));
 });
+
+test("monthly budget uses local month, reversals, private limits and confirmed costs",async t=>{
+  const f=fixture(t);
+  const send=async (text,now=f.time,id=11)=>(await f.sendMessage(id,text,{},now))[0].body;
+  const start=Date.UTC(2026,10,30,14);
+  await send("Расход 500 старый",start-1);
+  await send("Расход 60 доставка",start);
+  await send("Мне должны 4000 Иван");
+  await send("Приход 30 кг корм");
+  await send("Доход 2000 яйца");
+  assert.match((await send("Бюджет на месяц 1 000")).text,/потрачено — 60 ₽/);
+  const purchase=await send("Купил 40 кг пшеницы за 850, запиши");
+  assert.match(purchase.text,/80%/);
+  const cost=await send("Расход 120 доставка");
+  assert.match(cost.text,/Перерасход — 30 ₽/);
+  await f.click(11,cost.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("/budget")).text,/Осталось — 90 ₽/);
+  await f.click(11,purchase.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("/budget")).text,/Осталось — 940 ₽/);
+  assert.match((await send("/budget",f.time,12)).text,/Лимит не задан/);
+  assert.match((await send("/budget",Date.UTC(2026,11,31,14))).text,/потрачено — 0 ₽/);
+  await send("Убери бюджет");
+  assert.match((await send("/budget")).text,/Лимит не задан/);
+});
+
+test("stock forecast uses separate local dates, exact units, minimum and freshness",async t=>{
+  const f=fixture(t);
+  const send=async (text,age=0,id=11)=>(await f.sendMessage(id,text,{},f.time-age*86400000))[0].body.text;
+  await send("Приход 50 кг корм",45);
+  await send("Приход 10 шт корм",3);
+  await send("Минимум 20 кг корм");
+  await send("Списать 5 кг корм",2);
+  await send("Списать 3 кг корм",1);
+  await send("Списать 2 кг корм",1);
+  assert.match(await send("Когда закончится корм?"),/Нужны списания/);
+  await send("Списать 5 кг корм");
+  const report=await send("Прогноз запасов");
+  assert.match(report,/корм · кг — 35.*5 кг\/день.*7 дн.*минимума — около 3 дн/);
+  assert.match(report,/корм · шт — 10/);
+  assert.match(await send("/stock",-8),/Обнови данные/);
+  assert.match(await send("/stock",0,12),/Нет записей/);
+  await send("Списать 40 кг корм");
+  assert.match(await send("/stock"),/отрицательный/);
+});
+
+test("delivery changes supplier ranking and missing fees must be clarified",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,"Сравни поставщиков: "+text))[0].body.text;
+  assert.match(await send("А 40 кг за 1350 доставка 0; Б 30 кг за 990 доставка 120"),/А — 33,75 ₽\nБ — 37 ₽.*\n.*3,25 ₽\/кг/);
+  assert.match(await send("А 40 кг за 1350; Б 30 кг за 990 доставка 120"),/для каждого/);
+  assert.match(await send("А 40 кг за 1350 доставка 0; Б 30 л за 990 доставка 120"),/одинаковые единицы/);
+});

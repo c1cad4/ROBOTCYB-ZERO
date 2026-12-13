@@ -1,3 +1,4 @@
+import { analytics, budgetNotice } from "./analytics.js";
 import { everydayStore, parsePurchase, purchaseTitle } from "./everyday.js";
 
 const title = "Учёт RobotCYB";
@@ -6,6 +7,9 @@ const amount = text => Math.round(Number(text.replace(",", ".")) * 100);
 const format = text => text.trim().replace(/\s+/gu, " ").toLowerCase();
 const commands = [
   "Учёт · суммы в рублях",
+  "Бюджет на месяц 15000 · /budget · Убери бюджет",
+  "Прогноз запасов · Когда закончится пшеница?",
+  "Сравни поставщиков: А 40 кг за 1350 доставка 100; Б 30 кг за 990 доставка 0",
   "Доход 3000 яйца",
   "Расход 500 доставка",
   "Сохранённые покупки уже входят в расходы.",
@@ -28,16 +32,23 @@ export async function undoEntry(db, owner, id, render) {
 }
 
 function suppliers(input) {
+  const delivery = /доставка/iu.test(input);
   const offers = input.split(/[;\n]/u).map(part => {
-    const match = /^(.{1,60}?)\s+(\d{1,7}(?:[.,]\d{1,2})?)\s*(кг|шт|л)\s+за\s+(\d{1,9}(?:[.,]\d{1,2})?)\s*₽?$/iu.exec(part.trim());
-    if (!match || !amount(match[2]) || !amount(match[4])) return null;
-    return { name: match[1], unit: match[3].toLowerCase(), price: amount(match[4]) * 100 / amount(match[2]) };
+    const match = /^(.{1,60}?)\s+(\d{1,7}(?:[.,]\d{1,2})?)\s*(кг|шт|л)\s+за\s+(\d{1,9}(?:[.,]\d{1,2})?)\s*₽?(?:\s*[, +]+доставка\s+(\d{1,9}(?:[.,]\d{1,2})?)\s*₽?)?$/iu.exec(part.trim());
+    if (!match || !amount(match[2]) || !amount(match[4]) || (delivery && !match[5]) || (match[3].toLowerCase()==="шт" && amount(match[2])%100)) return null;
+    return { name: match[1], unit: match[3].toLowerCase(), price: (amount(match[4])+amount(match[5]??"0")) * 100 / amount(match[2]) };
   });
   if (offers.length < 2 || offers.length > 10 || offers.some(x => !x || x.unit !== offers[0].unit)) {
+    if(delivery) return "Укажи одинаковые единицы и доставку для каждого предложения. Для бесплатной напиши «доставка 0».";
     return "Укажи от 2 до 10 предложений в одной единице. Пример в /business.";
   }
-  return ["Цена за " + offers[0].unit + " без доставки", ...offers.sort((a,b) => a.price - b.price)
-    .map(x => x.name + " — " + money(x.price))].join("\n");
+  offers.sort((a,b)=>a.price-b.price);
+  const unit=offers[0].unit;
+  const lines=["Цена за "+unit+(delivery?" с доставкой за указанную партию":" без доставки"),
+    ...offers.map(x=>x.name+" — "+money(x.price))];
+  const diff=Math.round(offers[1].price)-Math.round(offers[0].price);
+  lines.push(diff ? "У "+offers[0].name+" дешевле на "+money(diff)+"/"+unit+" относительно "+offers[1].name+"." : "Два лучших предложения равны с точностью до копейки.");
+  return lines.join("\n");
 }
 
 async function report(db, owner, query, now) {
@@ -100,9 +111,10 @@ async function report(db, owner, query, now) {
 export async function businessReply(db, message, text, now, render) {
   const owner = message.from.id;
   const query = format(text).replace(/[?!]+$/u, "");
+  if (await analytics(db,owner,query,now,render) !== false) return true;
   if (query === "/business" || query === "учёт") return render(commands);
   if (["отчёт за неделю","отчёт за месяц","баланс","долги","запасы","что докупить"].includes(query.replace("отчет","отчёт"))) {
-    const answer = await report(db, owner, query, now);
+    const answer = await report(db, owner, query.replace("отчет","отчёт"), now);
     for (let i = 0; i < answer.length; i += 3600) await render(answer.slice(i, i + 3600));
     return true;
   }
@@ -127,6 +139,6 @@ export async function businessReply(db, message, text, now, render) {
   const row = await items.draft(owner, message.message_id, "note", title, JSON.stringify({ type, label, value, unit }), now);
   if (row.title !== title || row.state !== "draft") return true;
   if (!await items.save(owner, row.id, now)) return true;
-  return render("Записал · " + type + " · " + label + " · " + (unit ? value / 100 + " " + unit : money(value)),
+  return render("Записал · " + type + " · " + label + " · " + (unit ? value / 100 + " " + unit : money(value)) + (type==="расход" ? await budgetNotice(db,owner,now) : ""),
     [[{ text: "Отменить запись", callback_data: "undoentry:" + row.id }]]);
 }
