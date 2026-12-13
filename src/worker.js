@@ -1,3 +1,4 @@
+import { internetReply } from "./internet.js";
 import { planRequest, routineDelivery } from "./routines.js";
 import { voiceReply, documentReply } from "./media-replies.js";
 import { personalMemory, memoryContext } from "./personal-memory.js";
@@ -599,6 +600,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin) {
     if (!message.forward_date && await planRequest(env.DB, message, source, now, render) !== false) return;
+    const internet = await internetReply(source);
+    if (internet !== null) return render(internet);
     const subscription = await subscriptionReply(source, message.reply_to_message?.text ?? "", env, message.from.id);
     if (subscription !== null) return render(subscription);
     const market = await marketReply(source, env);

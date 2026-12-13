@@ -1475,3 +1475,50 @@ test("goal progress belongs to the current goal and respects profile pause", asy
   await f.sendMessage(11, "Запомни цель: новый сад");
   assert.equal((await personalityStore(f.env.DB).read(11)).personal.progress, undefined);
 });
+
+test("weather, headlines and public commits use separate sources and handle outages", async (t) => {
+  const f = fixture(t);
+  const responses = [
+    { results: [{ name: "Пластун", latitude: 44, longitude: 136 }] },
+    { current: { time: "2026-12-11T12:00", wind_speed_10m: 3, temperature_2m: -5 },
+      daily: { time: ["2026-12-11"], temperature_2m_min: [-10], temperature_2m_max: [-1], precipitation_probability_max: [0] } },
+    [{ sha: "abc", commit: { author: { date: "2026-12-11" }, message: "Update" } }],
+  ];
+  const hosts = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    hosts.push(new URL(url).hostname);
+    if (responses.length) return Response.json(responses.shift());
+    if (hosts.length === 4) return new Response("<item><title>Приморье</title><link>https://news.google.com/rss/articles/abc</link></item>");
+    return new Response(null, { status: 429 });
+  });
+  const reply = async text => (await f.sendMessage(11, text))[0].body.text;
+  assert.match(await reply("Погода в Пластуне"), /осадки 0%/);
+  assert.match(await reply("https://github.com/cyberia-to/cyber"), /commit\/abc/);
+  assert.match(await reply("Новости Приморья"), /Приморье/);
+  assert.match(await reply("/weather Москва"), /недоступен/);
+  assert.deepEqual(hosts.slice(0,4), ["geocoding-api.open-meteo.com", "api.open-meteo.com", "api.github.com", "news.google.com"]);
+});
+
+test("subscriptions rotate across owners without replaying delivered posts", async (t) => {
+  const { deliverSubscriptions } = await import("../src/subscriptions.js");
+  const f = fixture(t);
+  f.env.X_BEARER_TOKEN = "test";
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("by/username")) {
+      const username = url.split("/").pop().split("?")[0];
+      return Response.json({data:{username,id:username.slice(1),protected:false}});
+    }
+    return Response.json({data:url.includes("since_id=2") ? [] : [{id:url.includes("since_id") ? "2" : "1",text:"Новость"}]});
+  });
+  for (let i=1; i<=13; i++) {
+    const result = await f.sendMessage(i === 13 ? 12 : 11, "Следи за @a" + i);
+    assert.match(result[0].body.text, /включена/);
+  }
+  const sent = [];
+  for (let tick=0; tick<3; tick++) {
+    await deliverSubscriptions(f.env, f.time + tick*300000, async (_, body) => sent.push(body.chat_id), ["11","12"]);
+  }
+  assert.equal(sent.length, 13);
+  assert.equal(sent.filter(id => id === 12).length, 1);
+});

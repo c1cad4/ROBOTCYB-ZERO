@@ -11,17 +11,17 @@ function store(db) {
   return {
     list: async (owner) => (await q("SELECT kind, target, label, threshold, paused FROM external_subscriptions WHERE owner_id = ? ORDER BY kind, label", owner).all()).results,
     add: (row) => q(`INSERT INTO external_subscriptions (owner_id, kind, target, threshold, label, cursor)
-      SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM external_subscriptions) < ?
-      ON CONFLICT(owner_id, kind, target, threshold) DO NOTHING`, ...key(row), row.label, row.cursor, limit).run(),
+      SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM external_subscriptions WHERE owner_id = ?) < ?
+      ON CONFLICT(owner_id, kind, target, threshold) DO NOTHING`, ...key(row), row.label, row.cursor, row.owner_id, limit).run(),
     pause: (owner, paused) => q("UPDATE external_subscriptions SET paused = ? WHERE owner_id = ?", paused, owner).run(),
     remove: (owner, handle) => q("DELETE FROM external_subscriptions WHERE owner_id = ? AND kind = 'x' AND label = ? COLLATE NOCASE", owner, handle).run(),
-    ready: async (now) => (await q("SELECT * FROM external_subscriptions WHERE paused = 0 AND lease_until <= ? LIMIT ?", now, limit).all()).results,
+    ready: async (now, allowX) => (await q("SELECT * FROM external_subscriptions WHERE paused = 0 AND (kind != 'x' OR ?) AND lease_until <= ? ORDER BY lease_until, owner_id, kind, target, threshold LIMIT ?", Number(allowX), now, limit).all()).results,
     claim: (row, now) => q(`UPDATE external_subscriptions SET lease_until = ? WHERE ${whereKey}
       AND paused = 0 AND lease_until <= ? AND cursor IS ?`, now + 240_000, ...key(row), now, row.cursor).run(),
     progress: (row, cursor, now) => q(`UPDATE external_subscriptions SET cursor = ?
       WHERE ${whereKey} AND lease_until = ?`, cursor, ...key(row), now + 240_000).run(),
-    finish: (row, cursor, now) => q(`UPDATE external_subscriptions SET cursor = ?, lease_until = 0
-      WHERE ${whereKey} AND lease_until = ?`, cursor, ...key(row), now + 240_000).run(),
+    finish: (row, cursor, now) => q(`UPDATE external_subscriptions SET cursor = ?, lease_until = ?
+      WHERE ${whereKey} AND lease_until = ?`, cursor, now, ...key(row), now + 240_000).run(),
   };
 }
 
@@ -106,9 +106,10 @@ export async function deliverSubscriptions(env, now, api, allowed) {
     if (!shared.has(key)) shared.set(key, read());
     return shared.get(key);
   };
-  const rows = await subscriptions.ready(now);
-  await Promise.allSettled(rows.filter((row) => allowed.includes(String(row.owner_id))).map(async (row) => {
-    if ((row.kind === "x" && !env.X_BEARER_TOKEN) || !(await subscriptions.claim(row, now)).meta.changes) return;
+  const rows = await subscriptions.ready(now, Boolean(env.X_BEARER_TOKEN));
+  await Promise.allSettled(rows.map(async (row) => {
+    if (!(await subscriptions.claim(row, now)).meta.changes) return;
+    if (!allowed.includes(String(row.owner_id))) return;
     let cursor = row.cursor;
     if (row.kind === "pool") {
       const { pool, stale } = await readOnce(row.target, () => solanaPool(row.target));
