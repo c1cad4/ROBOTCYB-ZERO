@@ -1344,3 +1344,32 @@ test("Oracle uses supplied preparation without depending on model availability",
   const unknown = await askOracle(f.env,11,102,"Я завтра получу двойку?",f.time);
   assert.equal(unknown.verdict,"Возможно");
 });
+
+test("owner dashboard is private, aggregate-only and disabled by default", async (t) => {
+  const f = fixture(t);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.match((await f.sendMessage(11, "/admin"))[0].body.text, /владельцу/);
+  f.env.ROBOTCYB_OWNER_ID = "11";
+  assert.match((await f.sendMessage(12, "/admin"))[0].body.text, /владельцу/);
+  assert.match((await f.sendMessage(11, "/admin", { forward_origin: {} }))[0].body.text, /владельцу/);
+  await f.sendMessage(12, "Напомни через 2 минуты проверить насос");
+  const report = (await f.sendMessage(11, "/admin", {}, f.time + 600_000))[0].body;
+  assert.equal(report.protect_content, true);
+  assert.match(report.text, /Напоминания — 1/);
+  assert.doesNotMatch(report.text, /насос/);
+});
+
+test("decision modes can be selected, used once and reset", async (t) => {
+  const f = fixture(t);
+  const { specialRequest } = await import("../src/personality.js");
+  const store = personalityStore(f.env.DB);
+  for (const mode of ["negotiate", "blindspot", "decide", "critic", "future", "reverse", "council"]) {
+    await f.click(11, "cyb:mode:" + mode);
+    const profile = await store.read(11);
+    assert.equal(profile.mode, mode);
+    assert.equal(specialRequest("Мой проект", profile, false).mode, mode);
+    assert.equal(specialRequest("/decide варианты", profile, false).mode, "decide");
+  }
+  await f.click(11, "cyb:mode:chat");
+  assert.equal((await store.read(11)).mode, "chat");
+});

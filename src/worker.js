@@ -1,3 +1,4 @@
+import { ownerReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
 import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
@@ -862,6 +863,16 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
 
   const t = /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
+  if (!query && /^\/admin(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text ?? "")) {
+    if (message.forward_origin || message.forward_date || String(user.id) !== env.ROBOTCYB_OWNER_ID) {
+      return api("sendMessage", { chat_id: user.id, text: "Команда доступна владельцу." });
+    }
+    const text = await ownerReport(env.DB, now).catch(() => {
+      console.warn("owner_report_failed");
+      return "Сводка временно недоступна. Попробуй через минуту.";
+    });
+    return api("sendMessage", { chat_id: user.id, text, protect_content: true });
+  }
   if (await publicDemo(update, api, allowed.includes(String(user.id)))) return;
   if (!allowed.includes(String(user.id))) {
     // An unauthorised user must still be able to read our privacy policy.

@@ -1,0 +1,37 @@
+import { oracleTitle } from "./everyday.js";
+import { profileTitle } from "./personality.js";
+
+export async function ownerReport(db, now) {
+  const cutoff = now - 300_000;
+  const [media, reminders, eye, weekly] = await db.batch([
+    db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE state = 'failed') AS failed,
+      count(*) FILTER (WHERE state IN ('pending','running')) AS active,
+      count(*) FILTER (WHERE state = 'running' AND lease_until < ?) AS expired
+      FROM media_jobs WHERE created_at >= ?`).bind(now, now - 86_400_000),
+    db.prepare(`SELECT count(*) AS pending, count(*) FILTER (WHERE due_at <= ?) AS late
+      FROM everyday_items WHERE kind = 'reminder' AND state = 'saved' AND due_at IS NOT NULL`).bind(cutoff),
+    db.prepare(`SELECT count(*) AS total, count(DISTINCT owner_id) AS players,
+      count(*) FILTER (WHERE json_extract(content,'$.outcome') IS NOT NULL) AS closed,
+      count(*) FILTER (WHERE due_at <= ?) AS late
+      FROM everyday_items WHERE kind = 'note' AND title = ? AND json_valid(content)`).bind(cutoff, oracleTitle),
+    db.prepare(`SELECT count(*) AS subscribers FROM everyday_items
+      WHERE kind = 'note' AND title = ? AND message_id = 0 AND state = 'saved'
+      AND CASE WHEN json_valid(content) THEN json_extract(content,'$.weekly') END = 1`).bind(profileTitle),
+  ]).then(results => results.map(result => result.results[0]));
+  return [
+    "🟢 RobotCYB · Состояние системы",
+    new Date(now).toLocaleString("ru-RU", { timeZone: "Asia/Vladivostok" }) + " · Владивосток",
+    "",
+    "Медиа за сутки — " + media.total + " заданий, ошибок " + media.failed,
+    "В очереди и работе за сутки — " + media.active + ", истёк срок обработки у " + media.expired,
+    "Напоминаний в расписании — " + reminders.pending,
+    "Подписок на воскресную историю — " + weekly.subscribers,
+    "",
+    "👁 Око · игроки с записями — " + eye.players,
+    "Прогнозов — " + eye.total + ", отмечено исходов — " + eye.closed,
+    "",
+    "Срок прошёл более 5 минут назад",
+    "Напоминания — " + reminders.late + ", проверки Ока — " + eye.late,
+  ].join("\n");
+}
