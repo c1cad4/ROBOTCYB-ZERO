@@ -1,3 +1,7 @@
+import { assistants } from "./assistants.js";
+import { operations, operationAction } from "./operations.js";
+import { workbench } from "./workbench.js";
+import { agenda } from "./agenda.js";
 import { correctCommand, naturalReminder, normalizeTime, expireQuestions } from "./natural.js";
 import { lifeCalendar, lifeMenu } from "./life.js";
 import { contactRequest, contactAction } from "./contacts.js";
@@ -159,7 +163,7 @@ function telegram(token) {
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
         if (key === "photo") payload.append(key, value, value.type === "image/png" ? "robotcyb.png" : "robotcyb.jpg");
-        else if (key === "document") payload.append(key, value, value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
+        else if (key === "document") payload.append(key, value, value.type.startsWith("text/csv") ? "RobotCYB.csv" : value.type.startsWith("text/plain") ? "RobotCYB.txt" : value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }
     }
@@ -261,6 +265,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (/^(?:people:(?:due|\d{1,3})|(?:contact|unterm):[a-f0-9-]{36})$/u.test(query.data)) return contactAction(env.DB,query.from.id,query.data,now,render);
   if (/^life:\d{1,6}$/u.test(query.data)) return lifeMenu(env.DB,query.from.id,render,Number(query.data.slice(5)));
+  if (/^ops:(?:list(?::\d{1,5})?|(?:open|pay|unpay|finish|reopen|void):[a-f0-9-]{36})$/u.test(query.data)) return operationAction(env.DB,query.from.id,query.data,render);
   if (query.data?.startsWith("sec:")) return secretaryAction(env.DB,query.from.id,query.data,now,render);
   const homeRow = [button(t.home, "home")];
   if (/^initiative:(daily|weekly|off)$/u.test(query.data)) {
@@ -543,9 +548,19 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
+  if (message.forward_date && !message.forward_origin) message = {...message, forward_origin:{type:"legacy"}};
   if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if (question && await assistants(message, question, env, now, render,
+    input => whileTyping(api, message.chat.id, () => chatCompletion(env.AI, input))) !== false) return;
+  if (question && !message.forward_date && await operations(env.DB,message,question,now,render,api) !== false) return;
+  if (question && !message.forward_date && await workbench(env.DB,message,question,now,render,api) !== false) return;
   if (question && !message.forward_date && await contactRequest(env,message,question,now,render) !== false) return;
+  if (question && !message.forward_date && /^(?:\/plan|что сделать первым|проверь расписание|план на неделю|план на месяц)[?!.]*$/iu.test(question)) {
+    return render(await agenda(env.DB,message.from.id,now,/неделю/iu.test(question)?7:/месяц/iu.test(question)?30:1));
+  }
+  if (question && !message.forward_date && /^(?:история профиля|включи историю профиля|отключи историю профиля|\/history)$/iu.test(question))
+    return personalMemory(env.DB,message.from.id,question.toLowerCase(),render,now);
   if (question && !message.forward_date && await lifeCalendar(env.DB,message,question,now,render) !== false) return;
   if (question && !message.forward_date && await secretary(env.DB,message,question,now,render) !== false) return;
   if (question && !message.forward_date && !message.reply_to_message &&
@@ -793,6 +808,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     }
     const saved = await dialogs.answer(owner, message.message_id);
     if (saved) return render(saved.answer);
+    if (special.prompt && env.AI && !await reserveChat(env.DB,owner,now)) return render("Лимит ИИ-чата исчерпан. Попробуй позже.");
     const privateAnalysis = special.mode === "subtext";
     const active = privateAnalysis ? null : await dialogs.active(owner);
     const history = active ? await dialogs.history(owner, active.id, message.message_id) : [];
@@ -894,10 +910,6 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       case "/feedback":
       case "/support":
         return hub(command === "/support" ? "feedback" : command.slice(1), env.DB, owner, render, now, t === copy.ru ? "ru" : "en");
-      case "/services":
-      case "/agents":
-      case "/orders":
-        return render(t.notReady, listButton);
       default:
         return render(t.add, listButton);
     }
@@ -1132,7 +1144,10 @@ export default {
     const jobs = [];
     function track(name, task) {
       const start = Date.now();
-      jobs.push(task.catch(() => {
+      jobs.push(task.then(() => {
+        const duration_ms = Date.now() - start;
+        if (duration_ms >= 5000) console.warn("scheduled_job_slow", {name, duration_ms});
+      }).catch(() => {
         console.warn("scheduled_job_failed", { name, duration_ms: Date.now() - start });
         throw new Error("Scheduled job failed: " + name);
       }));

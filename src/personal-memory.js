@@ -27,6 +27,19 @@ export function memoryContext(profile) {
 
 export async function personalMemory(db, owner, text, render, now) {
   const store = personalityStore(db);
+  if(["история профиля","/history","включи историю профиля","отключи историю профиля"].includes(text)) {
+    if(text.startsWith("отключи")) {
+      await store.set(owner,"historySettings",null,now);
+      return render("История изменений отключена и очищена. Текущий профиль сохранён.");
+    }
+    if(text.startsWith("включи")) await store.set(owner,"historySettings",{enabled:true},now);
+    const p=await store.read(owner);
+    if(!p.historySettings?.enabled) return render("История выключена. Команда «Включи историю профиля» сохранит до трёх прежних значений каждого поля при ручном изменении.");
+    if(p.memoryPaused) return render("Профиль на паузе. Настройки — /profile.");
+    const entries=Object.entries(fields).flatMap(([k,label])=>(p.historySettings[k]??[]).map(r=>({...r,label})));
+    const lines=entries.sort((a,b)=>b.at-a.at).map(r=>new Date(r.at).toISOString().slice(0,10)+" · "+r.label+" — "+r.value);
+    return render("История ручных изменений · даты UTC\n"+(lines.join("\n").slice(0,3500)||"Изменений пока нет.")+"\n«Отключи историю профиля» очистит историю.");
+  }
   const match = /^(запомни|забудь)\s+(имя|идея|работа|проект|цель|следующий шаг|прогресс|привычка|предпочтение)\s*(?::\s*([\s\S]*))?$/iu.exec(text);
   if (match) {
     const key = Object.keys(fields).find(id => fields[id] === match[2].toLowerCase());
@@ -34,7 +47,16 @@ export async function personalMemory(db, owner, text, render, now) {
     const value = match[3]?.trim();
     if (remove && match[3] !== undefined) return render("Для удаления поля напиши «Забудь " + fields[key] + "».");
     if (!remove && (!value || value.length > 240)) return render("Напиши до 240 символов после двоеточия. Например, «Запомни цель: открыть пасеку».");
-    await store.set(owner, "personal", { [key]: remove ? null : value, ...(key === "goal" ? { progress: null, step: null } : {}) }, now);
+    const before=await store.read(owner);
+    const reset=key==="goal" ? {progress:null,step:null} : {};
+    const change={personal:{[key]:remove?null:value,...reset}};
+    if(before.historySettings?.enabled) {
+      const previous=before.personal?.[key];
+      const past=before.historySettings[key]??[];
+      change.historySettings={[key]:remove ? null : previous && previous!==value && !before.memoryPaused ?
+        [{at:now,value:previous},...past].slice(0,3) : past,...reset};
+    }
+    await store.patch(owner,change,now);
   } else if (text === "auto" || text === "manual") {
     await store.set(owner, "autoMemory", text === "auto", now);
   } else if (text === "pause" || text === "resume") {
@@ -45,6 +67,7 @@ export async function personalMemory(db, owner, text, render, now) {
   return render([
     "Мой профиль · " + (profile.memoryPaused ? "на паузе" : "для личного чата"),
     values.join("\n") || "Пока ничего не записано.",
+    "История ручных изменений — /history.",
     "Поля — " + Object.values(fields).join(", ") + ".",
     "«Запомни цель: открыть пасеку» заменит прежнюю цель. «Забудь цель» удалит её из профиля.",
     "Автопамять заполняет пустые поля по прямым фразам вроде «Меня зовут Анна» и «Моя идея: сад».",

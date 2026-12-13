@@ -2,7 +2,7 @@ import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 
 const greeting = "Привет! Я RobotCYB. Отвечайте прямо на моё сообщение, и продолжим здесь.";
-const privateIntents = /^(?:\/(?:business|watches|profile|admin|export_data|delete_data|remind|remember|journal|today|subscriptions|memory|tasks|ask)|баланс|долги|запасы|доход|расход|напомни|запомни|запиши|следи за|мои подписки|что у меня сегодня|сколько я потратил)(?:\s|[!?.,:]|$)/iu;
+const privateIntents = /^(?:\/(?:business|agents|procure|translate|services|txt|orders|farm|contacts|progress|budget|life|projects|feed|history|compare|stock|csv|plan|brief|insights|watches|profile|admin|export_data|delete_data|remind|remember|journal|today|subscriptions|memory|tasks|ask)|баланс|долги|запасы|доход|расход|напомни|запомни|запиши|следи за|мои подписки|что у меня сегодня|сколько я потратил)(?:\s|[!?.,:]|$)/iu;
 
 async function conversationReply(source, context, env) {
   const request = source.replace(/^[\s,.!?:]+/u, "");
@@ -43,6 +43,14 @@ export async function sharedChat(update, env, api, allowed) {
   const incoming = message.text ?? message.caption ?? "";
   const context = message.reply_to_message?.text ?? message.reply_to_message?.caption ?? message.quote?.text ?? "";
   const source = (mention ? incoming.slice(0, mention.offset) + incoming.slice(mention.offset + mention.length) : incoming).replace(/^[\s,!:]+/u, "").trim();
+  if(!guest && !message.forward_origin && !message.forward_date && /^опрос:/iu.test(source)) {
+    const [question,...answers]=source.slice(6).split(";").map(s=>s.trim());
+    const target={chat_id:message.chat.id,...(message.is_topic_message?{message_thread_id:message.message_thread_id}:{})};
+    if(!question || question.length>250 || answers.length<2 || answers.length>10 ||
+      answers.some(a=>!a||a.length>80) || new Set(answers.map(a=>a.toLowerCase())).size!==answers.length)
+      return api("sendMessage",{...target,text:"Пример — «Опрос: Когда встречаемся?; В пятницу; В субботу»."});
+    return api("sendPoll",{...target,question,options:answers.map(text=>({text})),is_anonymous:true});
+  }
   const contextualLookup = /^(?:покажи|проверь|что с|что тут с|глянь)(?:\s|$)/iu.test(source);
   const reply = privateIntents.test(source) ? await conversationReply(source, context, env)
     : await marketReply(source, env) ?? await publicPostReply(source, env)

@@ -291,7 +291,7 @@ test("home offers chat, examples and knowledge, and lists chats by first questio
   await f.sendMessage(11, "/start");
   const home = await f.sendMessage(11, "/menu");
   const actions = home[0].body.reply_markup.inline_keyboard.flat().map((button) => button.callback_data);
-  assert.deepEqual(actions, ["mode:chat", "mode:tasks", "hub:tools", "cyb:settings"]);
+  assert.deepEqual(actions, ["mode:chat", "mode:tasks", "personal:show", "hub:tools", "cyb:settings"]);
   const tools = (await f.click(11, "hub:tools")).at(-1).body.reply_markup.inline_keyboard.flat();
   for (const action of ["help:ideas", "mode:list", "help:research", "list", "help:knowledge", "cyb:modes"]) {
     assert.ok(tools.some(button => button.callback_data === action));
@@ -2297,4 +2297,134 @@ test("time-first prompt asks for a task and requires confirmation before schedul
   assert.match(draft.reply_markup.inline_keyboard[0][0].callback_data,/sec:alarm/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND due_at IS NOT NULL").get().n,0);
   assert.match((await send("Напомни завтра купить корм в 12")).text,/напомню: купить корм\n12\.12\.2026, 12:00/);
+});
+
+test("agenda checks durations, future periods and ownership without moving reminders",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Напомни сегодня в 13:00 встреча на 45 минут");
+  await send("Напомни сегодня в 13:30 звонок");
+  await send("Напомни завтра в 10:00 поставка");
+  await send("Напомни сегодня в 13:10 личное",12);
+  const plan=await send("/plan");
+  assert.match(plan,/пересечения/);
+  assert.doesNotMatch(plan,/личное|поставка/);
+  assert.match(await send("План на неделю"),/поставка/);
+  assert.doesNotMatch(await send("/plan",12),/пересечения|встреча/);
+});
+test("profile history is opt-in, private and forgotten with its field",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Запомни проект: сад");
+  await send("Запомни проект: лес");
+  await send("Включи историю профиля");
+  await send("Запомни проект: речка");
+  assert.match(await send("/history"),/лес/);
+  assert.doesNotMatch(await send("/history"),/сад/);
+  assert.doesNotMatch(await send("/history",12),/лес/);
+  await send("Забудь проект");
+  assert.doesNotMatch(await send("/history"),/лес/);
+  await send("Отключи историю профиля");
+  assert.equal((await personalityStore(f.env.DB).read(11)).historySettings,undefined);
+});
+
+test("comparison only includes the owner's confirmed documents and exports replies as plain text",async t=>{
+  const f=fixture(t);
+  const add=f.sqlite.prepare("INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at) VALUES (?,?,?,'document','doc',?,?,?)");
+  for(const [id,owner,body,state] of [[1,11,"Цена 10\nДоставка","saved"],[2,11,"Цена 12\nДоставка","saved"],[3,12,"чужое","saved"],[4,11,"черновик","draft"]])
+    add.run(String(id),owner,id,body,state,f.time);
+  const result=(await f.sendMessage(11,"/compare"))[0].body.text;
+  assert.match(result,/Цена 10[\s\S]*Цена 12/);
+  assert.doesNotMatch(result,/чужое|черновик|Доставка/);
+  const reply=await f.sendMessage(11,"/txt",{reply_to_message:{from:{is_bot:true},chat:{id:11},text:"Итог"}});
+  assert.equal(await reply[0].body.document.text(),"Итог");
+});
+test("feed settings do not call providers until requested; private chat and outage fallback",async t=>{
+  const f=fixture(t);
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async()=>{calls++; throw Error("offline");});
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Лента: погода Пластун; новости пасека");
+  await send("Утренний план");
+  await send("/feed",12);
+  assert.equal(calls,0);
+  await send("Включи утреннюю ленту");
+  assert.match(await send("Утренний план"),/Источник временно недоступен/);
+  assert.equal(calls,2);
+  await send("Удали ленту");
+  assert.equal((await personalityStore(f.env.DB).read(11)).feed,undefined);
+});
+test("opt-in visual check retries one mismatch and sends one actual photo",async t=>{
+  const f=fixture(t);
+  let images=0,checks=0;
+  f.env.AI={run:async model=>model.endsWith("schnell")?(images++,{image:"/9j/2Q=="}):{response:++checks===1?"MISMATCH":"MATCH"}};
+  const calls=await f.sendMessage(11,"Нарисуй с проверкой французского бульдога");
+  assert.equal(images,2);assert.equal(checks,2);
+  assert.equal(calls.filter(c=>c.method==="sendPhoto").length,1);
+});
+
+test("orders isolate owners, repeated callbacks and payments from cash",async t=>{
+  const f=fixture(t);
+  const card=(await f.sendMessage(11,"Заказ Север: 30 яиц за 600"))[0].body;
+  const [pay,done]=card.reply_markup.inline_keyboard[0];
+  const click=async (id,b)=>(await f.click(id,b.callback_data)).at(-1).body.text;
+  assert.match(await click(12,pay),/недоступен/);
+  await click(11,pay);await click(11,pay);
+  assert.match(await click(11,done),/оплачен · выдан/);
+  assert.doesNotMatch((await f.sendMessage(12,"/orders"))[0].body.text,/оплачен/);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text,/Доходы — 0/);
+});
+test("farm uses latest count and confirmed production without duplicating journal",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body;
+  await send("Поголовье куры 19");await send("Поголовье куры 20");
+  await send("Ферма: собрал 15 яиц");
+  await send("Ферма: собрал 3 яйца");
+  const extra=await send("Ферма: собрал 10 яиц");
+  await f.click(11,extra.reply_markup.inline_keyboard[0][0].callback_data);
+  const report=await send("/farm");
+  assert.match(report.text,/куры — 20[\s\S]*яйца — 18/);
+});
+test("CSV escapes formulas and excludes foreign transactions",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Расход 150 =SUM(A1)");
+  await f.sendMessage(12,"Расход 100 секрет");
+  const csv=await (await f.sendMessage(11,"/csv"))[0].body.document.text();
+  assert.match(csv,/'=sum/);assert.doesNotMatch(csv,/секрет/);
+});
+test("explicit pilot group polls never query private data",async t=>{
+  const f=fixture(t);
+  const msg={chat:{type:"group",id:-100},entities:[{type:"mention",offset:0,length:13}]};
+  const calls=await f.sendMessage(11,"@robotcyb_bot Опрос: Когда?; Сейчас; Завтра",msg);
+  assert.equal(calls[0].method,"sendPoll");assert.equal(calls[0].body.is_anonymous,true);
+  assert.match((await f.sendMessage(11,"@robotcyb_bot /farm",msg))[0].body.text,/личных/);
+});
+
+test("supplier draft and translation only use explicit input",async t=>{
+  const f=fixture(t), inputs=[];
+  f.env.AI={run:async (_,data)=>{inputs.push(data.messages);return {response:"您好！"}}};
+  assert.match((await f.sendMessage(11,"/agents"))[0].body.text,/Рабочие инструменты/);
+  const letter=await f.sendMessage(11,"Запрос поставщику на китайском: 20 мешков");
+  assert.equal(letter.length,1);assert.match(letter[0].body.text,/не отправлен/);
+  assert.equal(inputs[0][1].content,"20 мешков");
+  await f.sendMessage(11,"/translate en",{reply_to_message:f.message(11,"Когда?")});
+  assert.equal(inputs[1][1].content,"Когда?");
+  assert.equal(inputs[1].length,2);
+  assert.match((await f.sendMessage(11,"Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990"))[0].body.text,/Юг дешевле/);
+});
+test("100 private order lists during scheduler run remain isolated",async t=>{
+  const f=fixture(t),pending=[],ids=Array.from({length:100},(_,i)=>i+1000);
+  f.env.PILOT_USER_IDS=ids.join(",");
+  const run=(id,text)=>handleUpdate({message:f.message(id,text)},f.env,async (_,body)=>{
+    assert.equal(body.chat_id,id);
+    if(text==="/orders") {
+      assert.deepEqual(body.text.match(/user\d+/g),["user"+id]);
+      pending.push(id);
+    }
+  },f.time);
+  await Promise.all(ids.map(id=>run(id,"Заказ user"+id+": 30 яиц за 600")));
+  let scheduled;
+  worker.scheduled({cron:"* * * * *",scheduledTime:f.time},f.env,{waitUntil(p){scheduled=p;}});
+  await Promise.all([scheduled,...ids.map(id=>run(id,"/orders"))]);
+  assert.equal(new Set(pending).size,100);
 });

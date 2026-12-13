@@ -16,7 +16,7 @@ export function homeButtons(language, ai, oracleUrl) {
   const l = labels[languageOf(language)];
   return [
     [...(ai ? [button(l[0],"mode:chat")] : []), button(l[1],"mode:tasks")],
-    [button(l[2],"hub:tools"), button(l[3],"cyb:settings")],
+    [button(({ru:"Память",en:"Memory",zh:"记忆"})[languageOf(language)],"personal:show"),button(l[2],"hub:tools"), button(l[3],"cyb:settings")],
     ...(oracleUrl ? [[{text: "👁 " + ({ru:"Око",en:"Oracle",zh:"预言"}[languageOf(language)]), web_app:{url:oracleUrl}},button("📖 /eyes","eye:journal")]] : []),
   ];
 }
@@ -54,7 +54,7 @@ export async function hub(action, db, owner, render, now, language) {
     [button(l[12],"hub:feedback"),button(l[13],"hub:language")],
     [button("📋 /cases","list"),button("PRO","hub:pro")],back,
   ]);
-  if (action === "business") return render("/contacts · /projects · /progress · /insights · /brief · /business · /waiting · /watches · /subscriptions", [back]);
+  if (action === "business") return render("/farm · /orders · /csv · /plan · /contacts · /projects · /progress · /insights · /brief · /business · /waiting · /watches · /subscriptions", [back]);
   if (action === "invite") {
     if (!p.invite) {
       await store.set(owner,"invite",crypto.randomUUID().replaceAll("-",""),now);

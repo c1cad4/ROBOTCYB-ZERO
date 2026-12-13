@@ -1,3 +1,5 @@
+import { readFeed } from "./workbench.js";
+import { agenda } from "./agenda.js";
 import { calendarDelivery } from "./life.js";
 import { projectReport } from "./project-clock.js";
 import { insights, insightRequest } from "./insights.js";
@@ -68,6 +70,8 @@ async function digest(db, owner, now, zone, label) {
   if (profile.briefHints && !profile.memoryPaused) {
     try {
       const hints = await insights(db,owner,now);
+      const conflicts=await agenda(db,owner,now,1,true);
+      if(conflicts) hints.unshift(conflicts);
       if (hints.length) lines.push("Подсказки · /insights",...hints);
     } catch { console.warn("brief_hints_unavailable"); }
   }
@@ -76,6 +80,13 @@ async function digest(db, owner, now, zone, label) {
       const report=await projectReport(db,owner,now,zone,true);
       if (report) lines.push(report);
     } catch { console.warn("project_report_unavailable"); }
+  }
+  if (label===morning && profile.morningFeed && profile.feed?.length && !profile.memoryPaused) {
+    try {
+      const feed=await readFeed(profile.feed,true);
+      if (lines.join("\n").length+feed.length<3800) lines.push("Лента · /feed",feed);
+      else lines.push("Лента — /feed");
+    } catch { lines.push("Лента временно недоступна."); }
   }
   lines.push("Расписание — /brief");
   return lines.join("\n").slice(0,4000);

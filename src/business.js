@@ -32,7 +32,7 @@ export async function undoEntry(db, owner, id, render) {
   return render(result.meta.changes ? "Операция отменена." : "Активная операция не найдена.");
 }
 
-function suppliers(input) {
+export function suppliers(input) {
   const delivery = /доставка/iu.test(input);
   const offers = input.split(/[;\n]/u).map(part => {
     const match = /^(.{1,60}?)\s+(\d{1,7}(?:[.,]\d{1,2})?)\s*(кг|шт|л)\s+за\s+(\d{1,9}(?:[.,]\d{1,2})?)\s*₽?(?:\s*[, +]+доставка\s+(\d{1,9}(?:[.,]\d{1,2})?)\s*₽?)?$/iu.exec(part.trim());

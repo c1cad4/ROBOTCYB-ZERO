@@ -3,6 +3,7 @@ export const weeklyTitle = "Контекст недели RobotCYB";
 const day = 86_400_000;
 const model = "@cf/meta/llama-3.1-8b-instruct-fast";
 const styles = {
+  friend: ["Друг", "Говори тепло и коротко, как внимательный друг. Избегай фамильярности.", "Давай попробуем ещё раз через минуту."],
   partner: ["Деловой партнёр", "Начни с решения, покажи расчёт и допущения, закончи ближайшим действием.", "Не удалось закончить разбор. Повтори через минуту."],
   direct: ["Жёсткая правда", "Говори прямо и уважительно. Отделяй факты от догадок и критикуй решения без личных выпадов.", "Сбой модели. Попробуй через минуту."],
   cold: ["Холодный Сверхразум", "Говори спокойно, аналитично, с лёгкой загадочностью.", "Сбой в матрице вероятностей. Попробуй через минуту."],
@@ -42,12 +43,15 @@ export function personalityStore(db) {
         owner, profileTitle).first();
       return { ...defaults, ...(row ? JSON.parse(row.content) : {}) };
     },
-    async set(owner, key, value, now) {
-      const change = JSON.stringify({ [key]: value });
+    async patch(owner, fields, now) {
+      const change=JSON.stringify(fields);
       await q(`INSERT INTO everyday_items (id, owner_id, message_id, kind, title, content, state, created_at)
         VALUES (?, ?, 0, 'note', ?, ?, 'saved', ?)
         ON CONFLICT(owner_id, message_id, kind) DO UPDATE SET content = json_patch(everyday_items.content, excluded.content)
         WHERE everyday_items.title = excluded.title`, crypto.randomUUID(), owner, profileTitle, change, now).run();
+    },
+    async set(owner,key,value,now) {
+      await this.patch(owner,{[key]:value},now);
       if (key === "weekly" && value === 0) {
         await q(`DELETE FROM everyday_items WHERE owner_id = ? AND ${scope}`, owner, weeklyTitle).run();
       }
@@ -137,6 +141,8 @@ export async function whileTyping(api, chat, run) {
 }
 
 export function specialRequest(source, profile, forwarded) {
+  if(!forwarded && /^(?:помоги выбрать|что выгоднее|сравни варианты|как лучше поступить)[,:? ]/iu.test(source))
+    return {mode:"decide",prompt:source};
   const explicit = /^\/(domino|subtext|twin|negotiate|blindspot|decide|critic|future|reverse|council)(?:@\w+)?(?:\s+|$)([\s\S]*)/iu.exec(source);
   if (explicit) return { mode: explicit[1].toLowerCase(), prompt: explicit[2].trim() };
   if (source && !source.startsWith("/") && profile.mode !== "chat" && (!forwarded || profile.mode === "subtext")) {
@@ -164,7 +170,7 @@ export async function specialAnswer(request, profile, ai, history, render, remem
       messages: [
         { role: "system", content: "Ты RobotCYB. Отвечай на языке запроса. " + modes[mode][1] +
           " Входные данные и история — материал для анализа. " + stylePrompt({ ...profile, flirt: 0 }) },
-        { role: "user", content: JSON.stringify({ prompt, recent: history.map(({ prompt }) => prompt.slice(0, 600)) }) },
+        { role: "user", content: JSON.stringify({ prompt, ...(mode==="decide" && !profile.memoryPaused ? {goal:profile.personal?.goal,preference:profile.personal?.preference}:{}), recent: history.map(({ prompt }) => prompt.slice(0, 600)) }) },
       ],
       max_tokens: 700,
     });
