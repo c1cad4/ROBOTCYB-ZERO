@@ -1871,3 +1871,47 @@ test("insights only surface older saved cases for this owner",async t=>{
   assert.doesNotMatch((await f.sendMessage(11,"Как изменились расходы?"))[0].body.text,/пасека/);
   assert.doesNotMatch(reply,/чужое|черновик|новое/);
 });
+
+test("meeting preview, private confirmation, item completion, replay and reopening", async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  const click=async (data,id=11)=>(await f.click(id,data)).at(-1).body;
+  const action=(body,i=0)=>body.reply_markup.inline_keyboard[i][0].callback_data;
+  const input="Проект Пасека: Решили взять два улья; Иван пришлёт цену завтра; Нужно уточнить адрес; Дата пока не подтверждена.";
+  const draft=await send(input);
+  assert.match(draft.text,/Решение.*два улья[\s\S]*Обещание.*цену[\s\S]*Задача.*адрес[\s\S]*Уточнить.*пока не/);
+  assert.match(draft.text,/Черновик ответа/);
+  assert.match((await send("/projects")).text,/Здесь пока нет протоколов/);
+  assert.match((await click(action(draft),12)).text,/недоступен/);
+  const saved=await click(action(draft));
+  assert.match(saved.text,/0\/3/);
+  const done=action(saved);
+  assert.match((await click(done,12)).text,/недоступен/);
+  const first=await click(done);
+  assert.match((await click(done)).text,/1\/3/);
+  assert.match((await click(action(draft))).text,/1\/3/);
+  assert.doesNotMatch((await send("Покажи проект пасека")).text,/Иван/);
+  assert.match((await click(action(first))).text,/0\/3/);
+  assert.match((await send("Покажи проект пасека",12)).text,/не найден/);
+  await click(action(await send("Проект Пасека: Надо проверить крышу")));
+  const project=await send("Дела проекта Пасека");
+  assert.match(project.text,/крышу/);
+  assert.match(project.text,/Иван/);
+  assert.equal(project.reply_markup.inline_keyboard.length,2);
+});
+
+test("meeting reply handles uncertainty, cancellation, stale drafts and quoted commands",async t=>{
+  const f=fixture(t);
+  const reply=async()=> (await f.sendMessage(11,"Разбери переговоры",{reply_to_message:{chat:{id:11},text:"Не договорились о цене. Доставка в пятницу?"}}))[0].body;
+  const draft=await reply();
+  assert.doesNotMatch(draft.text,/Решение/);
+  const [save,cancel]=draft.reply_markup.inline_keyboard[0];
+  await f.click(11,cancel.callback_data);
+  assert.match((await f.click(11,save.callback_data)).at(-1).body.text,/недоступен/);
+  const old=await reply();
+  const {expireMeetingDrafts}=await import("../src/secretary.js");
+  await expireMeetingDrafts(f.env.DB,f.time+86400000);
+  assert.match((await f.click(11,old.reply_markup.inline_keyboard[0][0].callback_data)).at(-1).body.text,/недоступен/);
+  await f.sendMessage(11,"Проект Ферма: Надо заказать корм",{forward_origin:{type:"user"}});
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Протокол RobotCYB'").get().n,0);
+});

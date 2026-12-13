@@ -1,3 +1,4 @@
+import { secretary, secretaryAction, expireMeetingDrafts } from "./secretary.js";
 import { homeButtons, hub, registerInvite, reserveChat } from "./growth.js";
 import { watchRequest, stopWatch, checkWatches } from "./watch.js";
 import { businessReply, undoEntry } from "./business.js";
@@ -253,6 +254,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   // Never dereference a missing message, leak data into inline messages or throw 503.
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
+  if (query.data?.startsWith("sec:")) return secretaryAction(env.DB,query.from.id,query.data,now,render);
   const homeRow = [button(t.home, "home")];
   if (/^initiative:(daily|weekly|off)$/u.test(query.data)) {
     return configureCheck(env.DB, query.from.id, query.data.slice(11), render, now);
@@ -535,6 +537,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if (question && !message.forward_date && await secretary(env.DB,message,question,now,render) !== false) return;
   if (question && !message.forward_date && !message.reply_to_message &&
       /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|идея|работа|проект|цель|следующий шаг|прогресс|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
     return personalMemory(env.DB, message.from.id, question, render, now);
@@ -1140,6 +1143,7 @@ export default {
     if (!minute || new Date(now).getUTCMinutes() === 0) {
       const cases = caseStore(env.DB);
       track("drafts", cases.purgeDrafts(now));
+      track("meetingDrafts", expireMeetingDrafts(env.DB,now));
       track("expired_requests", cases.purgeExpiredDeletionRequests(now));
     }
     ctx.waitUntil(Promise.allSettled(jobs).then(results => {

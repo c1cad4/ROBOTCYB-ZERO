@@ -53,7 +53,7 @@ export async function hub(action, db, owner, render, now, language) {
     [button(l[12],"hub:feedback"),button(l[13],"hub:language")],
     [button("📋 /cases","list"),button("PRO","hub:pro")],back,
   ]);
-  if (action === "business") return render("/insights · /brief · /business · /waiting · /watches · /subscriptions", [back]);
+  if (action === "business") return render("/projects · /insights · /brief · /business · /waiting · /watches · /subscriptions", [back]);
   if (action === "invite") {
     if (!p.invite) {
       await store.set(owner,"invite",crypto.randomUUID().replaceAll("-",""),now);

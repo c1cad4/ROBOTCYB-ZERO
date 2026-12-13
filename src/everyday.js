@@ -265,7 +265,7 @@ export function everydayStore(db) {
         .map(searchWord).slice(0, 8);
       if (!words.length) return [];
       const rows = (await q(`SELECT id, title, content, kind, created_at FROM everyday_items
-        WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal') AND title NOT IN (?, ?, ?, ?, ?, 'Учёт RobotCYB', 'Мониторинг RobotCYB')
+        WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal') AND title NOT IN (?, ?, ?, ?, ?, 'Учёт RobotCYB', 'Мониторинг RobotCYB', 'Протокол RobotCYB')
         ORDER BY created_at DESC LIMIT 100`, owner, momentTitle, profileTitle, weeklyTitle, followupSenderTitle, oracleTitle).all()).results;
       return rows.map((row) => {
         const source = (row.title + "\n" + row.content).toLowerCase();
