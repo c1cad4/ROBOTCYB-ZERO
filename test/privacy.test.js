@@ -1836,3 +1836,38 @@ test("focus includes recurring work and private next step only for current goal"
   await send("Запомни цель: пасека");
   assert.doesNotMatch(await send("Итоги дня"),/саженцы/);
 });
+
+test("insights compare confirmed cash windows, recognise cadence and respect private opt-in",async t=>{
+  const f=fixture(t);
+  const send=async (text,days=0,id=11)=>(await f.sendMessage(id,text,{},f.time-days*86400000))[0].body;
+  for(const days of [20,13,6]) await send("Купил 40 кг пшеницы за 1350, запиши",days);
+  await send("Расход 150 доставка");
+  await send("Доход 2000 яйца");
+  const extra=await send("Расход 500 тест");
+  await f.click(11,extra.reply_markup.inline_keyboard[0][0].callback_data);
+  const hints=(await send("Что я упускаю?")).text;
+  assert.match(hints,/Больше на 150 ₽/);
+  assert.match(hints,/Три покупки.*пшеницы.*7 дн/);
+  assert.doesNotMatch((await send("/insights",0,12)).text,/пшеницы|150 ₽/);
+  assert.doesNotMatch((await send("Итоги дня")).text,/Три покупки/);
+  await send("Включи подсказки");
+  assert.match((await send("Итоги дня")).text,/Три покупки/);
+  await f.click(11,"personal:pause");
+  assert.doesNotMatch((await send("Итоги дня")).text,/Три покупки/);
+  assert.match((await send("/insights")).text,/паузе/);
+  await f.click(11,"personal:resume");
+  await send("Выключи подсказки");
+  assert.doesNotMatch((await send("План на день")).text,/Три покупки/);
+});
+
+test("insights only surface older saved cases for this owner",async t=>{
+  const f=fixture(t);
+  const save=f.sqlite.prepare("INSERT INTO cases VALUES(?,?,?,?,?,?,?,?)");
+  for(const [id,owner,state,age] of [["пасека",11,"saved",8],["чужое",12,"saved",10],["черновик",11,"draft",7],["новое",11,"saved",1]]) {
+    save.run(id,owner,age,id,"текст",state,0,f.time-age*86400000);
+  }
+  const reply=(await f.sendMessage(11,"Что я забыл?"))[0].body.text;
+  assert.match(reply,/пасека.*8 дн/);
+  assert.doesNotMatch((await f.sendMessage(11,"Как изменились расходы?"))[0].body.text,/пасека/);
+  assert.doesNotMatch(reply,/чужое|черновик|новое/);
+});

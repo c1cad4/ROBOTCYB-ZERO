@@ -1,3 +1,4 @@
+import { insights, insightRequest } from "./insights.js";
 import { everydayStore, parseReminder, reminderDayEnd } from "./everyday.js";
 import { followupTitle } from "./followups.js";
 import { personalityStore } from "./personality.js";
@@ -62,12 +63,19 @@ async function digest(db, owner, now, zone, label) {
       .bind(owner, start, end).first();
     lines.push("Записей в журнале за день — " + totals.n, "Что удалось сегодня? Напиши «Прогресс: …».");
   }
+  if (profile.briefHints && !profile.memoryPaused) {
+    try {
+      const hints = await insights(db,owner,now);
+      if (hints.length) lines.push("Подсказки · /insights",...hints);
+    } catch { console.warn("brief_hints_unavailable"); }
+  }
   lines.push("Расписание — /brief");
   return lines.join("\n");
 }
 
 export async function planRequest(db, message, text, now, render) {
   const owner = message.from.id;
+  if (await insightRequest(db,owner,text,now,render) !== false) return true;
   const items = everydayStore(db);
   if (/^(?:\/brief|мои сводки|расписание сводок)$/iu.test(text)) {
     const { results } = await db.prepare(`SELECT id, content, due_at, timezone FROM everyday_items
