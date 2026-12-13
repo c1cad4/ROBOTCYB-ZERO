@@ -1431,3 +1431,47 @@ test("reply to a photo reuses the image and the new question", async (t) => {
   });
   assert.match(reply.body.text, /Синий диван/);
 });
+
+test("routine delivery reschedules once, supports cancellation and one-time capsules", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Напомни каждый день в 10:01 проверить насос");
+  await f.sendMessage(11, "Каждую пятницу в 10:01 проверить корм");
+  await f.sendMessage(11, "Капсула через 1 минуту письмо");
+  await f.sendMessage(11, "Утренний план в 10:01");
+  const delivered = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    delivered.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  });
+  async function tick(time) {
+    const jobs = [];
+    worker.scheduled({ cron: "* * * * *", scheduledTime: time }, f.env, { waitUntil: job => jobs.push(job) });
+    await Promise.all(jobs);
+  }
+  const due = f.time + 60000;
+  await tick(due);
+  await tick(due);
+  assert.equal(delivered.length, 4);
+  assert.ok(delivered.some(x => x.text.includes("Письмо из прошлого")));
+  const cancel = delivered.find(x => x.text.includes("насос")).reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12, cancel, due);
+  await tick(due + 86400000);
+  assert.equal(delivered.length, 6);
+  await f.click(11, cancel, due + 86400000);
+  await tick(due + 7 * 86400000);
+  assert.equal(delivered.length, 8);
+  assert.equal(delivered.filter(x => x.text.includes("корм")).length, 2);
+});
+
+test("goal progress belongs to the current goal and respects profile pause", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Запомни цель: открыть пасеку");
+  await f.sendMessage(11, "Прогресс: купил ульи");
+  const summary = async id => (await f.sendMessage(id, "Вечерние итоги"))[0].body.text;
+  assert.match(await summary(11), /купил ульи/);
+  assert.doesNotMatch(await summary(12), /купил ульи/);
+  await f.click(11, "personal:pause");
+  assert.doesNotMatch(await summary(11), /купил ульи/);
+  await f.sendMessage(11, "Запомни цель: новый сад");
+  assert.equal((await personalityStore(f.env.DB).read(11)).personal.progress, undefined);
+});

@@ -1,3 +1,4 @@
+import { planRequest, routineDelivery } from "./routines.js";
 import { voiceReply, documentReply } from "./media-replies.js";
 import { personalMemory, memoryContext } from "./personal-memory.js";
 import { ownerReport } from "./admin.js";
@@ -511,7 +512,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const listButton = [[button(t.continue, "list")]];
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && !message.forward_date && !message.reply_to_message &&
-      /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|работа|проект|цель|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
+      /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|работа|проект|цель|прогресс|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
     return personalMemory(env.DB, message.from.id, question, render, now);
   }
   if (question && /^(?:озвучь(?: ответ)?|\/voice(?:_xai)?)$/iu.test(question)) {
@@ -597,6 +598,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin) {
+    if (!message.forward_date && await planRequest(env.DB, message, source, now, render) !== false) return;
     const subscription = await subscriptionReply(source, message.reply_to_message?.text ?? "", env, message.from.id);
     if (subscription !== null) return render(subscription);
     const market = await marketReply(source, env);
@@ -916,11 +918,16 @@ async function deliverReminders(env, now) {
   await Promise.allSettled(due.map(async (item) => {
     if (!allowed.includes(String(item.owner_id)) || !await items.claim(item.id, now)) return;
     try {
+      const routine = await routineDelivery(env.DB, item, now);
       await send("sendMessage", {
-        chat_id: item.owner_id, text: "🔔 " + item.content,
+        chat_id: item.owner_id, text: routine?.text ?? "🔔 " + item.content,
+        ...(routine?.next ? { reply_markup: { inline_keyboard: [[button("Отключить серию", "stopreminder:" + item.id)]] } } : {}),
         ...(item.title === followupTitle ? { reply_markup: { inline_keyboard: [[button("Составить сообщение", `watchdraft:${item.id}`), button("Ответ получен", `watchclose:${item.id}`)]] } } : item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
       });
-      await items.sent(item.id, now);
+      if (routine?.next) {
+        await env.DB.prepare(`UPDATE everyday_items SET due_at = ?, lease_until = NULL, repeats_left = 0
+          WHERE id = ? AND state = 'saved' AND lease_until = ?`).bind(routine.next, item.id, now + 300000).run();
+      } else await items.sent(item.id, now);
     } catch (error) {
       const rateLimited = Number.isSafeInteger(error.retryAfter);
       if (rateLimited) await items.defer(item.id, now, now + Math.max(1000, error.retryAfter * 1000));

@@ -5,6 +5,7 @@ const fields = {
   work: "работа",
   project: "проект",
   goal: "цель",
+  progress: "прогресс",
   habit: "привычка",
   preference: "предпочтение",
 };
@@ -24,14 +25,14 @@ export function memoryContext(profile) {
 
 export async function personalMemory(db, owner, text, render, now) {
   const store = personalityStore(db);
-  const match = /^(запомни|забудь)\s+(имя|работа|проект|цель|привычка|предпочтение)\s*(?::\s*([\s\S]*))?$/iu.exec(text);
+  const match = /^(запомни|забудь)\s+(имя|работа|проект|цель|прогресс|привычка|предпочтение)\s*(?::\s*([\s\S]*))?$/iu.exec(text);
   if (match) {
     const key = Object.keys(fields).find(id => fields[id] === match[2].toLowerCase());
     const remove = match[1].toLowerCase() === "забудь";
     const value = match[3]?.trim();
     if (remove && match[3] !== undefined) return render("Для удаления поля напиши «Забудь " + fields[key] + "».");
     if (!remove && (!value || value.length > 240)) return render("Напиши до 240 символов после двоеточия. Например, «Запомни цель: открыть пасеку».");
-    await store.set(owner, "personal", { [key]: remove ? null : value }, now);
+    await store.set(owner, "personal", { [key]: remove ? null : value, ...(key === "goal" ? { progress: null } : {}) }, now);
   } else if (text === "pause" || text === "resume") {
     await store.set(owner, "memoryPaused", text === "pause", now);
   }
