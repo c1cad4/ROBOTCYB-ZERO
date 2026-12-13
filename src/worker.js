@@ -1,3 +1,5 @@
+import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
+import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { inlineDemo, publicDemo } from "./demo.js";
@@ -204,7 +206,7 @@ function modes(t) {
     [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
 }
 
-async function showHome(dialogs, owner, render, t, aiAvailable) {
+async function showHome(dialogs, owner, render, t, aiAvailable, oracleUrl) {
   const active = aiAvailable && await dialogs.active(owner);
   const previous = aiAvailable && (active || await dialogs.latest(owner));
   const rows = [
@@ -214,6 +216,7 @@ async function showHome(dialogs, owner, render, t, aiAvailable) {
     ] : []),
     [button(t.taskMode, "mode:tasks"), button(t.recent, "list")],
     [button(t.knowledge, "help:knowledge"), button(t === copy.ru ? "Режимы" : "Modes", "cyb:modes")],
+    ...(oracleUrl ? [[{text:"👁 Спросить Око", web_app:{url:oracleUrl}},button("Мои прогнозы","eye:journal")]] : []),
   ];
   return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
 }
@@ -247,12 +250,14 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   const homeRow = [button(t.home, "home")];
+  if (query.data === "eye:journal") return oracleJournal(env,query.from.id,render);
+  if (query.data?.startsWith("eye:")) return oracleCallback(query.data,env,query.from.id,now,render);
   if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
   switch (query.data) {
     case "help:try":
       return render(t.tryExample);
     case "home":
-      return showHome(dialogs, query.from.id, render, t, Boolean(env.AI));
+      return showHome(dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
     case "help:ideas":
       return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
     case "help:research":
@@ -497,6 +502,18 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
+  const question = !message.forward_origin && (message.text ?? "").trim();
+  const eye = typeof question === "string" && /^\/eye(?:@\w+)?(?:\s+|$)([\s\S]*)$/iu.exec(question);
+  const isEyeReply = question && message.reply_to_message?.from?.is_bot && message.reply_to_message.text === oraclePrompt;
+  if (isEyeReply || (eye && env.ORACLE_URL)) {
+    const prompt = isEyeReply ? question : eye[1].trim();
+    if (prompt) {
+      return whileTyping(api,message.from.id,async () => renderOracle(env,message.from.id,
+        await askOracle(env,message.from.id,message.message_id,prompt,now),now,render));
+    }
+    await render("Око Вероятности",[[{text:"👁 Открыть Око",web_app:{url:env.ORACLE_URL}},button("Мои прогнозы","eye:journal")]]);
+    return api("sendMessage",{chat_id:message.chat.id,text:oraclePrompt,reply_markup:{force_reply:true}});
+  }
   const image = await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
     const purchase = parsePurchase(candidate);
     if (!purchase) return false;
@@ -710,11 +727,14 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const command = source.split(/[\s@]/u, 1)[0].toLowerCase();
     switch (command) {
       case "/start":
+        if (env.ORACLE_URL && /^\/start(?:@\w+)?\s+eye$/iu.test(source)) {
+          return render("Око Вероятности",[[{text:"👁 Открыть Око",web_app:{url:env.ORACLE_URL}}]]);
+        }
         if (env.AI) await dialogs.ensureFirst(message.from.id, t.chatTitle, now);
         return render(t.hello, [[button(t.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
-        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI));
+        return showHome(dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -774,6 +794,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return render("Hack RobotCYB · восстанови связь с полевым модулем.", [[{
           text: "Открыть терминал", web_app: { url: env.TERMINAL_APP_URL },
         }]]);
+      case "/eyes":
+        return oracleJournal(env,owner,render);
       case "/waiting":
       case "/received":
         return showFollowups(env.DB, owner, now, render);
@@ -956,7 +978,8 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const onStaging = url.origin === new URL(terminalUrl).origin;
-    const terminal = onStaging && request.method === "GET" && terminalResponse(path);
+    if (onStaging && path === "/oracle/api") return oracleApi(request,env,pilotAllowlist(env),Date.now());
+    const terminal = onStaging && request.method === "GET" && (terminalResponse(path) || oracleAppResponse(path));
     if (terminal) return terminal;
     if (path === "/health" && request.method === "GET") return new Response("ok");
     if (path !== "/telegram") return new Response(null, { status: 404 });
@@ -977,7 +1000,7 @@ export default {
       const now = Date.now();
       const queued = mediaUpdate(update, pilotAllowlist(env));
       if (queued) await acceptMedia(env, queued, ctx, now);
-      else await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl } : env, undefined, now);
+      else await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl, ORACLE_URL: url.origin + "/oracle" } : env, undefined, now);
       return new Response("ok");
     } catch (error) {
       const headers = Number.isSafeInteger(error.retryAfter) ? { "Retry-After": String(error.retryAfter) } : {};
@@ -992,6 +1015,7 @@ export default {
       }
       ctx.waitUntil(Promise.all([
         deliverReminders(env, event.scheduledTime),
+        deliverOracleChecks(env,event.scheduledTime,telegram(env.TELEGRAM_BOT_TOKEN),pilotAllowlist(env)),
         drainMedia(env, event.scheduledTime),
         ...(event.scheduledTime % 300_000 < 60_000
           ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env))]

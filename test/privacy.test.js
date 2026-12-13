@@ -1242,3 +1242,46 @@ test("terminal assets are public while the Telegram launch button is staging-onl
   const launch = (await f.sendMessage(11, "/terminal")).at(-1).body.reply_markup.inline_keyboard[0][0];
   assert.equal(launch.web_app.url, base + "/terminal");
 });
+
+test("Oracle shares a private journal between Mini App and Telegram and checks outcomes", async (t) => {
+  const { createHmac } = await import("node:crypto");
+  const { deliverOracleChecks, oracleApi } = await import("../src/oracle.js");
+  const f = fixture(t);
+  const base = "https://robotcyb-zero-staging.dmitry-suh.workers.dev";
+  f.env.ORACLE_URL = base + "/oracle";
+  f.env.AI = { run: async () => ({ response: '{"verdict":"Скорее нет","reason":"Ты решил четыре задачи из пяти."}' }) };
+  const signed = (owner,stamp=f.time) => {
+    const user = JSON.stringify({ id:owner });
+    const date = Math.floor(stamp/1000);
+    const key = createHmac("sha256","WebAppData").update(f.env.TELEGRAM_BOT_TOKEN).digest();
+    const hash = createHmac("sha256",key).update("auth_date="+date+"\nuser="+user).digest("hex");
+    return new URLSearchParams({user,auth_date:String(date),hash}).toString();
+  };
+  const rpc = (payload,initData=signed(11)) => oracleApi(new Request(base+"/oracle/api",{
+    method:"POST",body:JSON.stringify({initData,...payload}),
+  }),f.env,["11","12"],f.time);
+  assert.equal((await rpc({action:"list"},signed(11,f.time-3_700_000))).status,403);
+  assert.equal((await rpc({action:"list"},signed(11).replace("11","12"))).status,403);
+  const launch = (await f.sendMessage(11,"/eye")).find(x=>x.body.reply_markup?.inline_keyboard);
+  assert.equal(launch.body.reply_markup.inline_keyboard[0][0].web_app.url,base+"/oracle");
+  await f.sendMessage(11,"/eye Я завтра получу двойку? Решил четыре задачи из пяти.");
+  const {entries,check} = await (await rpc({action:"list"})).json();
+  assert.equal(entries[0].verdict,"Скорее нет");
+  assert.equal((await rpc({action:"schedule",id:entries[0].id,due:check.due},signed(12))).status,404);
+  assert.equal((await rpc({action:"schedule",id:entries[0].id,due:check.due})).status,200);
+  const sent=[];
+  const send=async(method,body)=>sent.push({method,body});
+  await deliverOracleChecks(f.env,check.due-1,send,["11"]);
+  await Promise.all([deliverOracleChecks(f.env,check.due,send,["11"]),deliverOracleChecks(f.env,check.due,send,["11"])]);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].body.text,/Пора проверить исход/u);
+  await f.click(11,sent[0].body.reply_markup.inline_keyboard[0][1].callback_data,check.due);
+  assert.equal((await (await rpc({action:"list"})).json()).entries[0].outcome,"n");
+  assert.equal((await (await rpc({action:"list"},signed(12))).json()).entries.length,0);
+  const payload={action:"ask",question:"Наудачу: повезёт завтра?",requestId:"abcdefabcdef"};
+  const a=await (await rpc(payload)).json();
+  const b=await (await rpc(payload)).json();
+  assert.equal(a.game,true);
+  assert.equal(a.id,b.id);
+  assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
+});

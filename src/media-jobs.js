@@ -1,3 +1,4 @@
+import { oraclePrompt } from "./oracle.js";
 import { getImageRequest, imageDocument, telegramPhoto } from "./images.js";
 
 const maxAttempts = 3;
@@ -23,6 +24,7 @@ export function mediaJobs(db) {
         ...(!file && !message.photo ? { text: message.text } : {}),
         ...(message.reply_to_message ? { reply_to_message: {
           from: { is_bot: message.reply_to_message.from?.is_bot },
+          text: message.reply_to_message.text === oraclePrompt ? oraclePrompt : undefined,
           caption: message.reply_to_message.caption?.slice(0, 1024),
           photo: message.reply_to_message.photo?.length ? [{}] : undefined,
         } } : {}),
