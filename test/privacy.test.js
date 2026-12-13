@@ -1290,6 +1290,9 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   assert.equal(advice.verdict,"Скорее да");
   assert.equal(advice.id,undefined);
   assert.match((await say("Угадай, сколько яиц собрали сегодня","000000000003")).reply,/догадка/u);
+  const reveal = await (await rpc({action:"chat",question:"На самом деле 15",requestId:"000000000008",
+    history:["Ты: Угадай, сколько яиц", "RobotCYB: Моя догадка — 16 яиц. Близко?"]})).json();
+  assert.match(reveal.reply,/Промах на 1/u);
   const forecast = await say("Поставщик ответит завтра до 12? Обычно отвечает утром.","000000000004");
   assert.equal(forecast.verdict,"Скорее да");
   assert.match(forecast.check.label,/12:00/u);

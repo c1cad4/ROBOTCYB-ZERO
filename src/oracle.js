@@ -142,6 +142,17 @@ async function converse(question, history, ai) {
   if (/^(?:а\s+)?мне\s+(?:написать|написать ему|написать ей)\s+перв(?:ым|ой)[?!.]*$/iu.test(question)) {
     return { question, verdict:"Скорее да", reason:"Если хочешь поговорить, начни с простого «Привет, как ты?»." };
   }
+  const revealed = /^(?:(?:на самом деле|было|собрали|нет)[,\s]+)?(\d{1,4})(?:\s+(?:яйцо|яйца|яиц))?[.!]?$/iu.exec(question);
+  const lastGuess = /^RobotCYB: Моя догадка — (\d+) яиц\. Близко\?$/u.exec(history.at(-1) ?? "");
+  if (revealed && lastGuess) {
+    const actual = Number(revealed[1]);
+    const guessed = Number(lastGuess[1]);
+    const distance = Math.abs(actual - guessed);
+    const reply = distance
+      ? `Око загадало ${guessed}, а вышло ${actual}. Промах на ${distance}.`
+      : `Точно в цель! И Око, и реальность показали ${actual}.`;
+    return { question, reply };
+  }
   if (/^угадай[,\s]+сколько\s+яиц/iu.test(question)) {
     const draw = new Uint32Array(1);
     crypto.getRandomValues(draw);
