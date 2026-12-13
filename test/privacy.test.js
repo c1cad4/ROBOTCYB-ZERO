@@ -1305,6 +1305,16 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   const reopened = await (await rpc({action:"list"})).json();
   assert.equal(reopened.entries.find(entry=>entry.id===forecast.id).check.due,forecast.check.due);
   assert.equal((await rpc({action:"schedule",id:forecast.id,due:proposal.check.due})).status,200);
+  const move = {action:"schedule",id:forecast.id,previous:proposal.check.due,localTime:"2026-12-13T10:12"};
+  const moved = (await (await rpc(move)).json()).entry;
+  assert.equal(moved.due,Date.UTC(2026,11,13,0,12));
+  assert.equal((await rpc(move)).status,200);
+  assert.equal((await rpc({action:"cancel",id:forecast.id,previous:proposal.check.due})).status,409);
+  assert.equal((await rpc({action:"unknown",id:forecast.id,previous:moved.due})).status,200);
+  assert.equal((await (await rpc({action:"list"})).json()).entries.find(entry=>entry.id===forecast.id).due,null);
+  assert.equal((await rpc({...move,previous:null})).status,200);
+  assert.equal((await rpc({action:"cancel",id:forecast.id,previous:moved.due})).status,200);
+  assert.equal((await (await rpc({action:"list"})).json()).completed,1);
   assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
 });
 

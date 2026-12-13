@@ -56,10 +56,15 @@ function store(db) {
         JSON.stringify(data), now, owner, oracleTitle, now - 3_600_000).run();
       return this.byMessage(owner, message);
     },
-    schedule(owner, id, due) {
-      return q(`UPDATE everyday_items SET due_at = ? WHERE ${common} AND id = ?
-       AND state = 'saved' AND due_at IS NULL AND json_extract(content,'$.outcome') IS NULL`,
-      due, owner, oracleTitle, id).run();
+    schedule(owner, id, due, now, previous = null) {
+      return q(`UPDATE everyday_items SET due_at = ?, state = 'saved', lease_until = NULL
+       WHERE ${common} AND id = ? AND due_at IS ? AND (lease_until IS NULL OR lease_until <= ?)
+       AND json_extract(content,'$.outcome') IS NULL`,
+      due, owner, oracleTitle, id, previous, now).run();
+    },
+    countCompleted(owner) {
+      return q(`SELECT COUNT(*) AS n FROM everyday_items WHERE ${common}
+        AND json_extract(content,'$.outcome') IS NOT NULL`,owner,oracleTitle).first();
     },
     outcome(owner, id, value) {
       return q(`UPDATE everyday_items SET content = json_set(content,'$.outcome',?), state = 'sent', lease_until = NULL
@@ -127,7 +132,8 @@ export async function askOracle(env, owner, message, question, now) {
   if ((await db.recent(owner,now)).n >= 12) return { error:"Око уже разобрало 12 вопросов за последний час. Попробуй позже." };
   const answer = await predict(question,env.AI);
   if (answer.blocked) return { question, ...answer };
-  return await db.save(owner,message,{ question, ...answer },now) ?? { error:"Попробуй ещё раз чуть позже." };
+  const saved = await db.save(owner,message,{ question, ...answer },now);
+  return saved ?? { error:"Попробуй ещё раз чуть позже." };
 }
 
 const checkCommand = /^(?:а\s+)?(?:проверь|проверим|напомни\s+проверить)\s+(.+)$/iu;
@@ -225,14 +231,15 @@ export async function oracleCallback(data,env,owner,now,render) {
   if (op === "at") {
     const due = Number(seconds) * 1000;
     if (!Number.isSafeInteger(due) || due <= now || due > now + 172_800_000) return render("Открой прогноз заново, чтобы выбрать актуальный срок.",[[callback("Открыть прогноз",`eye:view:${id}`)]]);
-    await db.schedule(owner,id,due);
+    await db.schedule(owner,id,due,now);
     const item = await db.get(owner,id);
     const zone = await everydayStore(env.DB).timezone(owner);
     return render(item?.due && !item.outcome ? "✓ Проверка запланирована на "+new Intl.DateTimeFormat("ru-RU",{timeZone:zone,dateStyle:"medium",timeStyle:"short"}).format(item.due)+" · "+zone :
       "Этот прогноз уже закрыт или недоступен.");
   }
   if (Object.hasOwn(outcomes,op)) await db.outcome(owner,id,op);
-  if (op === "u") return render("Оставил прогноз открытым. Он останется в /eyes.");
+  if (op === "u") return render("Исход пока открыт. В Оке можно выбрать новое время проверки.", env.ORACLE_URL
+    ? [[{text:"Открыть Око",web_app:{url:env.ORACLE_URL}}]] : []);
   const item = await db.get(owner,id);
   return item ? renderOracle(env,owner,item,now,(text,rows)=>render(item.question+"\n\n"+text,rows)) : render("Запись недоступна.");
 }
@@ -273,8 +280,8 @@ export async function oracleApi(request,env,allowed,now) {
   if (!owner || !allowed.includes(String(owner))) return json({error:"Открой приложение из лички с RobotCYB. Око пока доступно участникам пилота."},403);
   const db=store(env.DB);
   if (body.action === "list") {
-    const entries = await db.list(owner);
-    return json({ entries:await Promise.all(entries.map(async(entry)=>({
+    const [entries, completed] = await Promise.all([db.list(owner),db.countCompleted(owner)]);
+    return json({ completed:completed.n, entries:await Promise.all(entries.map(async(entry)=>({
       ...entry, check:!entry.due && !entry.outcome ? await proposedCheck(env.DB,owner,now,entry.question) : undefined,
     }))), check:await proposedCheck(env.DB,owner,now) });
   }
@@ -285,7 +292,6 @@ export async function oracleApi(request,env,allowed,now) {
     if (command) {
       const entry = idPattern.test(body.id ?? "") && await db.get(owner,body.id);
       if (!entry || entry.outcome) return json({question,reply:"Сначала задай прогноз, который хочешь проверить."});
-      if (entry.due) return json({entry,reply:"Этот прогноз уже ждёт проверки."});
       const requested = command[1];
       const inheritedDay = /сегодня|завтра/iu.exec(entry.question)?.[0];
       const source = inheritedDay && !/сегодня|завтра|через/iu.test(requested)
@@ -309,12 +315,28 @@ export async function oracleApi(request,env,allowed,now) {
   if (!idPattern.test(body.id ?? "")) return json({error:"Прогноз недоступен."},404);
   const existing = await db.get(owner,body.id);
   if (!existing) return json({error:"Прогноз недоступен."},404);
-  if (body.action === "schedule") {
-    const due = body.due;
-    if (!Number.isSafeInteger(due) || due <= now || due > now + 172_800_000 || due % 1000 !== 0) return json({error:"Срок изменился. Обнови журнал."},409);
-    await db.schedule(owner,body.id,due);
+  if (["schedule","cancel","unknown"].includes(body.action)) {
+    const expected = Object.hasOwn(body,"previous") ? body.previous : null;
+    let due = body.action === "schedule" ? body.due : null;
+    if (body.action === "schedule" && typeof body.localTime === "string") {
+      const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/u.exec(body.localTime);
+      const zone = await everydayStore(env.DB).timezone(owner);
+      due = match ? parseReminder(`${match[3]}.${match[2]}.${match[1]} в ${match[4]} проверить исход`,now,zone)?.due : null;
+    }
+    if (body.action === "schedule" && (!Number.isSafeInteger(due) || due <= now || due > now + 30 * 86_400_000 || due % 1000 !== 0)) {
+      return json({error:"Выбери будущее время в пределах 30 дней."},400);
+    }
+    if (existing.outcome || (existing.due !== due && existing.due !== expected)) {
+      return json({error:"Прогноз уже изменился. Открой журнал заново."},409);
+    }
+    if (existing.due !== due || body.action === "unknown") {
+      const changed = await db.schedule(owner,body.id,due,now,expected);
+      if (!changed.meta.changes) return json({error:"Проверка уже обновлена или отправляется. Открой журнал заново."},409);
+      console.info("oracle_event",{type:due ? "scheduled" : body.action});
+    }
   } else if (body.action === "outcome" && Object.hasOwn(outcomes,body.value)) {
-    await db.outcome(owner,body.id,body.value);
+    const changed = await db.outcome(owner,body.id,body.value);
+    if(changed.meta.changes) console.info("oracle_event",{type:"completed"});
   } else return json({error:"Неизвестное действие."},400);
   return json({entry:await db.get(owner,body.id)});
 }
