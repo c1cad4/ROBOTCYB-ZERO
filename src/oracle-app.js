@@ -1,6 +1,6 @@
 import { posterBase64 } from "./oracle-poster.js";
 
-const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/style.css?v=2"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=2" defer></script></head>
+const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/style.css?v=3"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=3" defer></script></head>
 <body><main><header><button type="button" id="journal">Мои прогнозы</button></header>
 <section id="room"><div id="eye" aria-hidden="true"></div><h1>RobotCYB</h1>
 <section id="conversation" aria-label="Диалог" aria-live="polite"><p class="greeting">Я RobotCYB. О чём поговорим?</p></section>
@@ -52,6 +52,7 @@ function when(value) {
 }
 function card(entry,check,spoken) {
   const el=document.createElement("article");
+  if(entry.id)el.dataset.forecast=entry.id;
   paragraph(el,spoken||entry.question,"asked");
   if(entry.reply) paragraph(el,entry.reply);
   if(entry.verdict) paragraph(el,(entry.game?"Игровой вердикт · ":"")+entry.verdict,"verdict");
@@ -62,7 +63,9 @@ function card(entry,check,spoken) {
     const actions=document.createElement("div"); actions.className="actions";
     const update=async(action,options)=>{
       const data=await request(action,{id:entry.id,...options});
-      el.replaceWith(card(data.entry));
+      for(const existing of document.querySelectorAll("article[data-forecast]")) {
+        if(existing.dataset.forecast===entry.id)existing.replaceWith(card(data.entry));
+      }
     };
     if(!entry.due&&check?.due) actions.append(control("Проверить · "+check.label,()=>update("schedule",{due:check.due})));
     actions.append(control("Сбылось",()=>update("outcome",{value:"y"})),
@@ -81,7 +84,7 @@ async function showJournal() {
   ]) {
     if(!entries.length)continue;
     const heading=document.createElement("h2"); heading.textContent=title;
-    result.append(heading,...entries.map(entry=>card(entry,data.check)));
+    result.append(heading,...entries.map(entry=>card(entry,entry.check)));
   }
   if(!data.entries.length) paragraph(result,"Здесь появятся твои прогнозы.");
 }

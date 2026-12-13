@@ -131,10 +131,12 @@ export async function askOracle(env, owner, message, question, now) {
 }
 
 const checkCommand = /^(?:а\s+)?(?:проверь|проверим|напомни\s+проверить)\s+(.+)$/iu;
-const futureQuestion = /(?:\bwill\b|завтра|послезавтра|сегодня|до\s+(?:вечера|обеда|утра|полудня|\d)|через\s+|случится|сбудется|ответит|получу|увижу|будет|получится)/iu;
+const futureQuestion = /(?:случится|сбудется|ответит|получу|увижу|будет|получится|прид[её]т|позвонит|успею|выиграю|приедет|пойд[её]т|повез[её]т)/iu;
+const asksForAdvice = /^(?:а\s+)?(?:стоит\s+ли|лучше\s+ли|что\s+мне|мне\s+(?:лучше|пора|нужно|написать|позвонить|ответить|повернуть|свернуть|выбрать|пойти|поехать|взять))/iu;
+const looksBack = /(?:вчера|уже|собрали|было|был|сделал[аи]?|ответил[аи]?|получил[аи]?|привезли)(?!\p{L})/iu;
 
 async function converse(question, history, ai) {
-  if (/^(?:привет|здравствуй|добрый день|как дела)(?:[\s,!?.]*|[\s,!?.]+как дела[!?\s]*)$/iu.test(question)) {
+  if (/^(?:привет|здравствуй|добрый день|как дела(?:\s+сегодня)?)(?:[\s,!?.]*|[\s,!?.]+как дела[!?\s]*)$/iu.test(question)) {
     return { question, reply: "Привет. Я RobotCYB, на связи. Как у тебя день?" };
   }
   if (/^(?:а\s+)?мне\s+(?:написать|написать ему|написать ей)\s+перв(?:ым|ой)[?!.]*$/iu.test(question)) {
@@ -259,7 +261,12 @@ export async function oracleApi(request,env,allowed,now) {
   const owner=await oracleOwner(body?.initData,env.TELEGRAM_BOT_TOKEN,now);
   if (!owner || !allowed.includes(String(owner))) return json({error:"Открой приложение из лички с RobotCYB. Око пока доступно участникам пилота."},403);
   const db=store(env.DB);
-  if (body.action === "list") return json({ entries:await db.list(owner), check:await proposedCheck(env.DB,owner,now) });
+  if (body.action === "list") {
+    const entries = await db.list(owner);
+    return json({ entries:await Promise.all(entries.map(async(entry)=>({
+      ...entry, check:!entry.due && !entry.outcome ? await proposedCheck(env.DB,owner,now,entry.question) : undefined,
+    }))), check:await proposedCheck(env.DB,owner,now) });
+  }
   if (body.action === "chat" && typeof body.question === "string" && /^[a-f0-9]{12}$/u.test(body.requestId ?? "")) {
     const question = body.question.trim();
     if (!question || question.length > 600) return json({error:"Напиши сообщение до 600 символов."},400);
@@ -268,12 +275,16 @@ export async function oracleApi(request,env,allowed,now) {
       const entry = idPattern.test(body.id ?? "") && await db.get(owner,body.id);
       if (!entry || entry.outcome) return json({question,reply:"Сначала задай прогноз, который хочешь проверить."});
       if (entry.due) return json({entry,reply:"Этот прогноз уже ждёт проверки."});
-      const check = await proposedCheck(env.DB,owner,now,command[1],false);
+      const requested = command[1];
+      const inheritedDay = /сегодня|завтра/iu.exec(entry.question)?.[0];
+      const source = inheritedDay && !/сегодня|завтра|через/iu.test(requested)
+        ? inheritedDay + " " + requested : requested;
+      const check = await proposedCheck(env.DB,owner,now,source,false);
       return check.due ? json({entry,check}) : json({question,reply:"Укажи будущий срок. Например: «Проверь завтра в 12»."});
     }
     const random = /^наудачу(?:\s|[:,.!?]|$)/iu.test(question);
-    const advice = /^(?:а\s+)?мне\s|^стоит\s+ли/iu.test(question);
-    if (!random && (advice || /^угадай[,\s]+сколько\s+яиц/iu.test(question) || !futureQuestion.test(question))) {
+    const pastGuess = /^угадай(?:[\s,]|$)/iu.test(question) && looksBack.test(question);
+    if (!random && (asksForAdvice.test(question) || pastGuess || !futureQuestion.test(question))) {
       const history = Array.isArray(body.history) ? body.history.slice(-4)
         .filter((entry)=>typeof entry === "string").map(entry=>entry.slice(0,350)) : [];
       return json(await converse(question,history,env.AI));

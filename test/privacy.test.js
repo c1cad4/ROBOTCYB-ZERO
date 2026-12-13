@@ -1296,6 +1296,11 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   const proposal = await say("Проверь вечером","000000000005",forecast.id);
   assert.equal(proposal.entry.id,forecast.id);
   assert.match(proposal.check.label,/19:00/u);
+  assert.equal(proposal.check.due - forecast.check.due,7 * 3_600_000);
+  assert.match((await say("Как дела сегодня?","000000000006")).reply,/RobotCYB/u);
+  assert.ok((await say("Мне завтра повезёт?","000000000007")).id);
+  const reopened = await (await rpc({action:"list"})).json();
+  assert.equal(reopened.entries.find(entry=>entry.id===forecast.id).check.due,forecast.check.due);
   assert.equal((await rpc({action:"schedule",id:forecast.id,due:proposal.check.due})).status,200);
   assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
 });
