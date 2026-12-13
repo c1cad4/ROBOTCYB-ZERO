@@ -18,7 +18,7 @@ function classify(text) {
   return "К сведению";
 }
 
-function preview(row, render, notice) {
+export function preview(row, render, notice) {
   const {name,parts,zone,alerts,personalList:personal,shopping} = JSON.parse(row.content);
   const draft = row.state === "draft";
   const actions = parts.filter(actionable);

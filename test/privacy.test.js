@@ -2211,3 +2211,90 @@ test("birthday in a missing local hour still fires that day",async()=>{
   const {calendarNext}=await import("../src/life.js");
   assert.equal(calendarNext("Автоплан · календарь 3 29 02:30",Date.UTC(2026,2,1),"Europe/Amsterdam"),Date.UTC(2026,2,29,1));
 });
+
+test("natural clarification preserves day and task, accepts typos and stops repeats",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11,extras={})=>(await f.sendMessage(id,text,extras)).at(-1)?.body;
+  assert.match((await send("Напомнги мне завтра купить комбикорм")).text,/Когда напомнить.*комбикорм.*завтра/);
+  await send("в 12:30",12);
+  await send("в 12:30",11,{forward_origin:{type:"user"}});
+  const reply=await send("в 12 - 47");
+  assert.match(reply.text,/Готово.*купить комбикорм[\s\S]*12\.12\.2026, 12:47/);
+  await send("в 12:47");
+  const rows=f.sqlite.prepare("SELECT * FROM everyday_items WHERE kind='reminder' AND state='saved'").all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].owner_id,11);
+  assert.equal(rows[0].repeats_left,2);
+  await f.click(11,reply.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("Напомни мне в 13 проверить насос")).text,/Готово.*насос[\s\S]*13:00/);
+});
+
+test("multi-task speech inherits tomorrow for the next clock but honours an explicit different day",async t=>{
+  const f=fixture(t);
+  const command="Напомни завтра в 10 забрать корм и в 12 позвонить, а сегодня в 17:30 проверить насос";
+  const send=async()=> (await f.sendMessage(11,command,{message_id:180}))[0]?.body;
+  const draft=await send();
+  assert.match(draft.text,/забрать корм · 12\.12\.2026, 10:00/);
+  assert.match(draft.text,/позвонить · 12\.12\.2026, 12:00/);
+  assert.match(draft.text,/проверить насос · 11\.12\.2026, 17:30/);
+  await send();
+  const count=()=>f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE title='Протокол RobotCYB' AND state='saved'").get().n;
+  assert.equal(count(),0);
+  const save=draft.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,save);
+  assert.equal(count(),0);
+  await f.click(11,save);
+  await f.click(11,save);
+  assert.equal(count(),1);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
+});
+
+test("two incomplete reminders ask in turn, ignore replay and build a single preview",async t=>{
+  const f=fixture(t);
+  const send=async (text,id)=>(await f.sendMessage(11,text,{message_id:id}))[0]?.body;
+  assert.match((await send("Напомни купить корм; позвонить поставщику",100)).text,/№1/);
+  assert.match((await send("через 20 минут",101)).text,/№2/);
+  await send("через 20 минут",101);
+  const preview=await send("завтра в 11",102);
+  assert.match(preview.text,/купить корм · 11\.12\.2026, 10:20/);
+  assert.match(preview.text,/позвонить поставщику · 12\.12\.2026, 11:00/);
+  await f.click(11,preview.reply_markup.inline_keyboard[1][1].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE owner_id=11 AND state='draft'").get().n,0);
+});
+
+test("expired, cancelled or different-dialog prompts cannot schedule reminders",async t=>{
+  const f=fixture(t);
+  const send=async (text,now=f.time)=>f.sendMessage(11,text,{},now);
+  await send("Напомни купить хлеб");
+  await send("Отмена");
+  await send("в 14:00");
+  await send("Напомни купить корм");
+  await send("в 14:00",f.time+600001);
+  const {expireQuestions}=await import("../src/natural.js");
+  await expireQuestions(f.env.DB,f.time+600001);
+  await send("Напомни взять журнал");
+  const {dialogStore}=await import("../src/dialogs.js");
+  await dialogStore(f.env.DB).create(11,"other",f.time);
+  await send("в 14:00");
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND kind='reminder'").get().n,0);
+});
+
+test("voice transcript and text reply use the same reminder context",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"voice/test.oga"}}):new Response(new Uint8Array([79,103,103,83])));
+  f.env.AI={run:async()=>({text:"Нопомни мне проверить насос."})};
+  const calls=await f.sendMessage(11,"",{voice:{file_id:"abc",duration:3}});
+  assert.match(calls.at(-1).body.text,/Когда напомнить.*насос/);
+  assert.match((await f.sendMessage(11,"через 20 минут"))[0].body.text,/Готово.*насос[\s\S]*10:20/);
+});
+
+test("time-first prompt asks for a task and requires confirmation before scheduling",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body;
+  assert.match((await send("Напомни завтра в 12")).text,/О чём напомнить.*12\.12\.2026, 12:00/);
+  const draft=await send("Забрать посылку");
+  assert.match(draft.text,/Забрать посылку · 12\.12\.2026, 12:00/);
+  assert.match(draft.reply_markup.inline_keyboard[0][0].callback_data,/sec:alarm/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND due_at IS NOT NULL").get().n,0);
+  assert.match((await send("Напомни завтра купить корм в 12")).text,/напомню: купить корм\n12\.12\.2026, 12:00/);
+});

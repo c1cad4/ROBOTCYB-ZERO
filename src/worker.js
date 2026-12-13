@@ -1,3 +1,4 @@
+import { correctCommand, naturalReminder, normalizeTime, expireQuestions } from "./natural.js";
 import { lifeCalendar, lifeMenu } from "./life.js";
 import { contactRequest, contactAction } from "./contacts.js";
 import { budgetNotice } from "./analytics.js";
@@ -542,6 +543,7 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
+  if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && !message.forward_date && await contactRequest(env,message,question,now,render) !== false) return;
   if (question && !message.forward_date && await lifeCalendar(env.DB,message,question,now,render) !== false) return;
@@ -700,11 +702,12 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         [button("Отменить", `stopreminder:${item.id}`), button("В календарь", `calendaritem:${item.id}`)],
       ]);
     }
+    if (message.text && !message.forward_date && await naturalReminder(env.DB,message,dialogs,source,now,render) !== false) return;
     const shifted = /^(через\s+(?:\d{1,3}\s+(?:минут[уы]?|час(?:а|ов)?)|полчаса|час))\s*,?\s*напомни(?:\s+мне)?[\s,:]+(.+)$/isu.exec(source);
     const reminder = shifted ? [shifted[0], shifted[1] + " " + shifted[2]] : /^(?:напомни(?:\s+мне)?|\/remind(?:@\w+)?)(?:[\s,:]+|$)(.*)$/isu.exec(source);
     if (reminder) {
       const zone = await everydayStore(env.DB).timezone(message.from.id);
-      const parsed = parseReminder(reminder[1].trim(), now, zone);
+      const parsed = parseReminder(normalizeTime(reminder[1]), now, zone);
       if (!parsed || !parsed.task || parsed.task.length > 500) {
         return render("Укажи время. Например: «Напомни купить комбикорм в 12-30» или «Напомни завтра в 09:00 проверить ульи».");
       }
@@ -1152,6 +1155,7 @@ export default {
     if (!minute || new Date(now).getUTCMinutes() === 0) {
       const cases = caseStore(env.DB);
       track("drafts", cases.purgeDrafts(now));
+      track("pendingQuestions",expireQuestions(env.DB,now));
       track("meetingDrafts", expireMeetingDrafts(env.DB,now));
       track("expired_requests", cases.purgeExpiredDeletionRequests(now));
     }
