@@ -1562,3 +1562,52 @@ test("chat uses a second model on outage and respects rate limits", async (t) =>
   await f.sendMessage(11, "/chat Второй запрос");
   assert.equal(calls.length, 3);
 });
+
+test("auto memory is opt-in, respects pause and preserves existing fields", async t => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => ({response: "Принято"}) };
+  await f.sendMessage(11, "/start");
+  const read = () => personalityStore(f.env.DB).read(11);
+  await f.sendMessage(11, "Меня зовут Анна");
+  assert.equal((await read()).personal, undefined);
+  await f.click(11, "personal:auto");
+  await f.sendMessage(11, "Меня зовут Анна");
+  await f.sendMessage(11, "Меня зовут Лена");
+  await f.sendMessage(11, "Моя идея: сад");
+  await f.click(11, "personal:pause");
+  await f.sendMessage(11, "Моя цель: пасека");
+  assert.deepEqual((await read()).personal, {name:"Анна", idea:"сад"});
+  assert.equal((await personalityStore(f.env.DB).read(12)).personal, undefined);
+});
+
+test("weekly questions respect quiet hours, do not duplicate and can be disabled", async t => {
+  const f = fixture(t);
+  const { deliverChecks } = await import("../src/initiative.js");
+  await f.sendMessage(11, "Запомни проект: сад");
+  await f.click(11, "initiative:weekly");
+  await f.sendMessage(11, "Тихие часы 17-11");
+  const read = async () => (await personalityStore(f.env.DB).read(11)).initiative;
+  const due = (await read()).next;
+  assert.equal(due, f.time + 3600000);
+  const sent = [];
+  const tick = now => deliverChecks(f.env.DB, now, async (_, body) => sent.push(body), ["11"]);
+  await tick(due - 1);
+  assert.equal(sent.length, 0);
+  await Promise.all([tick(due), tick(due)]);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /сад/);
+  assert.equal((await read()).next, due + 7 * 86400000);
+  await f.click(11, "initiative:off");
+  await tick(due + 7 * 86400000);
+  assert.equal(sent.length, 1);
+});
+
+test("resume uses only the active conversation", async t => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => ({response: "Посадим липы"}) };
+  await f.sendMessage(11, "/start");
+  await f.sendMessage(11, "Что посадить у пасеки?");
+  assert.match((await f.sendMessage(11, "Продолжим"))[0].body.text, /Посадим липы/);
+  await f.sendMessage(11, "/new");
+  assert.doesNotMatch((await f.sendMessage(11, "Продолжим"))[0].body.text, /Посадим липы/);
+});
