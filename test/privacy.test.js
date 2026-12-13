@@ -1285,3 +1285,13 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   assert.equal(a.id,b.id);
   assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
 });
+
+test("Oracle uses supplied preparation without depending on model availability", async (t) => {
+  const { askOracle } = await import("../src/oracle.js");
+  const f = fixture(t);
+  const estimate = await askOracle(f.env,11,101,"Я завтра получу двойку по математике, если решаю четыре задачи из пяти?",f.time);
+  assert.equal(estimate.verdict,"Скорее нет");
+  assert.match(estimate.reason,/Если .* похожие задачи/u);
+  const unknown = await askOracle(f.env,11,102,"Я завтра получу двойку?",f.time);
+  assert.equal(unknown.verdict,"Возможно");
+});
