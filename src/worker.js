@@ -850,9 +850,9 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const query = update?.callback_query;
   const message = query ? query.message : update?.message;
   const user = query ? query.from : message?.from;
-  const allowed = pilotAllowlist(env);
+  const allowed = privateAccess(env);
   if (update.guest_message || (!query && ["group", "supergroup"].includes(message?.chat?.type))) {
-    return sharedChat(update, env, api, allowed);
+    return sharedChat(update, env, api, pilotAllowlist(env));
   }
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
       || message.chat.id !== user.id) {
@@ -879,11 +879,11 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
 
 async function deliverReminders(env, now) {
   const items = everydayStore(env.DB);
-  const allowed = new Set((env.PILOT_USER_IDS ?? "").split(",").map((id) => id.trim()));
+  const allowed = privateAccess(env);
   const send = telegram(env.TELEGRAM_BOT_TOKEN);
   const due = await items.due(now);
   await Promise.allSettled(due.map(async (item) => {
-    if (!allowed.has(String(item.owner_id)) || !await items.claim(item.id, now)) return;
+    if (!allowed.includes(String(item.owner_id)) || !await items.claim(item.id, now)) return;
     try {
       await send("sendMessage", {
         chat_id: item.owner_id, text: "🔔 " + item.content,
@@ -902,10 +902,16 @@ function pilotAllowlist(env) {
   return (env.PILOT_USER_IDS ?? "").split(",").map((id) => id.trim());
 }
 
+// Keep the rollout switch separate from group and guest access.
+function privateAccess(env) {
+  if (env.PUBLIC_PRIVATE_ACCESS !== "true") return pilotAllowlist(env);
+  return { includes: (id) => /^[1-9][0-9]*$/u.test(id) };
+}
+
 async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
   const job = await jobs.claim(owner, messageId, clock());
   if (!job) return;
-  if (!pilotAllowlist(env).includes(String(owner))) {
+  if (!privateAccess(env).includes(String(owner))) {
     await jobs.finish(job, "failed");
     return;
   }
@@ -978,7 +984,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const onStaging = url.origin === new URL(terminalUrl).origin;
-    if (onStaging && path === "/oracle/api") return oracleApi(request,env,pilotAllowlist(env),Date.now());
+    if (onStaging && path === "/oracle/api") return oracleApi(request,env,privateAccess(env),Date.now());
     const terminal = onStaging && request.method === "GET" && (terminalResponse(path) || oracleAppResponse(path));
     if (terminal) return terminal;
     if (path === "/health" && request.method === "GET") return new Response("ok");
@@ -998,7 +1004,7 @@ export default {
     }
     try {
       const now = Date.now();
-      const queued = mediaUpdate(update, pilotAllowlist(env));
+      const queued = mediaUpdate(update, privateAccess(env));
       if (queued) await acceptMedia(env, queued, ctx, now);
       else await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl, ORACLE_URL: url.origin + "/oracle" } : env, undefined, now);
       return new Response("ok");
@@ -1011,14 +1017,14 @@ export default {
     if (event.cron === "* * * * *") {
       if (event.scheduledTime % 300_000 < 60_000) {
         ctx.waitUntil(deliverWeekly(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN),
-          pilotAllowlist(env), userTimezone));
+          privateAccess(env), userTimezone));
       }
       ctx.waitUntil(Promise.all([
         deliverReminders(env, event.scheduledTime),
-        deliverOracleChecks(env,event.scheduledTime,telegram(env.TELEGRAM_BOT_TOKEN),pilotAllowlist(env)),
+        deliverOracleChecks(env,event.scheduledTime,telegram(env.TELEGRAM_BOT_TOKEN),privateAccess(env)),
         drainMedia(env, event.scheduledTime),
         ...(event.scheduledTime % 300_000 < 60_000
-          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), pilotAllowlist(env))]
+          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), privateAccess(env))]
           : []),
       ]));
       return;

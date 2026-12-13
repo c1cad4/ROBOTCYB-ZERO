@@ -94,6 +94,19 @@ test("non-pilot users can read privacy notice but cannot create cases", async (t
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM cases").get().n, 0);
 });
 
+test("public private access admits new accounts without sharing their records", async (t) => {
+  const f = fixture(t);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.ok((await f.sendMessage(13, "Запись нового пользователя")).length);
+  assert.ok((await f.sendMessage(14, "Запись второго пользователя")).length);
+  const calls = await f.sendMessage(13, "/export_data");
+  const sent = calls.find(({ method }) => method === "sendDocument");
+  assert.ok(sent);
+  const exported = JSON.parse(await sent.body.document.text());
+  assert.equal(exported.telegram_user_id, 13);
+  assert.deepEqual(exported.cases.map(({ source_text }) => source_text), ["Запись нового пользователя"]);
+});
+
 test("full JSON export belongs only to the requesting user and includes drafts", async (t) => {
   const f = fixture(t);
   await f.sendMessage(11, "Мои личные данные");
@@ -1260,6 +1273,10 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   const rpc = (payload,initData=signed(11)) => oracleApi(new Request(base+"/oracle/api",{
     method:"POST",body:JSON.stringify({initData,...payload}),
   }),f.env,["11","12"],f.time);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.equal((await rpc({action:"list"})).status,403,
+    "The public journal requires an independent Telegram signature");
+  delete f.env.PUBLIC_PRIVATE_ACCESS;
   assert.equal((await rpc({action:"list"},signed(11,f.time-3_700_000))).status,403);
   assert.equal((await rpc({action:"list"},signed(11).replace("11","12"))).status,403);
   const launch = (await f.sendMessage(11,"/eye")).find(x=>x.body.reply_markup?.inline_keyboard);

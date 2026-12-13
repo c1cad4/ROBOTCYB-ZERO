@@ -16,7 +16,25 @@ async function hmac(key, value) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", imported, bytes.encode(value)));
 }
 
-export async function oracleOwner(initData, token, now) {
+const telegramMiniAppKey = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d";
+
+async function telegramSignedInitData(token, fields, signature) {
+  const botId = token.split(":", 1)[0];
+  if (!/^[1-9][0-9]*$/u.test(botId) || !/^[A-Za-z0-9_-]{86}(?:==)?$/u.test(signature ?? "")) return false;
+  const data = fields.filter(([key]) => key !== "hash" && key !== "signature")
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([key, value]) => key + "=" + value).join("\n");
+  try {
+    const bytes = Uint8Array.from(atob(signature.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const keyBytes = Uint8Array.from(telegramMiniAppKey.match(/../g), (hex) => Number.parseInt(hex, 16));
+    const key = await crypto.subtle.importKey("raw", keyBytes, "Ed25519", false, ["verify"]);
+    return await crypto.subtle.verify("Ed25519", key, bytes, new TextEncoder().encode(botId + ":WebAppData\n" + data));
+  } catch {
+    return false;
+  }
+}
+
+export async function oracleOwner(initData, token, now, requireTelegramSignature = false) {
   if (typeof initData !== "string" || initData.length > 12_000 || !token) return null;
   const args = new URLSearchParams(initData);
   const fields = [...args.entries()];
@@ -31,6 +49,7 @@ export async function oracleOwner(initData, token, now) {
   let difference = 0;
   for (let i = 0; i < actual.length; i++) difference |= actual[i] ^ Number.parseInt(hash.slice(i * 2, i * 2 + 2), 16);
   if (difference) return null;
+  if (requireTelegramSignature && !await telegramSignedInitData(token, fields, args.get("signature"))) return null;
   try {
     const id = JSON.parse(args.get("user"))?.id;
     return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -286,7 +305,7 @@ export async function oracleApi(request,env,allowed,now) {
   raw += decoder.decode();
   let body;
   try { body=JSON.parse(raw); } catch { return json({error:"Некорректный запрос."},400); }
-  const owner=await oracleOwner(body?.initData,env.TELEGRAM_BOT_TOKEN,now);
+  const owner=await oracleOwner(body?.initData,env.TELEGRAM_BOT_TOKEN,now,env.PUBLIC_PRIVATE_ACCESS === "true");
   if (!owner || !allowed.includes(String(owner))) return json({error:"Открой приложение из лички с RobotCYB. Око пока доступно участникам пилота."},403);
   const db=store(env.DB);
   if (body.action === "list") {
