@@ -7,7 +7,7 @@ const idPattern = /^[a-f0-9-]{36}$/u;
 const model = "@cf/meta/llama-3.1-8b-instruct-fast";
 export const oraclePrompt = "👁 Спроси Око. Ответь на это сообщение текстом или голосом.";
 const callback = (text, callback_data) => ({ text, callback_data });
-const highStakes = /суицид|самоубий|убью|умру|лекарств|диагноз|операци|ставк[аиу]|казино|крипт|инвест|кредит|беремен|боль в|оружи|погиб/iu;
+const highStakes = /суицид|самоубий|убью|умру|лекарств|диагноз|операци|(?:^|[^\p{L}])ставк[аиу](?!\p{L})|казино|крипт|инвест|кредит|беремен|боль в|оружи|погиб/iu;
 
 async function hmac(key, value) {
   const bytes = new TextEncoder();
@@ -50,10 +50,11 @@ function store(db) {
       return q(`SELECT COUNT(*) AS n FROM everyday_items WHERE ${common} AND created_at >= ?`, owner, oracleTitle, now - 3_600_000).first();
     },
     async save(owner, message, data, now) {
-      await q(`INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at)
+      const { meta } = await q(`INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at)
         SELECT ?,?,?,'note',?,?,'saved',? WHERE (SELECT COUNT(*) FROM everyday_items WHERE ${common} AND created_at >= ?) < 12
         ON CONFLICT(owner_id,message_id,kind) DO NOTHING`, crypto.randomUUID(), owner, message, oracleTitle,
         JSON.stringify(data), now, owner, oracleTitle, now - 3_600_000).run();
+      if (meta.changes) console.info("oracle_event",{type:"forecast_created"});
       return this.byMessage(owner, message);
     },
     schedule(owner, id, due, now, previous = null) {
@@ -237,7 +238,10 @@ export async function oracleCallback(data,env,owner,now,render) {
     return render(item?.due && !item.outcome ? "✓ Проверка запланирована на "+new Intl.DateTimeFormat("ru-RU",{timeZone:zone,dateStyle:"medium",timeStyle:"short"}).format(item.due)+" · "+zone :
       "Этот прогноз уже закрыт или недоступен.");
   }
-  if (Object.hasOwn(outcomes,op)) await db.outcome(owner,id,op);
+  if (Object.hasOwn(outcomes,op)) {
+    const changed = await db.outcome(owner,id,op);
+    if(changed.meta.changes) console.info("oracle_event",{type:"completed"});
+  }
   if (op === "u") return render("Исход пока открыт. В Оке можно выбрать новое время проверки.", env.ORACLE_URL
     ? [[{text:"Открыть Око",web_app:{url:env.ORACLE_URL}}]] : []);
   const item = await db.get(owner,id);
@@ -250,9 +254,15 @@ export async function deliverOracleChecks(env,now,api,allowed) {
   await Promise.allSettled((await db.due(now)).filter(x=>allowed.includes(String(x.owner_id))).map(async (item)=>{
     if (!(await db.claim(item.owner_id,item.id,now,lease)).meta.changes) return;
     const { question, verdict } = JSON.parse(item.content);
-    await api("sendMessage",{chat_id:item.owner_id,text:"👁 Пора проверить исход\n"+question+"\nОко ответило: "+verdict,
-      reply_markup:{inline_keyboard:[outcomeButtons(item.id)]}});
-    await db.sent(item.owner_id,item.id,lease);
+    try {
+      await api("sendMessage",{chat_id:item.owner_id,text:"👁 Пора проверить исход\n"+question+"\nОко ответило: "+verdict,
+        reply_markup:{inline_keyboard:[outcomeButtons(item.id)]}});
+      await db.sent(item.owner_id,item.id,lease);
+      console.info("oracle_event",{type:"delivered"});
+    } catch (error) {
+      if (error?.telegramCode === 403) await db.sent(item.owner_id,item.id,lease);
+      console.warn("oracle_delivery_failed",{blocked:error?.telegramCode===403,rateLimited:error?.telegramCode===429});
+    }
   }));
 }
 

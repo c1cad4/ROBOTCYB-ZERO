@@ -1278,7 +1278,7 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   await f.click(11,sent[0].body.reply_markup.inline_keyboard[0][1].callback_data,check.due);
   assert.equal((await (await rpc({action:"list"})).json()).entries[0].outcome,"n");
   assert.equal((await (await rpc({action:"list"},signed(12))).json()).entries.length,0);
-  const payload={action:"ask",question:"Наудачу: повезёт завтра?",requestId:"abcdefabcdef"};
+  const payload={action:"ask",question:"Наудачу: с доставкой повезёт завтра?",requestId:"abcdefabcdef"};
   const a=await (await rpc(payload)).json();
   const b=await (await rpc(payload)).json();
   assert.equal(a.game,true);
