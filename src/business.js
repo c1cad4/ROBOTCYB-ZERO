@@ -7,6 +7,7 @@ const amount = text => Math.round(Number(text.replace(",", ".")) * 100);
 const format = text => text.trim().replace(/\s+/gu, " ").toLowerCase();
 const commands = [
   "Учёт · суммы в рублях",
+  "Поставщики — /contacts · Кому пора написать?",
   "Бюджет на месяц 15000 · /budget · Убери бюджет",
   "Прогноз запасов · Когда закончится пшеница?",
   "Сравни поставщиков: А 40 кг за 1350 доставка 100; Б 30 кг за 990 доставка 0",

@@ -86,9 +86,9 @@ export function followupRequest(message, source) {
   return null;
 }
 
-function splitPromise(source, now, zone) {
+function splitPromise(source, now, zone, named = false) {
   const clauses = source.split(/(?<=[.!?;])\s+|\n+/u);
-  const commitment = clauses.find((clause) => promise.test(clause));
+  const commitment = clauses.find((clause) => promise.test(clause) || (named && /пришл[её]т|отправит|сообщит|подтвердит|обещал[аи]?|ответит|позвонит/iu.test(clause)));
   if (!commitment) return null;
   const task = clauses.find((clause) => /(?:^|[\s,])(?:скажи|ответь|подтверди|реши|сообщи|уточни|напиши)\s/iu.test(clause));
   const timing = new RegExp(`(?:^|[\\s,])(?:в\\s+)?(${days}|\\d{1,2}\\.\\d{1,2}\\.\\d{4})(?![\\p{L}\\d])(?:\\s+(?:в\\s+)?(\\d{1,2}[:.-]\\d{2}))?`, "iu").exec(commitment);
@@ -96,14 +96,14 @@ function splitPromise(source, now, zone) {
   return { commitment, task, due: parsed && parsed.due > now ? parsed.due : null };
 }
 
-export async function offerFollowup(env, message, source, now, render) {
+export async function offerFollowup(env, message, source, now, render, name = "") {
   const owner = message.from.id;
   const items = everydayStore(env.DB);
   const zone = await items.timezone(owner);
-  const plan = source.length <= 1_500 && splitPromise(source, now, zone);
+  const plan = source.length <= 1_500 && splitPromise(source, now, zone, Boolean(name));
   if (!plan) return render("Пришли обещание с датой. Например: «В четверг пришлю новую цену на комбикорм».");
-  const text = "Проверь, пришёл ли ответ. Обещание собеседника: " + plan.commitment;
-  const summary = "Ждём от собеседника: «" + plan.commitment + "»" +
+  const text = "Проверь, пришёл ли ответ. Обещание собеседника: " + (name ? "["+name+"] " : "") + plan.commitment;
+  const summary = (name ? name+" · " : "") + "Ждём от собеседника: «" + plan.commitment + "»" +
     (plan.task ? "\nТебя просят: «" + plan.task + "»" : "");
   if (!plan.due) return render(summary + "\nСрок не удалось определить. Напиши /watch и добавь будущий день и время к обещанию.");
   const draft = await items.draft(owner, message.message_id, "reminder", followupTitle, text, now, plan.due, zone);

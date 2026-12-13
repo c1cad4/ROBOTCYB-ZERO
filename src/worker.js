@@ -1,3 +1,4 @@
+import { contactRequest, contactAction } from "./contacts.js";
 import { budgetNotice } from "./analytics.js";
 import { deliverProjects } from "./project-clock.js";
 import { secretary, secretaryAction, expireMeetingDrafts } from "./secretary.js";
@@ -256,6 +257,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   // Never dereference a missing message, leak data into inline messages or throw 503.
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
+  if (/^(?:people:(?:due|\d{1,3})|(?:contact|unterm):[a-f0-9-]{36})$/u.test(query.data)) return contactAction(env.DB,query.from.id,query.data,now,render);
   if (query.data?.startsWith("sec:")) return secretaryAction(env.DB,query.from.id,query.data,now,render);
   const homeRow = [button(t.home, "home")];
   if (/^initiative:(daily|weekly|off)$/u.test(query.data)) {
@@ -539,6 +541,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if (question && !message.forward_date && await contactRequest(env,message,question,now,render) !== false) return;
   if (question && !message.forward_date && await secretary(env.DB,message,question,now,render) !== false) return;
   if (question && !message.forward_date && !message.reply_to_message &&
       /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|идея|работа|проект|цель|следующий шаг|прогресс|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {

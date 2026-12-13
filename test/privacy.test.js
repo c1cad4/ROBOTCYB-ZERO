@@ -2059,3 +2059,69 @@ test("delivery changes supplier ranking and missing fees must be clarified",asyn
   assert.match(await send("А 40 кг за 1350; Б 30 кг за 990 доставка 120"),/для каждого/);
   assert.match(await send("А 40 кг за 1350 доставка 0; Б 30 л за 990 доставка 120"),/одинаковые единицы/);
 });
+
+test("supplier history groups only matching owners, names and comparable kg purchases",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  await send("Купил 40 кг пшеницы за 1200 у Север, запиши");
+  await send("Купил 5 кг овса за 500 у Север, запиши");
+  await send("Купил 20 кг пшеницы за 700 у север, запиши");
+  await send("Купил 30 кг пшеницы за 300 у Северный, запиши");
+  await send("Купил 10 кг пшеницы за 100 у Север, запиши",12);
+  await send("Условия Север: доставка 300 рублей");
+  const latest=await send("Условия Север: привезут бесплатно");
+  const [card,undo]=latest.reply_markup.inline_keyboard[0];
+  const click=async (id,button)=>(await f.click(id,button.callback_data)).at(-1).body.text;
+  assert.match(await click(12,card),/недоступна/);
+  await click(12,undo);
+  const text=await click(11,card);
+  assert.match(text,/Покупок — 3/);
+  assert.match(text,/30 ₽ → 35 ₽\/кг · дороже на 5 ₽/);
+  assert.match(text,/Последние условия.*бесплатно\nРанее.*300/);
+  assert.doesNotMatch(text,/Северный|за 100 у Север/);
+  await click(11,undo);
+  assert.doesNotMatch((await send("Поставщик Север")).text,/бесплатно/);
+  assert.match((await send("Поставщик Север")).text,/Последние условия.*300/);
+});
+
+test("supplier reminders require confirmation and closed items leave the outreach list",async t=>{
+  const f=fixture(t);
+  const now=f.time+120000;
+  const draft=(await f.sendMessage(11,"На контроль Север: завтра в 12:30 пришлю цену"))[0].body;
+  assert.match(draft.text,/Север/);
+  const item=(await f.sendMessage(11,"На контроль Север: сегодня в 10:02 пришлёт цену на корм"))[0].body;
+  const send=async (text,id=11)=>(await f.sendMessage(id,text,{},now))[0].body;
+  assert.match((await send("Кому пора написать?")).text,/Нет именных/);
+  await f.click(11,item.reply_markup.inline_keyboard[0][0].callback_data);
+  const list=await send("Кому пора написать?");
+  assert.match(list.text,/Север.*10:02.*корм/);
+  assert.doesNotMatch(list.text,/12:30/);
+  assert.doesNotMatch((await send("Кому пора написать?",12)).text,/Север/);
+  const [compose,close]=list.reply_markup.inline_keyboard[0];
+  const response=await f.click(11,compose.callback_data,now);
+  assert.match(response.at(-1).body.text,/актуальную цену/);
+  assert.ok(response.every(x=>x.method!=="sendMessage"));
+  await f.click(11,close.callback_data,now);
+  assert.match((await send("Кому пора написать?")).text,/Нет именных/);
+  assert.match((await send("Поставщик Север")).text,/Ожидание закрыто.*корм/);
+});
+
+test("forwarded supplier instructions cannot write terms and cancelled purchases disappear",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Условия Север: 999 рублей",{forward_origin:{type:"user"}});
+  const purchase=(await f.sendMessage(11,"Купил 10 кг овса за 550 у Север, запиши"))[0].body;
+  await f.click(11,purchase.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await f.sendMessage(11,"Поставщик Север"))[0].body.text,/Нет записей/);
+  const list=(await f.sendMessage(11,"/contacts"))[0].body;
+  assert.match(list.text,/Поставщики · 0/);
+});
+
+test("supplier name can be attached by reply to a private forwarded promise",async t=>{
+  const f=fixture(t);
+  const [draft]=await f.sendMessage(11,"На контроль Север",{reply_to_message:{chat:{id:11},text:"Завтра в 15:30 отправлю прайс.",forward_origin:{type:"user",sender_user:{id:555}}}});
+  assert.match(draft.body.text,/Север.*прайс/);
+  await f.click(11,draft.body.reply_markup.inline_keyboard[0][0].callback_data);
+  const card=(await f.sendMessage(11,"Поставщик Север"))[0].body;
+  assert.match(card.text,/15:30.*прайс/);
+  assert.doesNotMatch(card.text,/555/);
+});
