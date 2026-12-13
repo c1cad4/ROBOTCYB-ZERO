@@ -282,12 +282,13 @@ export function everydayStore(db) {
       return results;
     },
     async activeReminders(owner, before = Number.MAX_SAFE_INTEGER) {
-      return (await q(`SELECT id, content, due_at FROM everyday_items
+      return (await q(`SELECT id, title, content, due_at FROM everyday_items
         WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND due_at < ?
         ORDER BY due_at, id`, owner, before).all()).results;
     },
     moveReminder(owner, id, previousDue, due, zone, now) {
-      return q(`UPDATE everyday_items SET due_at = ?, timezone = ?, repeats_left = 2, lease_until = NULL
+      return q(`UPDATE everyday_items SET due_at = ?, timezone = ?,
+        repeats_left = CASE WHEN title = 'Напоминание' THEN 2 ELSE 0 END, lease_until = NULL
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved'
         AND due_at = ? AND (lease_until IS NULL OR lease_until <= ?)`,
       due, zone, owner, id, previousDue, now).run();

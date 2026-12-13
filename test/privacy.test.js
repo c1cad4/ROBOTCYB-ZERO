@@ -1522,3 +1522,43 @@ test("subscriptions rotate across owners without replaying delivered posts", asy
   assert.equal(sent.length, 13);
   assert.equal(sent.filter(id => id === 12).length, 1);
 });
+
+test("minute cron expires old drafts without touching recent ones", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Черновик вчера", {}, f.time - 86400001);
+  await f.sendMessage(12, "Новый черновик");
+  const jobs = [];
+  worker.scheduled({ cron: "* * * * *", scheduledTime: f.time }, f.env, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.deepEqual(f.sqlite.prepare("SELECT owner_id FROM cases").all().map(row => row.owner_id), [12]);
+});
+
+test("rescheduling a capsule keeps a single delivery", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Капсула через 5 минут открыть письмо");
+  const result = await f.sendMessage(11, "Открыть письмо перенеси на завтра в 10");
+  assert.match(result[0].body.text, /Перенёс письмо/);
+  const item = f.sqlite.prepare("SELECT repeats_left,due_at FROM everyday_items WHERE kind='reminder'").get();
+  assert.equal(item.repeats_left, 0);
+  assert.equal(item.due_at, f.time + 86400000);
+});
+
+test("chat uses a second model on outage and respects rate limits", async (t) => {
+  const f = fixture(t);
+  const calls = [];
+  f.env.AI = { async run(model) {
+    calls.push(model);
+    if (calls.length === 1) throw new Error("temporary outage");
+    return { response: "Резервный ответ" };
+  }};
+  const result = await f.sendMessage(11, "/chat Как лучше спланировать день?");
+  assert.match(result.at(-1).body.text, /Резервный ответ/);
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0], calls[1]);
+  f.env.AI.run = async model => {
+    calls.push(model);
+    throw Object.assign(new Error("limited"), { status: 429 });
+  };
+  await f.sendMessage(11, "/chat Второй запрос");
+  assert.equal(calls.length, 3);
+});

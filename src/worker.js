@@ -405,6 +405,17 @@ const aiInstructions = {
   "/create": "Draft the content requested by the user. Deliver usable content, following their format and language.",
 };
 
+async function chatCompletion(ai, input) {
+  try {
+    const result = await ai.run("@cf/meta/llama-3.1-8b-instruct-fast", input);
+    if (typeof result?.response === "string" && result.response.trim()) return result;
+  } catch (error) {
+    if ([400, 401, 403, 429].includes(error?.status)) throw error;
+  }
+  console.info("chat_fallback");
+  return ai.run("@cf/meta/llama-3.2-3b-instruct", input);
+}
+
 async function answerWithAI(command, prompt, env, render, t, listButton, history = [], saveAnswer, profile) {
   const failure = profile && t === copy.ru ? styledFailure(profile) : t.aiUnavailable;
   if (!env.AI) return render(profile && prompt ? failure : t.notReady, listButton);
@@ -428,7 +439,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
 
   let answer;
   try {
-    const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
+    const result = await chatCompletion(env.AI, {
       messages: [
         { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. " + aiInstructions[command] + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...(command === "/chat" && profile ? memoryContext(profile) : []),
@@ -645,8 +656,15 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       if (matches.length > 1) return render("Нашёл несколько напоминаний. Назови дело точнее.\n" +
         matches.slice(0, 5).map((row) => "• " + row.content.slice(0, 180) + " · " + localDate(row.due_at, zone)).join("\n"));
       const item = matches[0];
+      if (item.title === followupTitle) return render("Для изменения договорённости открой /waiting.");
       const result = await items.moveReminder(owner, item.id, item.due_at, parsed.due, zone, now);
       if (!result.meta.changes) return render("Напоминание только что изменилось или отправляется. Попробуй ещё раз.");
+      if (item.title !== "Напоминание") {
+        const series = item.title.startsWith("Автоплан · ");
+        return render((series ? "Ближайшее уведомление перенесено. Затем вернусь к расписанию." : "Перенёс письмо.") +
+          "\n" + localDate(parsed.due, zone) + " · " + zone,
+          [[button(series ? "Отключить серию" : "Отменить", "stopreminder:" + item.id)]]);
+      }
       return render(`🔔 Готово, перенёс: ${item.content}\n${localDate(parsed.due, zone)} (${zone})\nПришлю три уведомления с интервалом 10 минут.`, [
         [button("Отменить", `stopreminder:${item.id}`), button("В календарь", `calendaritem:${item.id}`)],
       ]);
@@ -1055,24 +1073,35 @@ export default {
     }
   },
   scheduled(event, env, ctx) {
-    if (event.cron === "* * * * *") {
-      if (event.scheduledTime % 300_000 < 60_000) {
-        ctx.waitUntil(deliverWeekly(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN),
-          privateAccess(env), userTimezone));
-      }
-      ctx.waitUntil(Promise.all([
-        deliverReminders(env, event.scheduledTime),
-        deliverOracleChecks(env,event.scheduledTime,telegram(env.TELEGRAM_BOT_TOKEN),privateAccess(env)),
-        drainMedia(env, event.scheduledTime),
-        ...(event.scheduledTime % 300_000 < 60_000
-          ? [deliverSubscriptions(env, event.scheduledTime, telegram(env.TELEGRAM_BOT_TOKEN), privateAccess(env))]
-          : []),
-      ]));
-      return;
+    const now = event.scheduledTime;
+    const jobs = [];
+    function track(name, task) {
+      const start = Date.now();
+      jobs.push(task.catch(() => {
+        console.warn("scheduled_job_failed", { name, duration_ms: Date.now() - start });
+        throw new Error("Scheduled job failed: " + name);
+      }));
     }
-    ctx.waitUntil(Promise.all([
-      caseStore(env.DB).purgeDrafts(event.scheduledTime),
-      caseStore(env.DB).purgeExpiredDeletionRequests(event.scheduledTime),
-    ]));
+    const minute = event.cron === "* * * * *";
+    if (minute) {
+      const api = telegram(env.TELEGRAM_BOT_TOKEN);
+      const access = privateAccess(env);
+      track("reminders", deliverReminders(env, now));
+      track("oracle", deliverOracleChecks(env, now, api, access));
+      track("media", drainMedia(env, now));
+      if (now % 300_000 < 60_000) {
+        track("weekly", deliverWeekly(env, now, api, access, userTimezone));
+        track("subscriptions", deliverSubscriptions(env, now, api, access));
+      }
+    }
+    if (!minute || new Date(now).getUTCMinutes() === 0) {
+      const cases = caseStore(env.DB);
+      track("drafts", cases.purgeDrafts(now));
+      track("expired_requests", cases.purgeExpiredDeletionRequests(now));
+    }
+    ctx.waitUntil(Promise.allSettled(jobs).then(results => {
+      const failures = results.filter(result => result.status === "rejected");
+      if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Scheduler failed");
+    }));
   },
 };
