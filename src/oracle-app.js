@@ -1,7 +1,7 @@
 import { avatarBase64 } from "./oracle-avatar.js";
 import { posterBase64 } from "./oracle-poster.js";
 
-const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/style.css?v=5"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=5" defer></script></head>
+const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>RobotCYB</title><link rel="stylesheet" href="/oracle/live-eye.css"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/oracle/app.js?v=5" defer></script></head>
 <body><main><header><button type="button" id="journal">Мои прогнозы</button></header>
 <section id="room"><div id="eye" aria-hidden="true"><img src="/oracle/avatar" width="640" height="360" alt="" fetchpriority="high"><span class="eye-trace"></span><span class="eye-wave"></span><span class="eye-touch"></span></div><h1>RobotCYB</h1>
 <section id="conversation" aria-label="Диалог" aria-live="polite"><p class="greeting">Я RobotCYB. О чём поговорим?</p></section>
@@ -150,6 +150,7 @@ if(!app?.initData) {
 const assets = new Map([
   ["/oracle",[html,"text/html"]],
   ["/oracle/style.css",[css,"text/css"]],
+  ["/oracle/live-eye.css",[css,"text/css"]],
   ["/oracle/app.js",[js,"application/javascript"]],
   ["/oracle/avatar",[Uint8Array.from(atob(avatarBase64),x=>x.charCodeAt(0)),"image/webp"]],
   ["/oracle/poster",[Uint8Array.from(atob(posterBase64),x=>x.charCodeAt(0)),"image/webp"]],
@@ -162,5 +163,6 @@ export function oracleAppResponse(path) {
     "Content-Type":asset[1],
     "Content-Security-Policy":"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options":"nosniff",
+    "Cache-Control":"no-cache",
   }});
 }
