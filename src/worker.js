@@ -1,3 +1,4 @@
+import { deliverProjects } from "./project-clock.js";
 import { secretary, secretaryAction, expireMeetingDrafts } from "./secretary.js";
 import { homeButtons, hub, registerInvite, reserveChat } from "./growth.js";
 import { watchRequest, stopWatch, checkWatches } from "./watch.js";
@@ -1131,6 +1132,7 @@ export default {
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
+      track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {

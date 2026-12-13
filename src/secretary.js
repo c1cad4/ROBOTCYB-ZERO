@@ -1,14 +1,12 @@
+import { actionable, blocked, changeMeeting, deadlines, meetingTitle as title, projectReport, stamp } from "./project-clock.js";
+import { personalityStore } from "./personality.js";
 import { everydayStore } from "./everyday.js";
 
-const title = "Протокол RobotCYB";
+
 const button = (text, callback_data) => ({text,callback_data});
-const help = "Напиши «Проект Пасека: Иван пришлёт цену завтра; мне нужно уточнить количество». Можно ответить на сообщение словами «Разбери переговоры» или «Проект Пасека». Для обзора напиши «Покажи проект Пасека».";
+const help = "Напиши «Проект Пасека: Иван пришлёт цену завтра; мне нужно уточнить количество». Можно ответить на сообщение словами «Разбери переговоры» или «Проект Пасека». Связь задач — «После №1 заказать доставку завтра в 12:30». Отчёт — /progress. Для обзора напиши «Покажи проект Пасека».";
 const scope = "owner_id=? AND kind='note' AND title=? AND json_valid(content) AND json_extract(content,'$.version')=1";
 const day = 86400000;
-
-function actionable(p) {
-  return ["Задача","Обещание","Уточнить"].includes(p.type);
-}
 
 function classify(text) {
   if (/\?|возможно|наверное|не договорились|не решили|не утвердили|пока не|не (?:соглас|подтвер|могу|буд|пришл)|отмен|предварительн|если |под вопросом|ориентировочн|неизвестно/iu.test(text)) return "Уточнить";
@@ -19,26 +17,35 @@ function classify(text) {
   return "К сведению";
 }
 
-function preview(row, render) {
-  const {name,parts} = JSON.parse(row.content);
+function preview(row, render, notice) {
+  const {name,parts,zone,alerts} = JSON.parse(row.content);
   const draft = row.state === "draft";
   const actions = parts.filter(actionable);
   const lines = [name + (draft ? " · проверь разбор" : " · выполнено " + actions.filter(p=>p.done).length + "/" + actions.length)];
+  if (notice) lines.unshift(notice);
+  const timed=parts.some(p=>p.due);
+  if (timed) lines.push(zone + (draft ? " · проверь сроки" : alerts ? " · напоминания включены" : " · без напоминаний"));
   const rows = [];
   parts.forEach((p,i)=>{
     const task = actions.includes(p);
-    lines.push((i+1) + ". " + (p.done ? "✓ " : "") + p.type + " — " + p.text);
-    if (!draft && task) rows.push([button((p.done ? "Вернуть " : "Готово ") + "№" + (i+1), "sec:" + (p.done ? "undo" : "done") + i + ":" + row.id)]);
+    lines.push((i+1) + ". " + (p.done ? "✓ " : "") + p.type + " — " + p.text +
+      (p.due ? " · " + stamp(p.due,zone) : "") + (blocked(parts,p) ? " · ждёт №"+(p.after+1) : ""));
+    if (!draft && task && !blocked(parts,p)) rows.push([button((p.done ? "Вернуть " : "Готово ") + "№" + (i+1), "sec:" + (p.done ? "undo" : "done") + i + ":" + row.id)]);
   });
   const open = actions.filter(p=>!p.done);
   if (open.length) {
-    const subject = open.slice(0,3).map(p=>"«"+p.text+"»").join(", ");
+    const subject = open.slice(0,3).map(p=>"«"+p.text.slice(0,120).replace(/[.]+$/u,"")+"»").join(", ");
     const reply = "Спасибо! Хочу сверить детали. " + subject + ". Подскажите, пожалуйста, кто отвечает за каждый пункт и какие сроки в силе?";
     lines.push("\nЧерновик ответа\n" + reply);
     if (reply.length <= 256) rows.push([{text:"Скопировать ответ",copy_text:{text:reply}}]);
   } else if (draft) lines.push("\nЧерновик ответа\nСпасибо! Верно ли я понял, что актуально следующее — «"+parts[0].text+"»?");
   if (draft) rows.unshift([button("Сохранить проект","sec:save:"+row.id),button("Отмена","cancelitem:"+row.id)]);
   else rows.push([button("Все протоколы","sec:list0")]);
+  if (draft && timed) {
+    rows[0][0].text="Без напоминаний";
+    rows.unshift([button("Сохранить с напоминаниями","sec:alarm:"+row.id)]);
+  }
+  if (!draft && alerts) rows.push([button("Отключить напоминания","sec:mute:"+row.id)]);
   return render(lines.join("\n"),rows);
 }
 
@@ -60,6 +67,15 @@ async function list(db,owner,page,render) {
 
 export async function secretary(db,message,text,now,render) {
   const owner=message.from.id;
+  if (/^(?:\/progress|отч[её]т по проектам|как идут проекты)[?!.]*$/iu.test(text)) {
+    const report=await projectReport(db,owner,now,await everydayStore(db).timezone(owner));
+    return render((report || "Нет сохранённых проектов.")+"\nДля ежедневной сводки напиши «Включи отчёты по проектам». Расписание — /brief.");
+  }
+  if (/^(включи|выключи) отч[её]ты по проектам$/iu.test(text)) {
+    const enabled=/^включи/iu.test(text);
+    await personalityStore(db).set(owner,"projectReports",enabled,now);
+    return render(enabled ? "Отчёты добавлены в вечерние итоги. Для доставки задай время, например «Вечерние итоги в 20:00». Расписание — /brief." : "Отчёты отключены. Разовая проверка — /progress.");
+  }
   if (/^(?:\/projects|мои проекты|проекты)$/iu.test(text)) return list(db,owner,0,render);
   const project=/^(?:дела проекта|покажи проект|\/projects)\s+([^\n]{1,48})$/iu.exec(text);
   if (project) {
@@ -87,7 +103,10 @@ export async function secretary(db,message,text,now,render) {
   if (!chunks.length || source.length>1600 || chunks.length>10 || chunks.some(s=>s.length>350))
     return render("Раздели текст на части до 10 пунктов и 1600 символов. Каждый пункт до 350 символов.");
   const parts=chunks.map(text=>({text,type:classify(text),done:false}));
-  const row=await everydayStore(db).draft(owner,message.message_id,"note",title,JSON.stringify({version:1,name,key:name.toLowerCase(),parts}),now);
+  const zone=await everydayStore(db).timezone(owner);
+  const problem=deadlines(parts,now,zone);
+  if (problem) return render(problem);
+  const row=await everydayStore(db).draft(owner,message.message_id,"note",title,JSON.stringify({version:1,name,zone,key:name.toLowerCase(),parts}),now);
   if (row.title!==title || row.state!=="draft") return render("Проверь сохранённые протоколы в /projects.");
   return preview(row,render);
 }
@@ -95,23 +114,15 @@ export async function secretary(db,message,text,now,render) {
 export async function secretaryAction(db,owner,data,now,render) {
   const page=/^sec:list(\d{1,6})$/u.exec(data);
   if (page) return list(db,owner,Number(page[1]),render);
-  const match=/^sec:(save|open|done\d|undo\d):([a-f0-9-]{36})$/u.exec(data);
+  const match=/^sec:(save|alarm|mute|open|done\d|undo\d):([a-f0-9-]{36})$/u.exec(data);
   const unavailable=()=>render("Протокол недоступен. Открой /projects.");
   if (!match) return unavailable();
   const [,op,id]=match;
   const where=scope+" AND id=?";
-  if (op==="save") {
-    await db.prepare(`UPDATE everyday_items SET state='saved' WHERE ${where}
-      AND state='draft' AND created_at>?`).bind(owner,title,id,now-day).run();
-  } else if (op!=="open") {
-    const path="$.parts["+op.at(-1)+"]";
-    await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,?)
-      WHERE ${where} AND state='saved' AND json_extract(content,?) IN ('Задача','Обещание','Уточнить')`)
-      .bind(path+".done",Number(op.startsWith("done")),owner,title,id,path+".type").run();
-  }
+  const notice=op==="open" ? null : await changeMeeting(db,owner,id,op,now);
   const row=await db.prepare(`SELECT id,state,content FROM everyday_items WHERE ${where} AND state='saved'`)
     .bind(owner,title,id).first();
-  return row ? preview(row,render) : unavailable();
+  return row ? preview(row,render,notice) : unavailable();
 }
 
 export function expireMeetingDrafts(db,now) {

@@ -1,3 +1,4 @@
+import { projectReport } from "./project-clock.js";
 import { insights, insightRequest } from "./insights.js";
 import { everydayStore, parseReminder, reminderDayEnd } from "./everyday.js";
 import { followupTitle } from "./followups.js";
@@ -69,8 +70,14 @@ async function digest(db, owner, now, zone, label) {
       if (hints.length) lines.push("Подсказки · /insights",...hints);
     } catch { console.warn("brief_hints_unavailable"); }
   }
+  if (label === evening && profile.projectReports && !profile.memoryPaused) {
+    try {
+      const report=await projectReport(db,owner,now,zone,true);
+      if (report) lines.push(report);
+    } catch { console.warn("project_report_unavailable"); }
+  }
   lines.push("Расписание — /brief");
-  return lines.join("\n");
+  return lines.join("\n").slice(0,4000);
 }
 
 export async function planRequest(db, message, text, now, render) {

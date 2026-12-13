@@ -1915,3 +1915,95 @@ test("meeting reply handles uncertainty, cancellation, stale drafts and quoted c
   await f.sendMessage(11,"Проект Ферма: Надо заказать корм",{forward_origin:{type:"user"}});
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Протокол RobotCYB'").get().n,0);
 });
+
+test("linked deadlines wait for prerequisites, survive concurrent ticks and report today's work", async t=>{
+  const f=fixture(t);
+  const {deliverProjects}=await import("../src/project-clock.js");
+  const draft=(await f.sendMessage(11,"Проект Пасека: Нужно сверить цену сегодня в 10:01; После №1 заказать доставку через 2 минуты"))[0].body;
+  assert.match(draft.text,/10:01.*\n.*10:02.*ждёт №1/);
+  const save=draft.reply_markup.inline_keyboard[0][0].callback_data;
+  const action=op=>save.replace("alarm",op);
+  await f.click(11,save);
+  await f.click(11,save);
+  assert.match((await f.click(11,action("done1"))).at(-1).body.text,/Сначала заверши/);
+  const sent=[];
+  const now=f.time+120000;
+  const tick=()=>deliverProjects(f.env.DB,now,async (_,body)=>sent.push(body),["11"]);
+  await Promise.all([tick(),tick(),tick()]);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].text,/сверить цену/);
+  assert.doesNotMatch(sent[0].text,/доставку/);
+  await f.click(12,action("done0"),now);
+  await tick();
+  assert.equal(sent.length,1);
+  await f.click(11,sent[0].reply_markup.inline_keyboard[0][0].callback_data,now);
+  await tick();
+  await tick();
+  assert.equal(sent.length,2);
+  assert.match(sent[1].text,/заказать доставку/);
+  await f.click(11,action("done1"),now);
+  assert.match((await f.click(11,action("undo0"),now)).at(-1).body.text,/зависимый пункт/);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text,{},now))[0].body.text;
+  assert.match(await send("/progress"),/Пасека · готово 2\/2 · сегодня \+2/);
+  assert.doesNotMatch(await send("/progress",12),/Пасека/);
+  assert.doesNotMatch(await send("Итоги дня"),/Пасека/);
+  await send("Включи отчёты по проектам");
+  assert.match(await send("Итоги дня"),/Пасека · готово 2\/2/);
+  await send("Выключи отчеты по проектам");
+  assert.doesNotMatch(await send("Итоги дня"),/Пасека/);
+});
+
+test("project alerts require consent and respect completion, muting and retry intervals",async t=>{
+  const f=fixture(t);
+  const {deliverProjects}=await import("../src/project-clock.js");
+  for(const op of ["save","done0","mute","alarm"]) {
+    const draft=(await f.sendMessage(11,"Проект Сад: Нужно заказать "+op+" через 1 минуту"))[0].body;
+    const action=s=>draft.reply_markup.inline_keyboard[0][0].callback_data.replace("alarm",s);
+    await f.click(11,action(op==="save"?"save":"alarm"));
+    if(op==="done0" || op==="mute") await f.click(11,action(op));
+  }
+  const sent=[];
+  const tick=minutes=>deliverProjects(f.env.DB,f.time+minutes*60000,async (_,body)=>{
+    sent.push(body.text);
+    if(sent.length===1) throw Object.assign(new Error(),{retryAfter:120});
+  },["11"]);
+  await tick(1);
+  await tick(2);
+  assert.equal(sent.length,1);
+  await tick(3);
+  await tick(4);
+  assert.equal(sent.length,2);
+  assert.ok(sent.every(s=>s.includes("заказать alarm")));
+});
+
+test("deadline parsing rejects cycles and ambiguous times, preserves price and timezone",async t=>{
+  const f=fixture(t);
+  const send=async s=>(await f.sendMessage(11,"Проект Сад: "+s))[0].body;
+  assert.match((await send("После №1 купить грунт")).text,/предыдущую задачу/);
+  assert.match((await send("Нужно проверить в 10:00 и в 15:00")).text,/несколько сроков/);
+  assert.match((await send("Нужно проверить в 25:60")).text,/Проверь время/);
+  assert.match((await send("Нужно купить 40 кг по 33.75")).reply_markup.inline_keyboard[0][0].callback_data,/sec:save/);
+  const {everydayStore}=await import("../src/everyday.js");
+  await everydayStore(f.env.DB).setTimezone(11,"Europe/Moscow");
+  assert.match((await send("Нужно проверить завтра в 12-30")).text,/Europe\/Moscow[\s\S]*12\.12\.(?:20)?26, 12:30/);
+});
+
+test("minute scheduler delivers an unblocked project reminder once alongside regular reminders",async t=>{
+  const f=fixture(t);
+  const draft=(await f.sendMessage(11,"Проект Склад: Проверить остатки через 1 минуту"))[0].body;
+  await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  await f.sendMessage(11,"Напомни через 1 минуту полить грядки");
+  const delivered=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/sendMessage")) delivered.push(JSON.parse(options.body));
+    return Response.json({ok:true});
+  });
+  for (let i=0;i<2;i++){
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:f.time+60000},f.env,{waitUntil:job=>jobs.push(job)});
+    await Promise.all(jobs);
+  }
+  assert.equal(delivered.length,2);
+  assert.ok(delivered.some(m=>m.text.includes("остатки") && m.chat_id===11));
+  assert.ok(delivered.some(m=>m.text.includes("грядки")));
+});
