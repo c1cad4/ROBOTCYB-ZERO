@@ -1,3 +1,4 @@
+import { calendarDelivery } from "./life.js";
 import { projectReport } from "./project-clock.js";
 import { insights, insightRequest } from "./insights.js";
 import { everydayStore, parseReminder, reminderDayEnd } from "./everyday.js";
@@ -156,6 +157,8 @@ export async function planRequest(db, message, text, now, render) {
 export async function routineDelivery(db, item, now) {
   if (item.title === capsule) return { text: "✉️ Письмо из прошлого\n" + item.content };
   if (!item.title.startsWith(series)) return null;
+  const calendar = calendarDelivery(item,now);
+  if (calendar) return calendar;
   const next = nextOccurrence(item.title, now, item.timezone);
   if (!next) throw new Error("Missing next occurrence");
   const text = item.title.endsWith(" digest")

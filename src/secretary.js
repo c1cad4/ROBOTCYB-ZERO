@@ -1,3 +1,4 @@
+import { personalList } from "./life.js";
 import { actionable, blocked, changeMeeting, deadlines, meetingTitle as title, projectReport, stamp } from "./project-clock.js";
 import { personalityStore } from "./personality.js";
 import { everydayStore } from "./everyday.js";
@@ -18,29 +19,29 @@ function classify(text) {
 }
 
 function preview(row, render, notice) {
-  const {name,parts,zone,alerts} = JSON.parse(row.content);
+  const {name,parts,zone,alerts,personalList:personal,shopping} = JSON.parse(row.content);
   const draft = row.state === "draft";
   const actions = parts.filter(actionable);
-  const lines = [name + (draft ? " · проверь разбор" : " · выполнено " + actions.filter(p=>p.done).length + "/" + actions.length)];
+  const lines = [name + (draft ? (personal ? " · проверь список" : " · проверь разбор") : " · выполнено " + actions.filter(p=>p.done).length + "/" + actions.length)];
   if (notice) lines.unshift(notice);
   const timed=parts.some(p=>p.due);
   if (timed) lines.push(zone + (draft ? " · проверь сроки" : alerts ? " · напоминания включены" : " · без напоминаний"));
   const rows = [];
   parts.forEach((p,i)=>{
     const task = actions.includes(p);
-    lines.push((i+1) + ". " + (p.done ? "✓ " : "") + p.type + " — " + p.text +
+    lines.push((i+1) + ". " + (p.done ? "✓ " : "") + (personal ? "" : p.type + " — ") + p.text +
       (p.due ? " · " + stamp(p.due,zone) : "") + (blocked(parts,p) ? " · ждёт №"+(p.after+1) : ""));
-    if (!draft && task && !blocked(parts,p)) rows.push([button((p.done ? "Вернуть " : "Готово ") + "№" + (i+1), "sec:" + (p.done ? "undo" : "done") + i + ":" + row.id)]);
+    if (!draft && task && !blocked(parts,p)) rows.push([button((p.done ? "Вернуть " : shopping ? "Куплено " : "Готово ") + "№" + (i+1), "sec:" + (p.done ? "undo" : "done") + i + ":" + row.id)]);
   });
   const open = actions.filter(p=>!p.done);
-  if (open.length) {
+  if (!personal && open.length) {
     const subject = open.slice(0,3).map(p=>"«"+p.text.slice(0,120).replace(/[.]+$/u,"")+"»").join(", ");
     const reply = "Спасибо! Хочу сверить детали. " + subject + ". Подскажите, пожалуйста, кто отвечает за каждый пункт и какие сроки в силе?";
     lines.push("\nЧерновик ответа\n" + reply);
     if (reply.length <= 256) rows.push([{text:"Скопировать ответ",copy_text:{text:reply}}]);
-  } else if (draft) lines.push("\nЧерновик ответа\nСпасибо! Верно ли я понял, что актуально следующее — «"+parts[0].text+"»?");
-  if (draft) rows.unshift([button("Сохранить проект","sec:save:"+row.id),button("Отмена","cancelitem:"+row.id)]);
-  else rows.push([button("Все протоколы","sec:list0")]);
+  } else if (draft && !personal) lines.push("\nЧерновик ответа\nСпасибо! Верно ли я понял, что актуально следующее — «"+parts[0].text+"»?");
+  if (draft) rows.unshift([button(personal?"Сохранить список":"Сохранить проект","sec:save:"+row.id),button("Отмена","cancelitem:"+row.id)]);
+  else rows.push([personal?button("Личные дела","life:0"):button("Все протоколы","sec:list0")]);
   if (draft && timed) {
     rows[0][0].text="Без напоминаний";
     rows.unshift([button("Сохранить с напоминаниями","sec:alarm:"+row.id)]);
@@ -94,19 +95,20 @@ export async function secretary(db,message,text,now,render) {
     return render(lines.join("\n"),rows);
   }
   const match=/^(?:\/meeting|разбери (?:переговоры|переписку|договорённости)|проект[ \t]+([^:\n]{1,48}))(?:(?:[ \t]*:|\n)[ \t]*([\s\S]+))?$/iu.exec(text);
-  if (!match) return false;
+  const personal=personalList(text);
+  if (!match && !personal) return false;
   const reply=message.reply_to_message;
-  const source=(match[2] || (reply?.chat?.id===owner && (reply.text || reply.caption)) || "").trim();
-  if (!source) return match[1] && !reply ? false : render(help);
-  const name=match[1]?.trim() || "Переговоры";
+  const source=(personal?.source || match?.[2] || (reply?.chat?.id===owner && (reply.text || reply.caption)) || "").trim();
+  if (!source) return match?.[1] && !reply ? false : render(help);
+  const name=personal?.name || match?.[1]?.trim() || "Переговоры";
   const chunks=source.split(/[;\n]+|(?<=[.!?])\s+/u).map(s=>s.trim()).filter(Boolean);
   if (!chunks.length || source.length>1600 || chunks.length>10 || chunks.some(s=>s.length>350))
     return render("Раздели текст на части до 10 пунктов и 1600 символов. Каждый пункт до 350 символов.");
-  const parts=chunks.map(text=>({text,type:classify(text),done:false}));
+  const parts=chunks.map(text=>({text,type:personal?"Задача":classify(text),done:false}));
   const zone=await everydayStore(db).timezone(owner);
-  const problem=deadlines(parts,now,zone);
+  const problem=personal?.shopping ? null : deadlines(parts,now,zone);
   if (problem) return render(problem);
-  const row=await everydayStore(db).draft(owner,message.message_id,"note",title,JSON.stringify({version:1,name,zone,key:name.toLowerCase(),parts}),now);
+  const row=await everydayStore(db).draft(owner,message.message_id,"note",title,JSON.stringify({version:1,name,zone,...(personal?{personalList:true,shopping:personal.shopping}:{}),key:name.toLowerCase(),parts}),now);
   if (row.title!==title || row.state!=="draft") return render("Проверь сохранённые протоколы в /projects.");
   return preview(row,render);
 }

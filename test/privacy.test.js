@@ -2125,3 +2125,89 @@ test("supplier name can be attached by reply to a private forwarded promise",asy
   assert.match(card.text,/15:30.*прайс/);
   assert.doesNotMatch(card.text,/555/);
 });
+
+test("life checklists retain decimal quantities, allow undo and never record expenses",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  const click=async (data,id=11)=>(await f.click(id,data)).at(-1).body;
+  const first=b=>b.reply_markup.inline_keyboard[0][0];
+  const draft=await send("Список покупок: хлеб, 1,5 кг яблок,молоко");
+  assert.match(draft.text,/2\. 1,5 кг яблок\n3\. молоко/);
+  assert.doesNotMatch(draft.text,/Черновик ответа/);
+  const saved=await click(first(draft).callback_data);
+  assert.equal(first(saved).text,"Куплено №1");
+  const done=first(saved).callback_data;
+  assert.match((await click(done,12)).text,/недоступен/);
+  assert.match((await click(done)).text,/1\/3/);
+  const again=await click(done);
+  assert.match(again.text,/1\/3/);
+  assert.match((await click(first(again).callback_data)).text,/0\/3/);
+  assert.match(first(await send("/life")).text,/осталось 3/);
+  assert.equal((await send("/life",12)).reply_markup.inline_keyboard.length,0);
+  assert.match((await send("Баланс")).text,/Покупки — 0/);
+});
+
+test("personal plans use project dependencies and optional reminder controls",async t=>{
+  const f=fixture(t);
+  for(const name of ["Поездка Пластун","Авто Эльгранд","Семья","Цель Пасека"]){
+    const draft=(await f.sendMessage(11,name+": проверить список завтра в 12:30; после №1 собрать вещи"))[0].body;
+    assert.match(draft.text,/ждёт №1/);
+    const save=draft.reply_markup.inline_keyboard[0][0];
+    assert.match(save.callback_data,/sec:alarm/);
+    const saved=(await f.click(11,save.callback_data)).at(-1).body;
+    assert.match(saved.text,/напоминания включены/);
+    assert.doesNotMatch(saved.text,/Черновик ответа/);
+  }
+  assert.equal((await f.sendMessage(11,"/life"))[0].body.reply_markup.inline_keyboard.length,4);
+});
+
+test("monthly reminders clamp February and resume the nominal day without double sends",async t=>{
+  const f=fixture(t);
+  const text="Платёж интернет 800 ₽ каждый месяц 31 числа в 10:00";
+  const get=async()=> (await f.sendMessage(11,text))[0].body;
+  const initial=await get();
+  assert.match(initial.text,/31\.12\.2026, 10:00/);
+  assert.match((await get()).text,/Уже есть/);
+  const stop=initial.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,stop);
+  const sent=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/sendMessage")) sent.push(JSON.parse(options.body));
+    return Response.json({ok:true});
+  });
+  const tick=async time=>{
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:time},f.env,{waitUntil:job=>jobs.push(job)});
+    await Promise.all(jobs);
+  };
+  await tick(Date.UTC(2026,11,31));
+  await tick(Date.UTC(2026,11,31));
+  await tick(Date.UTC(2027,0,31));
+  await tick(Date.UTC(2027,1,28));
+  assert.equal(sent.length,3);
+  assert.match(sent[1].text,/28\.02\.2027/);
+  assert.match(sent[2].text,/31\.03\.2027/);
+  await f.click(11,stop,Date.UTC(2027,2,1));
+  await tick(Date.UTC(2027,2,31));
+  assert.equal(sent.length,3);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text,/Другие расходы — 0/);
+});
+
+test("birthday calendar validates dates, honours timezone and restores leap day",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await send("Часовой пояс: Москва");
+  assert.match(await send("День рождения Маша 31.04"),/Проверь дату/);
+  assert.match(await send("День рождения Маша 29.02"),/28\.02\.2027, 09:00 · Europe\/Moscow/);
+  const item=f.sqlite.prepare("SELECT * FROM everyday_items WHERE kind='reminder'").get();
+  assert.equal(item.due_at,Date.UTC(2027,1,28,6));
+  const {calendarDelivery}=await import("../src/life.js");
+  assert.equal(calendarDelivery(item,item.due_at).next,Date.UTC(2028,1,29,6));
+  await f.sendMessage(11,"Платёж тест каждый месяц 10 числа",{forward_origin:{type:"user"}});
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,1);
+});
+
+test("birthday in a missing local hour still fires that day",async()=>{
+  const {calendarNext}=await import("../src/life.js");
+  assert.equal(calendarNext("Автоплан · календарь 3 29 02:30",Date.UTC(2026,2,1),"Europe/Amsterdam"),Date.UTC(2026,2,29,1));
+});
