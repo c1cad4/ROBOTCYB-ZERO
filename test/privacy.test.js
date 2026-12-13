@@ -1283,6 +1283,20 @@ test("Oracle shares a private journal between Mini App and Telegram and checks o
   const b=await (await rpc(payload)).json();
   assert.equal(a.game,true);
   assert.equal(a.id,b.id);
+  const say = async (question, requestId, id) =>
+    (await rpc({action:"chat",question,requestId,id})).json();
+  assert.match((await say("Привет, как дела?","000000000001")).reply,/RobotCYB/u);
+  const advice = await say("Мне написать первым?","000000000002");
+  assert.equal(advice.verdict,"Скорее да");
+  assert.equal(advice.id,undefined);
+  assert.match((await say("Угадай, сколько яиц собрали сегодня","000000000003")).reply,/догадка/u);
+  const forecast = await say("Поставщик ответит завтра до 12? Обычно отвечает утром.","000000000004");
+  assert.equal(forecast.verdict,"Скорее да");
+  assert.match(forecast.check.label,/12:00/u);
+  const proposal = await say("Проверь вечером","000000000005",forecast.id);
+  assert.equal(proposal.entry.id,forecast.id);
+  assert.match(proposal.check.label,/19:00/u);
+  assert.equal((await rpc({action:"schedule",id:forecast.id,due:proposal.check.due})).status,200);
   assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
 });
 
