@@ -1,3 +1,5 @@
+import { watchRequest, stopWatch, checkWatches } from "./watch.js";
+import { businessReply, undoEntry } from "./business.js";
 import { configureCheck, deliverChecks, rememberStatement } from "./initiative.js";
 import { internetReply } from "./internet.js";
 import { planRequest, routineDelivery } from "./routines.js";
@@ -262,6 +264,8 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (/^personal:(show|pause|resume|auto|manual)$/u.test(query.data)) {
     return personalMemory(env.DB, query.from.id, query.data.slice(9), render, now);
   }
+  if (/^watchurl:[a-f0-9-]{36}$/u.test(query.data)) return stopWatch(env.DB, query.from.id, query.data.slice(9), render);
+  if (/^undoentry:[a-f0-9-]{36}$/u.test(query.data)) return undoEntry(env.DB, query.from.id, query.data.slice(10), render);
   if (query.data === "eye:journal") return oracleJournal(env,query.from.id,render);
   if (query.data?.startsWith("eye:")) return oracleCallback(query.data,env,query.from.id,now,render);
   if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
@@ -627,6 +631,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 
   const source = (message.text ?? message.caption ?? "").trim();
   if (!message.forward_origin) {
+    if (!message.forward_date && await watchRequest(env.DB, message.from.id, message.message_id, source, now, render) !== false) return;
+    if (!message.forward_date && await businessReply(env.DB, message, source, now, render) !== false) return;
     if (!message.forward_date && await planRequest(env.DB, message, source, now, render) !== false) return;
     const internet = await internetReply(source);
     if (internet !== null) return render(internet);
@@ -1121,6 +1127,7 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
+        track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));
         track("subscriptions", deliverSubscriptions(env, now, api, access));

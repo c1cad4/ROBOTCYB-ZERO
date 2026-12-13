@@ -1690,3 +1690,75 @@ test("media queue retains document instructions and same-chat comparison photos 
     await jobs.finish(job, "done");
   }
 });
+
+test("cash report counts confirmed purchases once and scopes reversals", async t => {
+  const f = fixture(t);
+  await f.sendMessage(11,"Купил 40 кг пшеницы за 1350, запиши");
+  await f.sendMessage(11, "Доход 2000 яйца");
+  const expense = (await f.sendMessage(11, "Расход 150 доставка"))[0];
+  const undo = expense.body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12, undo);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text, /Разница — 500/);
+  await f.click(11, undo);
+  assert.match((await f.sendMessage(11,"Отчёт за неделю"))[0].body.text, /Разница — 650/);
+  assert.match((await f.sendMessage(12,"Баланс"))[0].body.text, /Разница — 0/);
+});
+
+test("stock, debt and supplier units stay separate", async t => {
+  const f = fixture(t);
+  const reply = async text => (await f.sendMessage(11,text))[0].body.text;
+  await reply("Приход 40 кг пшеница");
+  await reply("Списать 5 кг пшеница");
+  await reply("Я должен 1200 Ивану");
+  await reply("Вернул 500 Ивану");
+  assert.match(await reply("Долги"), /700/);
+  assert.match(await reply("Запасы"), /35/);
+  assert.match(await reply("Сравни поставщиков: А 40 кг за 1350; Б 30 кг за 990"), /Б — 33 .*\nА — 33,75/);
+  assert.match(await reply("Себестоимость 150 шт за 2400"), /16/);
+});
+
+test("price watch ignores unchanged prices, duplicate ticks and foreign cancellation", async t => {
+  const f = fixture(t);
+  const {checkWatches} = await import("../src/watch.js");
+  let price = 100;
+  t.mock.method(globalThis,"fetch",async () => new Response('<script type="application/ld+json">' +
+    JSON.stringify({"@type":"Product",offers:{priceCurrency:"RUB",price}}) + '</script>'));
+  const [created] = await f.sendMessage(11,"Следи за ценой https://www.ozon.ru/product/example-1/");
+  const cancel = created.body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,cancel);
+  const sent = [];
+  const tick = h => checkWatches(f.env.DB, f.time+h*3600000, async (_, body) => sent.push(body), ["11"]);
+  await tick(1);
+  price = 80;
+  await Promise.all([tick(2),tick(2)]);
+  await tick(3);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].text,/100 → 80/);
+  await f.click(11,cancel);
+  price = 70;
+  await tick(4);
+  assert.equal(sent.length,1);
+});
+
+test("GitHub watch reports the newest revision only after change", async t => {
+  const f = fixture(t);
+  const {checkWatches} = await import("../src/watch.js");
+  let sha = "a".repeat(40);
+  t.mock.method(globalThis,"fetch",async () => Response.json([{sha}]));
+  await f.sendMessage(11,"Следи за репозиторием https://github.com/cyberia-to/cyber");
+  const sent = [];
+  sha = "b".repeat(40);
+  await checkWatches(f.env.DB, f.time+3600000, async (_, body) => sent.push(body), ["11"]);
+  assert.ok(sent[0].text.endsWith("/commit/"+sha));
+});
+
+test("purchase list uses latest minimum and preserves stock", async t => {
+  const f = fixture(t);
+  const reply = async text => (await f.sendMessage(11,text))[0].body.text;
+  await reply("Приход 40 кг пшеница");
+  await reply("Минимум 100 кг пшеница");
+  await reply("Минимум 50 кг пшеница");
+  assert.match(await reply("Что докупить?"), /докупить 10/);
+  assert.match(await reply("Запасы"), /40/);
+  assert.match(await reply("Прибыль: выручка 3000 затраты 2400"), /600/);
+});
