@@ -536,7 +536,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const listButton = [[button(t.continue, "list")]];
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && !message.forward_date && !message.reply_to_message &&
-      /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|идея|работа|проект|цель|прогресс|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
+      /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|идея|работа|проект|цель|следующий шаг|прогресс|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
     return personalMemory(env.DB, message.from.id, question, render, now);
   }
   if (question && /^(?:озвучь(?: ответ)?|\/voice(?:_xai)?)$/iu.test(question)) {

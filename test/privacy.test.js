@@ -1194,7 +1194,11 @@ test("supplier follow-up sends a single due notification and drafts privately on
   assert.match((await f.click(12, compose.callback_data, due)).at(-1).body.text, /Черновик доступен после срока/u);
   const preview = (await f.click(11, compose.callback_data, due)).at(-1).body.text;
   assert.match(preview, /Подскажите, пожалуйста, актуальную цену и срок доставки/u);
+  const brief = async id => (await f.sendMessage(id, "План на день", {}, due))[0].body.text;
+  assert.match(await brief(11), /Пора уточнить.*комбикорм/);
+  assert.doesNotMatch(await brief(12), /комбикорм/);
   await f.click(11, close.callback_data, due);
+  assert.doesNotMatch(await brief(11), /комбикорм/);
   assert.match((await f.click(11, compose.callback_data, due)).at(-1).body.text, /пока ожидание открыто/u);
 });
 
@@ -1456,14 +1460,14 @@ test("routine delivery reschedules once, supports cancellation and one-time caps
   await tick(due);
   assert.equal(delivered.length, 4);
   assert.ok(delivered.some(x => x.text.includes("Письмо из прошлого")));
-  const cancel = delivered.find(x => x.text.includes("насос")).reply_markup.inline_keyboard[0][0].callback_data;
+  const cancel = delivered.find(x => x.text.startsWith("🔔 ") && x.text.includes("насос")).reply_markup.inline_keyboard[0][0].callback_data;
   await f.click(12, cancel, due);
   await tick(due + 86400000);
   assert.equal(delivered.length, 6);
   await f.click(11, cancel, due + 86400000);
   await tick(due + 7 * 86400000);
   assert.equal(delivered.length, 8);
-  assert.equal(delivered.filter(x => x.text.includes("корм")).length, 2);
+  assert.equal(delivered.filter(x => x.text.startsWith("🔔 ") && x.text.includes("корм")).length, 2);
 });
 
 test("goal progress belongs to the current goal and respects profile pause", async (t) => {
@@ -1797,4 +1801,38 @@ test("chat quotas isolate accounts, roll over and retain preferences", async t =
   assert.equal(await reserveChat(f.env.DB,11,f.time+201*60000),false);
   assert.ok(await reserveChat(f.env.DB,11,f.time+86400000));
   assert.equal((await personalityStore(f.env.DB).read(11)).language,"ru");
+});
+
+test("daily brief replaces only one slot and supports owner cancellation", async t => {
+  const f = fixture(t);
+  const send = async (text, id=11) => (await f.sendMessage(id,text))[0].body;
+  await send("Утренний план в 08:00");
+  await send("Вечерние итоги в 20:00");
+  assert.match((await send("Утренний план в 09:00")).text,/09:00/);
+  const list = await send("/brief");
+  assert.doesNotMatch(list.text.split("Чтобы")[0], /08:00/);
+  assert.equal(list.reply_markup.inline_keyboard.length,2);
+  assert.match((await send("/brief",12)).text,/выключена/);
+  const cancel = list.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,cancel);
+  assert.equal((await send("/brief")).reply_markup.inline_keyboard.length,2);
+  await f.click(11,cancel);
+  assert.equal((await send("/brief")).reply_markup.inline_keyboard.length,1);
+});
+
+test("focus includes recurring work and private next step only for current goal", async t => {
+  const f = fixture(t);
+  const send = async (text,id=11) => (await f.sendMessage(id,text))[0].body.text;
+  await send("Запомни цель: сад");
+  await send("Запомни следующий шаг: купить саженцы");
+  await send("Каждый день в 17:00 полить грядки");
+  const plan = await send("С чего начать день?");
+  assert.match(plan,/саженцы/);
+  assert.match(plan,/грядки/);
+  assert.doesNotMatch(await send("Итоги дня",12),/саженцы|грядки/);
+  await f.click(11,"personal:pause");
+  assert.doesNotMatch(await send("Итоги дня"),/саженцы/);
+  await f.click(11,"personal:resume");
+  await send("Запомни цель: пасека");
+  assert.doesNotMatch(await send("Итоги дня"),/саженцы/);
 });

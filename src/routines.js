@@ -1,4 +1,5 @@
 import { everydayStore, parseReminder, reminderDayEnd } from "./everyday.js";
+import { followupTitle } from "./followups.js";
 import { personalityStore } from "./personality.js";
 
 const series = "Автоплан · ";
@@ -21,22 +22,39 @@ export function nextOccurrence(title, now, zone) {
 
 async function digest(db, owner, now, zone, label) {
   const end = reminderDayEnd(now, zone);
-  const items = await db.prepare(`SELECT content, due_at FROM everyday_items
-    WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND due_at < ?
-    AND title NOT LIKE ? AND title != ? ORDER BY due_at LIMIT 10`)
-    .bind(owner, end, series + "%", capsule).all();
+  const [items, waiting] = await db.batch([
+    db.prepare(`SELECT content, due_at FROM everyday_items
+      WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND due_at < ?
+      AND title NOT IN (?, ?) AND title NOT LIKE ? ORDER BY due_at LIMIT 9`)
+      .bind(owner, end, capsule, followupTitle, series + "% digest"),
+    db.prepare(`SELECT content, due_at FROM everyday_items
+      WHERE owner_id = ? AND kind = 'reminder' AND state IN ('saved','sent')
+      AND title = ? AND due_at < ? ORDER BY due_at LIMIT 4`).bind(owner, followupTitle, end),
+  ]);
+  const stamp = row => new Date(row.due_at).toLocaleString("ru-RU", {
+    timeZone: zone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+  });
   const profile = await personalityStore(db).read(owner);
   const lines = [label + " · " + zone];
   if (!profile.memoryPaused && profile.personal?.goal) {
     lines.push("Цель — " + profile.personal.goal);
     if (profile.personal.progress) lines.push("Прогресс — " + profile.personal.progress);
   }
-  lines.push("Активные разовые напоминания до конца дня");
-  for (const row of items.results) {
-    const time = new Date(row.due_at).toLocaleTimeString("ru-RU", { timeZone: zone, timeStyle: "short" });
-    lines.push("• " + time + " " + row.content.slice(0, 160));
+  if (!profile.memoryPaused && profile.personal?.step) lines.push("Следующий шаг — " + profile.personal.step);
+  lines.push("Дела до конца дня");
+  for (const row of items.results.slice(0, 8)) {
+    lines.push((row.due_at < now ? "Срок прошёл · " : "• ") + stamp(row) + " " + row.content.slice(0, 145));
   }
+  if (items.results.length > 8) lines.push("Ещё дела — /today");
   if (!items.results.length) lines.push("Свободно.");
+  if (waiting.results.length) {
+    lines.push("Жду ответа · /waiting");
+    for (const row of waiting.results.slice(0, 3)) {
+      lines.push((row.due_at <= now ? "Пора уточнить · " : "До ") + stamp(row) + " — " +
+        row.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 130));
+    }
+    if (waiting.results.length > 3) lines.push("Остальные — /waiting");
+  }
   if (label === evening) {
     const start = reminderDayEnd(end - 36 * 3600000, zone);
     const totals = await db.prepare(`SELECT count(*) AS n FROM everyday_items
@@ -44,13 +62,26 @@ async function digest(db, owner, now, zone, label) {
       .bind(owner, start, end).first();
     lines.push("Записей в журнале за день — " + totals.n, "Что удалось сегодня? Напиши «Прогресс: …».");
   }
-  lines.push("Открытые обещания — /waiting");
+  lines.push("Расписание — /brief");
   return lines.join("\n");
 }
 
 export async function planRequest(db, message, text, now, render) {
   const owner = message.from.id;
   const items = everydayStore(db);
+  if (/^(?:\/brief|мои сводки|расписание сводок)$/iu.test(text)) {
+    const { results } = await db.prepare(`SELECT id, content, due_at, timezone FROM everyday_items
+      WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND title LIKE ?
+      ORDER BY due_at LIMIT 8`).bind(owner, series + "% digest").all();
+    const lines = results.map(row => row.content + " · " +
+      new Date(row.due_at).toLocaleString("ru-RU", { timeZone: row.timezone }) + " · " + row.timezone);
+    return render(["Мои сводки", ...lines, !lines.length ? "Рассылка выключена." : "",
+      "Чтобы включить или сменить время, напиши «Утренний план в 08:00» или «Вечерние итоги в 20:00».",
+      "Разово — «С чего начать день?» или «Итоги дня»."].filter(Boolean).join("\n"),
+      results.map(row => [{ text: "Отключить · " + row.content, callback_data: "stopreminder:" + row.id }]));
+  }
+  if (/^(?:с чего начать день|что у меня на день|план на день)[?!.]*$/iu.test(text)) text = morning;
+  if (/^(?:как прошёл день|как прошел день|итоги дня)[?!.]*$/iu.test(text)) text = evening;
   const progress = /^прогресс\s*:\s*(.+)$/iu.exec(text);
   if (progress) {
     const store = personalityStore(db);
@@ -81,6 +112,24 @@ export async function planRequest(db, message, text, now, render) {
     due = nextOccurrence(title, now, zone);
   }
   if (!due || due <= now || !task || task.length > 500) return render("Укажи будущую дату и текст до 500 символов. Например, «Капсула 01.01.2030 в 12:00 Открой письмо».");
+  if (summary) {
+    // Replace only this digest type, atomically. Keep the old row for replay detection.
+    const id = crypto.randomUUID();
+    const [insert] = await db.batch([
+      db.prepare(`INSERT INTO everyday_items
+        (id,owner_id,message_id,kind,title,content,state,created_at,due_at,timezone)
+        VALUES (?,?,?,'reminder',?,?,'saved',?,?,?)
+        ON CONFLICT(owner_id,message_id,kind) DO NOTHING`)
+        .bind(id, owner, message.message_id, title, task, now, due, zone),
+      db.prepare(`UPDATE everyday_items SET state='sent', due_at=NULL, lease_until=NULL
+        WHERE owner_id=? AND kind='reminder' AND state='saved' AND title LIKE ? AND content=?
+        AND id<>? AND EXISTS (SELECT 1 FROM everyday_items WHERE id=?)`)
+        .bind(owner, series + "% digest", task, id, id),
+    ]);
+    if (!insert.meta.changes) return true;
+    return render(task + " · каждый день в " + title.split(" ")[3] + " · " + zone + "\nРасписание — /brief",
+      [[{ text: "Отключить", callback_data: "stopreminder:" + id }]]);
+  }
   const item = await items.draft(owner, message.message_id, "reminder", title, task, now, due, zone);
   if (item.state !== "draft") return true;
   if (!await items.save(owner, item.id, now)) return render("Не удалось сохранить время. Выбери более позднее.");
