@@ -1611,3 +1611,82 @@ test("resume uses only the active conversation", async t => {
   await f.sendMessage(11, "/new");
   assert.doesNotMatch((await f.sendMessage(11, "Продолжим"))[0].body.text, /Посадим липы/);
 });
+
+test("Word and Excel captions use Cloudflare conversion before analysis", async t => {
+  const f = fixture(t);
+  const types = [];
+  f.env.AI = {
+    toMarkdown: async ({ blob }) => {
+      types.push(blob.type);
+      return { data: "Итого 1350" };
+    },
+    run: async (_, input) => ({ response: JSON.parse(input.messages[1].content).document }),
+  };
+  t.mock.method(globalThis, "fetch", async url => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "documents/test.xlsx" } })
+    : new Response("mock"));
+  for (const extension of ["docx", "XLSX", "xls"]) {
+    const [reply] = await f.sendMessage(11, "", {
+      document: { file_name: "test." + extension, file_id: "file" }, caption: "Проверь сумму",
+    });
+    assert.equal(reply.body.text, "Итого 1350");
+  }
+  assert.match(types[0], /wordprocessingml/);
+  assert.match(types[1], /spreadsheetml/);
+  assert.equal(types[2], "application/vnd.ms-excel");
+});
+
+test("photo edits use input bytes, comparison uses two images and handwriting requests literal text", async t => {
+  const f = fixture(t);
+  const jpeg = Uint8Array.of(255, 216, 255, 217);
+  t.mock.method(globalThis, "fetch", async url => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(jpeg));
+  f.env.AI = { async run(model, payload) {
+    if (model.includes("klein")) {
+      const form = await new Response(payload.multipart.body, { headers: { "content-type": payload.multipart.contentType } }).formData();
+      assert.equal(form.get("input_image_0").size, 4);
+      assert.equal(form.get("prompt"), "Замени фон на лес");
+      return { image: btoa(String.fromCharCode(...jpeg)) };
+    }
+    if (model.includes("gemma")) {
+      assert.equal(payload.messages[1].content.filter(x => x.type === "image_url").length, 2);
+      return { response: "Добавилась дверь" };
+    }
+    assert.match(payload.messages[1].content, /неразборчиво/);
+    return { response: "Слово [неразборчиво]" };
+  }};
+  const photo = [{ file_id: "image" }];
+  const reply_to_message = { chat: { id: 11 }, photo };
+  const [edit] = await f.sendMessage(11, "Замени фон на лес", { reply_to_message });
+  assert.equal(edit.method, "sendPhoto");
+  assert.equal(edit.body.photo.type, "image/jpeg");
+  const [comparison] = await f.sendMessage(11, "", { photo, reply_to_message, caption: "Сравни фото" });
+  assert.equal(comparison.body.text, "Добавилась дверь");
+  const [ocr] = await f.sendMessage(11, "", { photo, caption: "Прочитай рукописный текст" });
+  assert.match(ocr.body.text, /неразборчиво/);
+});
+
+test("media queue retains document instructions and same-chat comparison photos only", async t => {
+  const f = fixture(t);
+  const jobs = mediaJobs(f.env.DB);
+  const { mediaUpdate } = await import("../src/media-jobs.js");
+  const reply = { chat: { id: 11 }, photo: [{ file_id: "first" }], text: "private context" };
+  for (const message of [
+    f.message(11, "", {document: {file_id: "excel", file_name: "test.xlsx"}, caption: "Проверь сумму"}),
+    f.message(11, "", {photo: [{file_id: "second"}], reply_to_message: reply, caption: "Сравни фото"}),
+    f.message(11, "Замени фон", {reply_to_message: reply}),
+  ]) {
+    const queued = mediaUpdate({message}, ["11"]);
+    await jobs.enqueue(queued.message, queued.kind, f.time);
+    const job = await jobs.claim(11, message.message_id, f.time);
+    const stored = JSON.parse(job.payload);
+    assert.equal(stored.caption, message.caption);
+    if (message.reply_to_message) {
+      assert.equal(stored.reply_to_message.photo[0].file_id, "first");
+      assert.equal(stored.reply_to_message.chat.id, 11);
+      assert.equal(stored.reply_to_message.text, undefined);
+    }
+    await jobs.finish(job, "done");
+  }
+});

@@ -52,7 +52,7 @@ const copy = {
     taskReady: "📋 Поручения. Напиши, что нужно сделать, или перешли сообщение. Покажу карточку, которую можно сохранить.",
     chatTitle: "Диалог",
     welcome: "🟢 RobotCYB\n\nПривет! Я RobotCYB. Помогу разобраться с вопросом, придумать текст или сохранить поручение.",
-    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые и PDF обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Очередь временно хранит данные для получения файла. После обработки удаляет их, оставляя статус задания до 48 часов. Еженедельная история включается в настройках. Для неё бот хранит до семи недавних сообщений из личного ИИ-чата до недели и передаёт их Cloudflare Workers AI. Сообщения Telegram удаляются отдельно.",
+    privacy: "Политика ROBOTCYB: https://robotcyb.ai/privacy/\nДокумент пока на согласовании. В пилоте текст поручения, Telegram ID и номер сообщения сохраняются в D1; черновики удаляются при плановой очистке после 24 часов. В режиме ИИ-чата история диалога сохраняется в D1, а текст запроса и недавний контекст передаются Cloudflare Workers AI для ответа. Команда /research передаёт поисковый запрос Википедии. Голосовые, фото и документы обрабатываются Cloudflare. Подтверждённые заметки, документы, журнал и напоминания сохраняются в D1. Очередь временно хранит данные для получения файла. После обработки удаляет их, оставляя статус задания до 48 часов. Еженедельная история включается в настройках. Для неё бот хранит до семи недавних сообщений из личного ИИ-чата до недели и передаёт их Cloudflare Workers AI. Сообщения Telegram удаляются отдельно.",
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
@@ -107,7 +107,7 @@ const copy = {
     taskReady: "📋 Assignments. Type what needs to be done or forward a message. You can save the card I show you.",
     chatTitle: "Conversation",
     welcome: "🟢 RobotCYB\n\nHi, I’m RobotCYB. Ask a question, draft something, or save an assignment. Forward a text message to turn it into an assignment card.",
-    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages and PDFs. Confirmed notes, documents, journal entries and reminders are saved in D1. File retrieval data is queued temporarily. After processing, only the job status is kept for up to 48 hours. The optional weekly story keeps up to seven recent private AI-chat prompts for up to one week and sends them to Cloudflare Workers AI. Telegram messages are managed separately.",
+    privacy: "ROBOTCYB privacy policy: https://robotcyb.ai/privacy/\nThe document awaits owner approval. In the pilot, assignment text, Telegram ID and message number are stored in D1; drafts are cleaned up after 24 hours. In AI chat mode, conversation history is saved in D1, and the prompt and recent context are sent to Cloudflare Workers AI to generate a reply. The /research command sends your search query to Wikipedia. Cloudflare processes voice messages, photos and documents. Confirmed notes, documents, journal entries and reminders are saved in D1. File retrieval data is queued temporarily. After processing, only the job status is kept for up to 48 hours. The optional weekly story keeps up to seven recent private AI-chat prompts for up to one week and sends them to Cloudflare Workers AI. Telegram messages are managed separately.",
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
@@ -485,12 +485,19 @@ async function proposeItem(env, message, render, { kind, title, content }, now) 
 
 async function documentText(env, file) {
   const name = file.file_name || "document";
-  if (!/\.(?:pdf|txt|md|csv)$/iu.test(name)) return null;
+  const extension = /\.(pdf|docx|xlsx|xls|txt|md|csv)$/iu.exec(name)?.[1].toLowerCase();
+  if (!extension) return null;
   const buffer = await telegramFile(env.TELEGRAM_BOT_TOKEN, file.file_id, 4_000_000);
-  if (!/\.pdf$/iu.test(name)) return new TextDecoder().decode(buffer);
-  if (!env.AI?.toMarkdown) throw new Error("PDF conversion is unavailable");
-  const converted = await env.AI.toMarkdown({ name, blob: new Blob([buffer], { type: "application/pdf" }) });
-  if (converted.format === "error" || typeof converted.data !== "string") throw new Error("PDF conversion failed");
+  const formats = {
+    pdf: "application/pdf",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    xls: "application/vnd.ms-excel",
+  };
+  if (!formats[extension]) return new TextDecoder().decode(buffer);
+  if (!env.AI?.toMarkdown) throw new Error("Document conversion unavailable");
+  const converted = await env.AI.toMarkdown({ name, blob: new Blob([buffer], { type: formats[extension] }) });
+  if (converted.format === "error" || typeof converted.data !== "string") throw new Error("Document conversion failed");
   return converted.data;
 }
 
@@ -608,11 +615,11 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       console.warn("media_stage_failed", { kind: "document", stage: "extraction" });
       return render("Не удалось извлечь текст. Попробуй отправить TXT или PDF с текстовым слоем.");
     }
-    if (content === null) return render("Можно отправить PDF, TXT, Markdown или CSV.");
+    if (content === null) return render("Можно отправить DOCX, XLSX, XLS, PDF, TXT, Markdown или CSV.");
     content = content.trim();
     if (!content) return render("В документе не найден текст.");
     if (content.length > 24_000) return render("В документе больше 24 000 символов. Пришли нужный раздел отдельно.");
-    if (!message.forward_origin && /^(?:разбери|переведи|сравни|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {
+    if (!message.forward_origin && /^(?:разбери|переведи|сравни|посчитай|проверь|подведи итог|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {
       return documentReply(content, message.caption.trim(), env.AI, render);
     }
     return proposeItem(env, message, render, { kind: "document", title, content }, now);
@@ -1050,7 +1057,7 @@ async function acceptMedia(env, queued, ctx, now) {
   const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "ru");
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   const busy = state === "busy";
-  const generating = !message.photo && !message.document && !message.voice;
+  const generating = !message.photo && !message.document && !message.voice && !message.reply_to_message?.photo;
   const text = busy
     ? (ru ? "Сейчас много файлов в обработке. Пришли файл чуть позже." : "The file queue is busy. Please resend your file in a moment.")
     : (generating ? (ru ? "Рисую…" : "Generating the image…") : (ru ? "Файл получил. Обрабатываю…" : "File received. Processing…"));

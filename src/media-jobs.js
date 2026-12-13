@@ -1,5 +1,5 @@
 import { oraclePrompt } from "./oracle.js";
-import { getImageRequest, imageDocument, telegramPhoto } from "./images.js";
+import { getImageRequest, telegramPhoto } from "./images.js";
 
 const maxAttempts = 3;
 const leaseMs = 180_000;
@@ -20,13 +20,16 @@ export function mediaJobs(db) {
         ...(file ? { [kind]: { file_id: file.file_id, file_size: file.file_size,
           duration: file.duration, file_name: file.file_name, mime_type: file.mime_type } } : {}),
         ...(message.photo ? { photo: [telegramPhoto(message)].filter(Boolean), caption: message.caption?.slice(0, 1000) } : {}),
-        ...(imageDocument(message.document) ? { caption: message.caption?.slice(0, 1000) } : {}),
+        ...(message.forward_origin || message.forward_date ? { forward_origin: { type: "hidden_user" } } : {}),
+        ...(message.document ? { caption: message.caption?.slice(0, 1000) } : {}),
         ...(!file && !message.photo ? { text: message.text } : {}),
         ...(message.reply_to_message ? { reply_to_message: {
           from: { is_bot: message.reply_to_message.from?.is_bot },
           text: message.reply_to_message.text === oraclePrompt ? oraclePrompt : undefined,
           caption: message.reply_to_message.caption?.slice(0, 1024),
-          photo: message.reply_to_message.photo?.length ? [{}] : undefined,
+          ...(message.reply_to_message.chat?.id === owner && telegramPhoto(message.reply_to_message)
+            ? { chat: { id: owner }, photo: [telegramPhoto(message.reply_to_message)] }
+            : { photo: message.reply_to_message.photo?.length ? [{}] : undefined }),
         } } : {}),
       });
       const { meta } = await q(`INSERT INTO media_jobs
@@ -92,6 +95,10 @@ export function mediaUpdate(update, allowlist) {
       message.chat?.type !== "private" || message.chat.id !== owner ||
       !allowlist.includes(String(owner))) return null;
   // D1 uses its existing document category for non-audio media work.
+  if (message.reply_to_message?.chat?.id === owner && telegramPhoto(message.reply_to_message)
+      && message.text && !message.text.startsWith("/") && !message.forward_origin) {
+    return { message, kind: "document" };
+  }
   if (telegramPhoto(message) || (typeof message.text === "string"
     && message.text.length <= 1030 && getImageRequest(message))) {
     return { message, kind: "document" };
