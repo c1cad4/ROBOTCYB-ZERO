@@ -1,3 +1,4 @@
+import { voiceReply, documentReply } from "./media-replies.js";
 import { personalMemory, memoryContext } from "./personal-memory.js";
 import { ownerReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
@@ -513,6 +514,13 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       /^(?:\/profile|мой профиль|что ты помнишь обо мне[?]?|(?:запомни|забудь)\s+(?:имя|работа|проект|цель|привычка|предпочтение)\s*(?::[\s\S]*)?)$/iu.test(question)) {
     return personalMemory(env.DB, message.from.id, question, render, now);
   }
+  if (question && /^(?:озвучь(?: ответ)?|\/voice(?:_xai)?)$/iu.test(question)) {
+    return voiceReply(message, env, api, render);
+  }
+  if (question && !question.startsWith("/") && message.reply_to_message?.photo?.length &&
+      message.reply_to_message.chat?.id === message.chat.id) {
+    message = { ...message, photo: message.reply_to_message.photo, caption: question };
+  }
   const eye = typeof question === "string" && /^\/eye(?:@\w+)?(?:\s+|$)([\s\S]*)$/iu.exec(question);
   const isEyeReply = question && message.reply_to_message?.from?.is_bot && message.reply_to_message.text === oraclePrompt;
   if (isEyeReply || (eye && env.ORACLE_URL)) {
@@ -581,6 +589,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     content = content.trim();
     if (!content) return render("В документе не найден текст.");
     if (content.length > 24_000) return render("В документе больше 24 000 символов. Пришли нужный раздел отдельно.");
+    if (!message.forward_origin && /^(?:разбери|переведи|сравни|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {
+      return documentReply(content, message.caption.trim(), env.AI, render);
+    }
     return proposeItem(env, message, render, { kind: "document", title, content }, now);
   }
 

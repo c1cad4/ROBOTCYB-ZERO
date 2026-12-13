@@ -1392,3 +1392,42 @@ test("private profile updates fields independently, pauses, exports and forgets"
   const result = await f.sendMessage(11, "/export_data");
   assert.match(await result.find(x => x.method === "sendDocument").body.document.text(), /Ферма/);
 });
+
+test("speech needs explicit enablement and sends the requested bot reply", async (t) => {
+  const f = fixture(t);
+  const extra = { reply_to_message: { from: { is_bot: true }, chat: { id: 11 }, text: "Добрый день" } };
+  assert.match((await f.sendMessage(11, "Озвучь", extra))[0].body.text, /отключена/);
+  f.env.ENABLE_XAI_SPEECH = "true";
+  f.env.AI = { run: async (model, input) => {
+    assert.equal(input.language, "ru");
+    return { result: { audio: "https://example.org/audio.mp3" } };
+  }};
+  assert.match((await f.sendMessage(11, "Озвучь", extra))[0].body.text, /xAI/);
+  const response = await f.sendMessage(11, "/voice_xai", extra);
+  assert.equal(response[0].method, "sendVoice");
+  assert.equal(response[0].body.chat_id, 11);
+});
+
+test("document request passes the caption and isolated document to AI", async () => {
+  const { documentReply } = await import("../src/media-replies.js");
+  const ai = { run: async (_, input) => {
+    assert.deepEqual(JSON.parse(input.messages[1].content), { document: "Цена 500", question: "Сколько?" });
+    return { response: "500" };
+  }};
+  assert.equal(await documentReply("Цена 500", "Сколько?", ai, text => text), "500");
+});
+
+test("reply to a photo reuses the image and the new question", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run(model, payload) {
+    assert.equal(payload.messages[1].content, "Какого цвета диван?");
+    return { response: "Синий диван" };
+  }};
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(Uint8Array.of(255, 216, 255, 217)));
+  const [reply] = await f.sendMessage(11, "Какого цвета диван?", {
+    reply_to_message: { chat: { id: 11 }, photo: [{ file_id: "dog" }] },
+  });
+  assert.match(reply.body.text, /Синий диван/);
+});
