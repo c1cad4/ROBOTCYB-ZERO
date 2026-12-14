@@ -1,6 +1,7 @@
 import { mediaStudio, mediaGuide, writeDraft } from "./media-studio.js";
 import { voiceRequest } from "./media-jobs.js";
-import { tableRequest, tableInstruction, sendTable } from "./table.js";
+import { word } from "./office.js";
+import { csvRows, tableRequest, tableInstruction, sendTable } from "./table.js";
 import { scheduleRequest } from "./next-plan.js";
 import { mind } from "./mind.js";
 import { review } from "./review.js";
@@ -170,7 +171,7 @@ function telegram(token) {
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
         if (key === "photo") payload.append(key, value, value.type === "image/png" ? "robotcyb.png" : "robotcyb.jpg");
-        else if (key === "document") payload.append(key, value, value.type.endsWith(".presentationml.presentation") ? "RobotCYB.pptx" : value.type.endsWith(".wordprocessingml.document") ? "RobotCYB.docx" : value.type.startsWith("text/csv") ? "RobotCYB.csv" : value.type.startsWith("text/plain") ? "RobotCYB.txt" : value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
+        else if (key === "document") payload.append(key, value, value.type.endsWith(".spreadsheetml.sheet") ? "RobotCYB.xlsx" : value.type.endsWith(".presentationml.presentation") ? "RobotCYB.pptx" : value.type.endsWith(".wordprocessingml.document") ? "RobotCYB.docx" : value.type.startsWith("text/csv") ? "RobotCYB.csv" : value.type.startsWith("text/plain") ? "RobotCYB.txt" : value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }
     }
@@ -678,13 +679,30 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     if (content.length > 24_000) return render("В документе больше 24 000 символов. Пришли нужный раздел отдельно.");
     if(!message.forward_origin && /^(?:итоги встречи|выдели задачи)$/iu.test(message.caption?.trim()??""))
       return writeDraft(env,message.from.id,now,"итоги встречи",content,render,api);
-    if(!message.forward_origin && tableRequest.test(message.caption?.trim()??"")){
+    const action=message.forward_origin?"":message.caption?.trim()??"";
+    if(/^(?:в (?:word|ворд)|\/docx|извлеки текст|\/txt)$/iu.test(action)){
+      const docx=/word|ворд|docx/iu.test(action);
+      return api("sendDocument",{chat_id:message.from.id,document:docx?word(content):new Blob([content],{type:"text/plain;charset=utf-8"}),
+        caption:"Извлечённый текст. Проверь числа и порядок строк по оригиналу."});
+    }
+    const lookup=/^найди в документе[ :]+(.{1,100})$/iu.exec(action);
+    if(lookup){
+      const needle=lookup[1].trim().toLowerCase().replaceAll("ё","е");
+      const hits=[];
+      for(const [index,line] of content.split(/\r?\n/u).entries()){
+        const pos=line.toLowerCase().replaceAll("ё","е").indexOf(needle);
+        if(pos>=0) hits.push("Строка "+(index+1)+" · "+line.slice(Math.max(0,pos-80),pos+needle.length+100));
+      }
+      return render(hits.length?"Совпадений по строкам — "+hits.length+".\n\n"+hits.slice(0,10).join("\n\n"):"В извлечённом тексте совпадений нет.");
+    }
+    if(tableRequest.test(action)){
+      if(/\.csv$/iu.test(message.document.file_name)) return sendTable(JSON.stringify(csvRows(content)),message.chat.id,api,render,action);
       if(!env.AI) return render("Распознавание таблиц временно недоступно.");
       if(!await reserveChat(env.DB,message.from.id,now)) return render("Исчерпан лимит ИИ-чата. Попробуй позже.");
       const result=await bounded(env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
         messages:[{role:"system",content:tableInstruction},{role:"user",content}],max_tokens:1500
       })).catch(()=>null);
-      return sendTable(result?.response,message.chat.id,api,render);
+      return sendTable(result?.response,message.chat.id,api,render,action);
     }
     if (!message.forward_origin && /^(?:разбери|переведи|сравни|посчитай|проверь|подведи итог|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {
       return documentReply(content, message.caption.trim(), env.AI, render);

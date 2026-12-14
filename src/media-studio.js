@@ -11,6 +11,8 @@ export const mediaGuide = [
   "Голос до 10 минут и 4 МБ. Для длинной записи пришлю TXT. Ответь на голосовое «Расшифруй» или «Итоги встречи».",
   "Фото · «Переведи на русский», «Прочитай почерк», «Разбери чек», «Карточка товара». Для уточнения ответь на фото.",
   "Фото или документ · подпись «Таблица» для CSV. Два сохранённых документа — «Сравни договоры» или «Сравни прайсы».",
+  "Фото · «Улучши фото». Рисунок · «Нарисуй с проверкой двух собак на снегу».",
+  "Фото или документ · «Таблица в Excel». Документ · «В Word», «Извлеки текст», «Найди в документе: доставка».",
   "Студия · «Пост: …», «Сценарий: …», «Объявление: …», «Презентация: …». Текст можно забрать ответом /txt.",
   "Ответь на текст «В Word» или «В PowerPoint». Для новой презентации напиши «Сделай презентацию: тема».",
   "Поиск · /sources пчеловодство — тема уйдёт в Википедию и Google Новости. Указывай только публичные темы.",
@@ -132,7 +134,7 @@ export async function mediaStudio(message,text,env,now,render,api){
     const encoded=encodeURIComponent(topic);
     const wikiSearch="Открыть поиск в Википедии\nhttps://ru.wikipedia.org/w/index.php?search="+encoded;
     const newsSearch="Открыть поиск новостей\nhttps://news.google.com/search?hl=ru&gl=RU&ceid=RU:ru&q="+encoded;
-    const items=wiki?.slice(0,2).map(x=>x.title+"\n"+x.url)??[];
+    const items=wiki?.slice(0,2).map(x=>x.title+(x.summary?"\n"+x.summary.slice(0,220):"")+"\n"+x.url)??[];
     const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")).slice(0,2);
     if(!items.length && !headlines.length)
       return render(["Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска.",wikiSearch,newsSearch].join("\n\n"));

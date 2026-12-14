@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {csvRows,sendTable,tableRequest} from "../src/table.js";
+import {searchWikipedia} from "../src/research.js";
+
+test("CSV to Excel retains literals and IDs without formulas",async()=>{
+  assert.ok(tableRequest.test("Таблица в Excel"));
+  const rows=csvRows('Код;Цена\r\n001;"=SUM(A1)"\r\n002;"35,5"');
+  assert.deepEqual(rows[2],["002","35,5"]);
+  const file=await sendTable(JSON.stringify(rows),13,(_,body)=>body.document,assert.fail,"Таблица в Excel");
+  assert.match(file.type,/spreadsheetml.sheet$/);
+  const bytes=await file.text();
+  assert.match(bytes,/^PK/);
+  assert.match(bytes,/>001</);
+  assert.match(bytes,/>=SUM\(A1\)</);
+  assert.doesNotMatch(bytes,/<f>/);
+  assert.deepEqual(csvRows('A;B\n"не закрыта;1'),[]);
+  assert.deepEqual(csvRows('A,B\n"a,b","c""d"')[1],["a,b",'c"d']);
+});
+test("public Wikipedia search falls back on the same host",async t=>{
+  t.mock.method(globalThis,"fetch",async url=>{
+    assert.equal(url.origin,"https://ru.wikipedia.org");
+    return url.pathname==="/w/api.php"?new Response(null,{status:503}):
+      Response.json({pages:[{id:7,title:"Корм",excerpt:"<b>Овёс</b>"}]});
+  });
+  assert.deepEqual(await searchWikipedia("Корм","ru"),[{title:"Корм",summary:"Овёс",url:"https://ru.wikipedia.org/?curid=7"}]);
+});

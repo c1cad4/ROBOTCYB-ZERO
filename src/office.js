@@ -103,3 +103,18 @@ export function slides(text){
   });
   return pack(parts,types,root,"presentationml.presentation");
 }
+
+ // All values are literal strings, including leading zeroes and formula-like text.
+export function spreadsheet(rows){
+  const root="xl/workbook.xml",sheet="xl/worksheets/sheet1.xml";
+  const xml=' xmlns="'+ns+'spreadsheetml/2006/main"';
+  const lines=rows.map((row,i)=>'<row r="'+(i+1)+'">'+row.map((v,j)=>{
+    const ref=String.fromCharCode(65+j)+(i+1);
+    return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+escape(v)+'</t></is></c>';
+  }).join("")+'</row>').join("");
+  return pack({
+    [root]:'<workbook'+xml+' xmlns:r="'+rel+'"><sheets><sheet name="Таблица" sheetId="1" r:id="r0"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':links(['worksheet','worksheets/sheet1.xml']),
+    [sheet]:'<worksheet'+xml+'><cols><col min="1" max="'+rows[0].length+'" width="25" customWidth="1"/></cols><sheetData>'+lines+'</sheetData><autoFilter ref="A1:'+String.fromCharCode(64+rows[0].length)+rows.length+'"/></worksheet>'
+  },{[root]:"spreadsheetml.sheet.main",[sheet]:"spreadsheetml.worksheet"},root,"spreadsheetml.sheet");
+}

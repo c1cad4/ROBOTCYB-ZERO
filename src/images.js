@@ -54,7 +54,10 @@ async function generationPrompt(prompt, ai) {
     return "A single French Bulldog, full-body portrait, compact muscular build, short flat muzzle and large upright bat ears, simple neutral background.";
   }
   const breed = /французск(?:ого|ий|их|ие) бульдог(?:а|ов|и)?(?![а-яё])/giu;
-  const anchored = subject.replace(breed,"French Bulldog with large upright bat ears, short flat muzzle and compact muscular body")
+  const anchored = subject.replace(/двух собак(?![а-яё])/giu,"two dogs")
+    .replace(/собаку(?![а-яё])/giu,"a dog").replace(/кошку(?![а-яё])/giu,"a cat")
+    .replace(/в зимней тайге/giu,"in snowy taiga forest").replace(/на фоне зимней тайги/giu,"against a snowy taiga forest")
+    .replace(breed,"French Bulldog with large upright bat ears, short flat muzzle and compact muscular body")
     .replace(/на (?:зел[её]ной )?траве/giu,"on lush green grass")
     .replace(/на снегу/giu,"on snow")
     .replace(/сид(?:ящего|ящий|ит|я)(?![а-яё])/giu,"sitting")
@@ -70,7 +73,13 @@ async function generationPrompt(prompt, ai) {
       ],
       max_tokens: 300,
     });
-    if (typeof translation?.response === "string" && translation.response.trim()) return prefix + translation.response.trim().slice(0, 1000);
+    if (typeof translation?.response === "string" && translation.response.trim()) {
+      const english=translation.response.trim().slice(0,1000);
+      if(/two dogs/iu.test(anchored)&&!/two dogs|2 dogs/iu.test(english)) return anchored;
+      if(/a dog/iu.test(anchored)&&!/dog/iu.test(english)) return anchored;
+      if(/a cat/iu.test(anchored)&&!/cat/iu.test(english)) return anchored;
+      return prefix+english;
+    }
   } catch {
     // The generator can still attempt the original prompt when translation is unavailable.
   }
@@ -228,15 +237,16 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
   }
   if (photos) {
     const instruction = message.caption?.trim().slice(0, 1000) ?? "";
-    if (!message.forward_origin && /^(?:измен[иь]|добавь|убери|замени|перекрась|перерисуй|отредактируй|сделай фон|сделай фото|\/edit)\s/iu.test(instruction)) {
+    const enhance=/^улучши(?: качество)?(?: фото| снимок| изображение)?[.!]?$/iu.test(instruction);
+    if (!message.forward_origin && (enhance || /^(?:измен[иь]|добавь|убери|замени|перекрась|перерисуй|отредактируй|сделай фон|сделай фото|\/edit)\s/iu.test(instruction))) {
       let photo;
       try {
-        photo = await editPhoto(message, env, instruction.replace(/^\/edit\s+/iu, ""));
+        photo = await editPhoto(message, env, enhance ? "Subtle restoration only. Correct exposure, white balance and noise. Preserve identity, all objects, text, framing and colors. Do not invent details." : instruction.replace(/^\/edit\s+/iu, ""));
       } catch {
         await render("Не получилось изменить фото. Попробуй JPEG до 2 МБ и короткую инструкцию.");
         return "failed";
       }
-      await api("sendPhoto", { chat_id: message.chat.id, photo, caption: "🎨 " + instruction });
+      await api("sendPhoto", { chat_id: message.chat.id, photo, caption: enhance ? "Версия после обработки ИИ. Сверь мелкие детали с оригиналом." : "🎨 " + instruction });
       return true;
     }
     try {
@@ -246,7 +256,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
       }
       const result = await inspectPhoto(message, env, ru);
       if (!message.forward_origin && tableRequest.test(instruction)) {
-        await sendTable(result,message.chat.id,api,render);
+        await sendTable(result,message.chat.id,api,render,instruction);
         return true;
       }
       if (typeof result === "string") await render(result);
