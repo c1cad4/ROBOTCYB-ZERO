@@ -23,7 +23,7 @@ export function normalizeTimezone(input) {
   }
 }
 
-function localWallClock(time, zone) {
+export function localWallClock(time, zone) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
@@ -32,7 +32,7 @@ function localWallClock(time, zone) {
   return Date.UTC(v.year, v.month - 1, v.day, v.hour, v.minute, v.second);
 }
 
-function toInstant(wall, zone) {
+export function toInstant(wall, zone) {
   let guess = wall;
   for (let i = 0; i < 4; i += 1) {
     const difference = wall - localWallClock(guess, zone);

@@ -128,7 +128,7 @@ export async function cybCallback(data, owner, db, render, now) {
   return showPersonality(await store.read(owner), render);
 }
 
-export const stylePrompt = (profile) => styles[profile.style][1] + (profile.flirt
+export const stylePrompt = (profile) => styles[profile.style][1] + (profile.answerLength==="кратко" ? " Ответь в 1–3 предложениях." : profile.answerLength==="подробно" ? " Объясни подробно, с примером." : "") + (profile.flirt
   ? " В личном диалоге допустим лёгкий ненавязчивый флирт, если собеседник поддерживает его. Избегай сексуального тона, флирта с несовершеннолетними, серьёзных тем и заявлений об отношениях."
   : "");
 export const styledFailure = (profile) => styles[profile.style][2];
@@ -221,7 +221,7 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
     json_extract(e.content, '$.lastWeekly') AS last_week,
     COALESCE(r.timezone, ?) AS timezone
     FROM everyday_items e LEFT JOIN reminder_settings r ON r.owner_id = e.owner_id
-    WHERE e.kind = 'note' AND e.state = 'saved' AND e.title = ? AND e.message_id = 0 AND json_extract(e.content, '$.weekly') = 1
+    WHERE e.kind = 'note' AND e.state = 'saved' AND e.title = ? AND e.message_id = 0 AND json_extract(e.content, '$.weekly') = 1 AND COALESCE(json_extract(e.content,'$.memoryPaused'),0)=0
     AND (e.due_at IS NULL OR e.due_at <= ?) AND (e.lease_until IS NULL OR e.lease_until <= ?)
     ORDER BY COALESCE(e.due_at, 0), e.owner_id`).bind(defaultZone, profileTitle, now, now).all();
   const due = [];
@@ -248,6 +248,7 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
     let finished = false, accepted = 0, retryMs = 900000;
     try {
       const [history, profile] = await Promise.all([store.snippets(owner, now), store.read(owner)]);
+      if (profile.memoryPaused) return;
       if (!profile.weekly || !history.length) {
         finished = true;
         return;
@@ -258,7 +259,7 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
       ], max_tokens: 360 }));
       const reply = result?.response?.trim();
       const current = await store.read(owner);
-      if (!reply || !current.weekly || current.weeklyEpoch !== profile.weeklyEpoch) return;
+      if (!reply || !current.weekly || current.memoryPaused || current.weeklyEpoch !== profile.weeklyEpoch) return;
       const sent = await api("sendMessage", { chat_id: owner, text: "Упущенная возможность · вымышленная развилка\n\n" + reply.slice(0, 1800),
         reply_markup: { inline_keyboard: [[action("Отключить рассылку", "cyb:weekly:0")]] } });
       accepted = sent?.date ? sent.date * 1000 : now;

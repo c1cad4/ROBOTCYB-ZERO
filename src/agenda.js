@@ -7,7 +7,7 @@ function duration(text) {
   return match && +match[1] ? Math.min(1440,+match[1]*(match[2].toLowerCase()==="мин"?1:60)) : 1;
 }
 
-export async function agenda(db,owner,now,period=1,compact=false) {
+export async function agenda(db,owner,now,period=1,compact=false,raw=false) {
   const zone=await everydayStore(db).timezone(owner);
   let end=reminderDayEnd(now,zone);
   for(let i=1;i<period;i++) end=reminderDayEnd(end+12*3600000,zone);
@@ -36,6 +36,7 @@ export async function agenda(db,owner,now,period=1,compact=false) {
     if(latest && latest.end>item.at) {latest.conflict=item.conflict=true;hits++;}
     if(!latest || latest.end<item.end) latest=item;
   }
+  if(raw) return {items,zone,truncated:meetings.results.length>100 || reminders.results.length>100};
   const clock=new Intl.DateTimeFormat("ru-RU",{timeZone:zone,day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
   const lines=[period===1?"План на сегодня · "+zone:"Ближайшие "+period+" дн. · "+zone];
   const first=items.find(r=>r.at>=now)??items[0];

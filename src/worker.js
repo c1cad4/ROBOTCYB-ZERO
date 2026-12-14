@@ -1,3 +1,4 @@
+import { mind } from "./mind.js";
 import { review } from "./review.js";
 import { bounded } from "./deadline.js";
 import { assistants } from "./assistants.js";
@@ -519,6 +520,7 @@ async function documentText(env, file) {
 }
 
 async function answerFromNotes(env, owner, question, render, hasPriceIntent = false) {
+  if ((await personalityStore(env.DB).read(owner)).memoryPaused) return render("Память на паузе. Настройки — /profile.");
   if (!question) return render("Напиши, что найти. Например: «По моим записям, сколько стоит пшеница?»");
   const records = await everydayStore(env.DB).search(owner, question);
   if (!records.length) return render("Не нашёл подходящих записей. Попробуй другое ключевое слово.");
@@ -556,6 +558,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if (question && await mind(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await review(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await assistants(message, question, env, now, render,
     input => whileTyping(api, message.chat.id, () => bounded(chatCompletion(env.AI, input)))) !== false) return;
@@ -816,10 +819,10 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     if (saved) return render(saved.answer);
     if (special.prompt && env.AI && !await reserveChat(env.DB,owner,now)) return render("Лимит ИИ-чата исчерпан. Попробуй позже.");
     const privateAnalysis = special.mode === "subtext";
-    const active = privateAnalysis ? null : await dialogs.active(owner);
-    const history = active ? await dialogs.history(owner, active.id, message.message_id) : [];
+    const active = privateAnalysis || profile.memoryPaused ? null : await dialogs.active(owner);
+    const history = active && !profile.memoryPaused ? await dialogs.history(owner, active.id, message.message_id) : [];
     return whileTyping(api, owner, () => specialAnswer(special, profile, env.AI, history, render,
-      !privateAnalysis && profile.weekly && special.prompt
+      !privateAnalysis && !profile.memoryPaused && profile.weekly && special.prompt
         ? () => preferences.remember(owner, message.message_id, special.prompt, now) : undefined,
       active ? (answer) => dialogs.save(owner, active.id, message.message_id, special.prompt, answer) : undefined));
   }
@@ -937,7 +940,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
           remembered = true;
         }
       }
-      const history = await dialogs.history(owner, active.id, message.message_id);
+      const history = profile.memoryPaused ? [] : await dialogs.history(owner, active.id, message.message_id);
       if (/^(?:продолжим|на чём остановились|продолжим вчерашний разговор)[?.!]*$/iu.test(source)) {
         const last = history.at(-1);
         if (!last) return render("В этом диалоге ещё нет истории. Выбери разговор в /dialogs.");
@@ -950,7 +953,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return true;
       };
       if (!await reserveChat(env.DB, owner, now)) return render("Лимит ИИ-чата — 12 запросов в минуту и 200 за сутки по UTC. Напоминания и записи доступны.");
-      return whileTyping(api, owner, () => answerWithAI("/chat", source, env, reply, t, [], history, save, profile));
+      return whileTyping(api, owner, () => answerWithAI("/chat", source, env, reply, t, [], history, profile.memoryPaused ? undefined : save, profile));
     }
   }
 

@@ -1,7 +1,7 @@
 import { everydayStore, parsePurchase, purchaseTitle, purchaseSummary } from "./everyday.js";
 import { followupTitle, offerFollowup } from "./followups.js";
 
-const noteTitle = "Условия поставщика RobotCYB";
+export const noteTitle = "Условия поставщика RobotCYB";
 const key = s => s.trim().replace(/\s+/gu," ").toLowerCase();
 const rub = n => (n/100).toLocaleString("ru-RU",{maximumFractionDigits:2})+" ₽";
 const button = (text,callback_data) => ({text,callback_data});
@@ -14,7 +14,7 @@ const help = [
   "«Поставщик Север» · «Кому пора написать?»",
 ].join("\n");
 
-function decode(row) {
+export function decode(row) {
   if(row.title===purchaseTitle) {
     const purchase=parsePurchase(row.content);
     if(!purchase?.supplier) return null;

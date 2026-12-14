@@ -13,13 +13,13 @@ function forwardedSender(message) {
   return Number.isSafeInteger(id) ? String(id) : null;
 }
 
-async function openFollowups(db, owner) {
+async function openFollowups(db, owner, byDue=false) {
   const { results } = await db.prepare(`SELECT r.id, r.content, r.due_at, a.content AS sender FROM everyday_items r
     LEFT JOIN everyday_items a ON a.owner_id = r.owner_id AND a.message_id = r.message_id
       AND a.kind = 'note' AND a.title = ?
     WHERE r.owner_id = ? AND r.kind = 'reminder' AND r.title = ?
       AND r.state IN ('saved','sent') AND r.due_at IS NOT NULL
-    ORDER BY r.created_at DESC LIMIT 25`).bind(followupSenderTitle, owner, followupTitle).all();
+    ORDER BY ${byDue ? "r.due_at ASC," : ""} r.created_at DESC LIMIT 25`).bind(followupSenderTitle, owner, followupTitle).all();
   return results;
 }
 
@@ -121,9 +121,12 @@ export async function offerFollowup(env, message, source, now, render, name = ""
 }
 
 export async function showFollowups(db, owner, now, render) {
-  const results = (await openFollowups(db, owner)).slice(0, 8);
-  return render(results.length ? "Жду ответа\n" + results.map((item, index) =>
-    `${index + 1}. ${item.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 360)}`).join("\n")
+  const pending = await openFollowups(db, owner,true);
+  const results = pending.slice(0,8);
+  const zone = await everydayStore(db).timezone(owner);
+  const clock = new Intl.DateTimeFormat("ru-RU",{timeZone:zone,day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  return render(results.length ? "Жду ответа · "+zone+(pending.length>8?" · первые 8 по сроку":"")+"\n" + results.map((item, index) =>
+    `${index + 1}. ${item.due_at<=now?"Срок прошёл · ":""}${clock.format(item.due_at)} · ${item.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 360)}`).join("\n")
     : "Пока нет обещаний на контроле. Перешли сообщение с обещанием и сроком.",
   results.map((item, index) => [
     action(`Ответ получен №${index + 1}`, `watchclose:${item.id}`),

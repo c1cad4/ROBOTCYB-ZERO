@@ -2520,3 +2520,66 @@ test("media retry batch gives four owners a turn and ages documents ahead of voi
   const batch=await jobs.ready(f.time);
   assert.deepEqual(batch.map(x=>x.owner_id),[11,15,12,13]);
 });
+
+test("free time merges overlapping intervals inside personal working hours",async t=>{
+  const f=fixture(t),send=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await send("Рабочее время 10:00–14:00");
+  await send("Напомни сегодня в 11:00 проверить насос на 2 часа");
+  await send("Напомни сегодня в 12:00 позвонить на 30 минут");
+  const answer=await send("Когда я свободен на 45 минут?");
+  assert.match(answer,/Сегодня · 10:00–11:00, 13:00–14:00/);
+  assert.match(answer,/Завтра · 10:00–14:00/);
+  assert.match(await send("Рабочее время 18:00–09:00"),/одного дня/);
+  assert.match(await send("/free 90"),/Сегодня · подходящих окон нет/);
+});
+test("private links include matching terms and orders only, pause and forwarding respected",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Условия Север: доставка 300 ₽");
+  await f.sendMessage(11,"Заказ Север: 30 яиц за 600");
+  await f.sendMessage(12,"Заказ Север: 88 яиц за 900");
+  const lookup=async(extras={})=>(await f.sendMessage(11,"Что связано с Север?",extras))[0].body.text;
+  const text=await lookup();
+  assert.match(text,/доставка 300/);assert.match(text,/30 яиц/);assert.doesNotMatch(text,/88 яиц/);
+  assert.doesNotMatch(await lookup({forward_date:100}),/30 яиц/);
+  await f.click(11,"personal:pause");
+  assert.match(await lookup(),/на паузе/);
+});
+test("costs use the requested period and report the break-even boundary",async t=>{
+  const f=fixture(t),run=async n=>(await f.sendMessage(11,"Сравни затраты: А 5000 + 300/мес; Б 2000 + 800/мес; "+n+" мес"))[0].body.text;
+  assert.match(await run(12),/«А» дешевле «Б» на 3000 ₽.*\n.*7-й/);
+  assert.match(await run(6),/суммы равны/);
+  assert.match(await run(1),/«Б» дешевле/);
+  assert.match(await run(0),/Укажи/);
+});
+test("paused chat neither feeds prior messages into model nor stores new turns for resume",async t=>{
+  const f=fixture(t),calls=[];
+  f.env.AI={run:async(_,x)=>{calls.push(JSON.stringify(x));return {response:"ответ"};}};
+  await f.sendMessage(11,"/chat");
+  await f.sendMessage(11,"Отвечай кратко");
+  await f.sendMessage(11,"Мой любимый цвет бирюзовый");
+  assert.match(calls.at(-1),/1–3 предложениях/);
+  await f.click(11,"personal:pause");
+  await f.sendMessage(11,"Как выращивать укроп?");
+  assert.match(calls.at(-1),/укроп/);assert.doesNotMatch(calls.at(-1),/бирюзовый/);
+  await f.click(11,"personal:resume");
+  await f.sendMessage(11,"Как устроена радуга?");
+  assert.doesNotMatch(calls.at(-1),/укроп/);
+});
+test("weekly does not send paused history",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  await f.store.set(11,"memoryPaused",1,sun79-500);
+  let count=0;await f.deliver(()=>count++);assert.equal(count,0);
+});
+test("waiting list puts overdue commitments first, links exclude closed ones",async t=>{
+  const f=fixture(t);
+  for(const name of ["Север","Юг"]){
+    const draft=(await f.sendMessage(11,"На контроль "+name+": завтра в "+(name==="Север"?"12:30":"16:30")+" пришлю цену")).at(-1).body;
+    await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  const now=f.time+27*3600000;
+  const list=(await f.sendMessage(11,"/waiting",{},now)).at(-1).body;
+  assert.match(list.text,/Срок прошёл.*Север[\s\S]*Юг/);
+  await f.click(11,list.reply_markup.inline_keyboard[0][0].callback_data,now);
+  assert.doesNotMatch((await f.sendMessage(11,"/links Север",{},now))[0].body.text,/Обещание/);
+});
