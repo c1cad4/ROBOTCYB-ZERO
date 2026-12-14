@@ -1,6 +1,6 @@
 import { personalityStore } from "./personality.js";
 
-const fields = {
+export const fields = {
   name: "имя",
   idea: "идея",
   work: "работа",
@@ -27,6 +27,19 @@ export function memoryContext(profile) {
 
 export async function personalMemory(db, owner, text, render, now) {
   const store = personalityStore(db);
+  if(text==="/facts"){
+    const p=await store.read(owner);
+    if(p.memoryPaused) return render("Профиль на паузе. Настройки — /profile.");
+    const lines=["Проверка памяти · даты UTC"];
+    for(const [key,label] of Object.entries(fields)){
+      const value=p.personal?.[key], info=p.factInfo?.[key];
+      if(!value) continue;
+      const origin=info?.at ? (info.auto?"автопамять":"вручную")+" · "+new Date(info.at).toISOString().slice(0,10) : "источник не записан";
+      lines.push(label+" — "+value+"\n"+origin+(!info?.at||now-info.at>=30*86400000?" · проверь актуальность":""));
+    }
+    if(lines.length===1) lines.push("Пока нет сохранённых фактов.");
+    return render(lines.join("\n\n")+"\n\nИзменить — «Запомни цель: …». Удалить — «Забудь цель».");
+  }
   if(["история профиля","/history","включи историю профиля","отключи историю профиля"].includes(text)) {
     if(text.startsWith("отключи")) {
       await store.set(owner,"historySettings",null,now);
@@ -49,7 +62,7 @@ export async function personalMemory(db, owner, text, render, now) {
     if (!remove && (!value || value.length > 240)) return render("Напиши до 240 символов после двоеточия. Например, «Запомни цель: открыть пасеку».");
     const before=await store.read(owner);
     const reset=key==="goal" ? {progress:null,step:null} : {};
-    const change={personal:{[key]:remove?null:value,...reset}};
+    const change={factInfo:{[key]:remove?null:{at:now,auto:false},...reset},personal:{[key]:remove?null:value,...reset}};
     if(before.historySettings?.enabled) {
       const previous=before.personal?.[key];
       const past=before.historySettings[key]??[];
@@ -67,7 +80,7 @@ export async function personalMemory(db, owner, text, render, now) {
   return render([
     "Мой профиль · " + (profile.memoryPaused ? "на паузе" : "для личного чата"),
     values.join("\n") || "Пока ничего не записано.",
-    "История ручных изменений — /history.",
+    "Проверить актуальность — /facts · История — /history.",
     "Поля — " + Object.values(fields).join(", ") + ".",
     "«Запомни цель: открыть пасеку» заменит прежнюю цель. «Забудь цель» удалит её из профиля.",
     "Автопамять заполняет пустые поля по прямым фразам вроде «Меня зовут Анна» и «Моя идея: сад».",

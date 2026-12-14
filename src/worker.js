@@ -1,3 +1,5 @@
+import { tableRequest, tableInstruction, sendTable } from "./table.js";
+import { scheduleRequest } from "./next-plan.js";
 import { mind } from "./mind.js";
 import { review } from "./review.js";
 import { bounded } from "./deadline.js";
@@ -14,11 +16,11 @@ import { secretary, secretaryAction, expireMeetingDrafts } from "./secretary.js"
 import { homeButtons, hub, registerInvite, reserveChat } from "./growth.js";
 import { watchRequest, stopWatch, checkWatches } from "./watch.js";
 import { businessReply, undoEntry } from "./business.js";
-import { configureCheck, deliverChecks, rememberStatement } from "./initiative.js";
+import { changedStatement, configureCheck, deliverChecks, rememberStatement } from "./initiative.js";
 import { internetReply } from "./internet.js";
 import { planRequest, routineDelivery } from "./routines.js";
 import { voiceReply, documentReply } from "./media-replies.js";
-import { personalMemory, memoryContext } from "./personal-memory.js";
+import { fields, personalMemory, memoryContext } from "./personal-memory.js";
 import { ownerReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
 import { oracleAppResponse } from "./oracle-app.js";
@@ -267,6 +269,8 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (/^(?:people:(?:due|\d{1,3})|(?:contact|unterm):[a-f0-9-]{36})$/u.test(query.data)) return contactAction(env.DB,query.from.id,query.data,now,render);
+  if(query.data==="mind:guide") return mind(env.DB,query.from.id,"/mind",now,render);
+  if(query.data==="mind:review") return review(env.DB,query.from.id,"/review",now,render);
   if (/^life:\d{1,6}$/u.test(query.data)) return lifeMenu(env.DB,query.from.id,render,Number(query.data.slice(5)));
   if (/^ops:(?:list(?::\d{1,5})?|(?:open|pay|unpay|finish|reopen|void):[a-f0-9-]{36})$/u.test(query.data)) return operationAction(env.DB,query.from.id,query.data,render);
   if (query.data?.startsWith("sec:")) return secretaryAction(env.DB,query.from.id,query.data,now,render);
@@ -463,7 +467,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await chatCompletion(env.AI, {
       messages: [
-        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. Match their brevity and humor. If they seem upset, be gentle and avoid assuming their feelings. Use relevant previous context to continue unfinished topics. Ask one clarifying question when multiple projects fit. Give one practical next step when requested. Never claim to remember facts absent from context. " + aiInstructions[command] + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
+        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. Match their brevity and humor. If they seem upset, be gentle and avoid assuming their feelings. Use relevant previous context to continue unfinished topics. Ask one clarifying question when multiple projects fit. Give one practical next step when requested. Never claim to remember facts absent from context. " + aiInstructions[command] + (command==="/chat" && /(?:запутался|запуталась|не понимаю|не получается|не работает)/iu.test(prompt) ? " Пользователь столкнулся с трудностью. Начни с одного конкретного действия и способа проверить результат. Избегай иронии." : "") + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...(command === "/chat" && profile ? memoryContext(profile) : []),
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
@@ -558,6 +562,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if (question && await scheduleRequest(env.DB,message.from.id,question,now,render)!==false) return;
   if (question && await mind(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await review(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await assistants(message, question, env, now, render,
@@ -568,7 +573,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && !message.forward_date && /^(?:\/plan|что сделать первым|проверь расписание|план на неделю|план на месяц)[?!.]*$/iu.test(question)) {
     return render(await agenda(env.DB,message.from.id,now,/неделю/iu.test(question)?7:/месяц/iu.test(question)?30:1));
   }
-  if (question && !message.forward_date && /^(?:история профиля|включи историю профиля|отключи историю профиля|\/history)$/iu.test(question))
+  if (question && !message.forward_date && /^(?:\/facts|история профиля|включи историю профиля|отключи историю профиля|\/history)$/iu.test(question))
     return personalMemory(env.DB,message.from.id,question.toLowerCase(),render,now);
   if (question && !message.forward_date && await lifeCalendar(env.DB,message,question,now,render) !== false) return;
   if (question && !message.forward_date && await secretary(env.DB,message,question,now,render) !== false) return;
@@ -657,6 +662,14 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     content = content.trim();
     if (!content) return render("В документе не найден текст.");
     if (content.length > 24_000) return render("В документе больше 24 000 символов. Пришли нужный раздел отдельно.");
+    if(!message.forward_origin && tableRequest.test(message.caption?.trim()??"")){
+      if(!env.AI) return render("Распознавание таблиц временно недоступно.");
+      if(!await reserveChat(env.DB,message.from.id,now)) return render("Исчерпан лимит ИИ-чата. Попробуй позже.");
+      const result=await bounded(env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
+        messages:[{role:"system",content:tableInstruction},{role:"user",content}],max_tokens:1500
+      })).catch(()=>null);
+      return sendTable(result?.response,message.chat.id,api,render);
+    }
     if (!message.forward_origin && /^(?:разбери|переведи|сравни|посчитай|проверь|подведи итог|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {
       return documentReply(content, message.caption.trim(), env.AI, render);
     }
@@ -934,7 +947,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const active = await dialogs.active(owner);
     if (active) {
       if (!message.forward_date && !message.reply_to_message && env.AI) {
-        const personal = await rememberStatement(env.DB, owner, source, profile);
+        const difference=changedStatement(source,profile);
+        if(difference) return render("В профиле уже есть другое значение поля «"+fields[difference.key]+"». Оставил прежнее. Для замены напиши «Запомни "+fields[difference.key]+": "+difference.value+"».");
+        const personal = await rememberStatement(env.DB, owner, source, profile, now);
         if (personal) {
           profile.personal = personal;
           remembered = true;

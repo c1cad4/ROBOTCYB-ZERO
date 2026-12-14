@@ -11,7 +11,7 @@ const fields = [
   ["idea", /^моя идея\s*[:—-]\s*(.+)$/iu],
 ];
 
-export async function rememberStatement(db, owner, text, profile) {
+export async function rememberStatement(db, owner, text, profile, now=Date.now()) {
   if (!profile.autoMemory || profile.memoryPaused || text.length > 200 ||
       /[?@]|https?:|парол|секрет|токен|\d{6}/iu.test(text)) return null;
   for (const [key, pattern] of fields) {
@@ -20,7 +20,7 @@ export async function rememberStatement(db, owner, text, profile) {
     const result = await db.prepare(`UPDATE everyday_items SET content = json_patch(content, ?)
       WHERE owner_id = ? AND title = ? AND kind = 'note' AND message_id = 0
       AND json_extract(content,'$.autoMemory') = 1 AND coalesce(json_extract(content,'$.memoryPaused'),0) = 0
-      AND json_extract(content, ?) IS NULL`).bind(JSON.stringify({ personal: { [key]: value } }),
+      AND json_extract(content, ?) IS NULL`).bind(JSON.stringify({ personal: { [key]: value }, factInfo:{[key]:{at:now,auto:true}} }),
         owner, profileTitle, "$.personal." + key).run();
     if (result.meta.changes) return { ...profile.personal, [key]: value };
   }
@@ -91,4 +91,13 @@ export async function deliverChecks(db, now, api, access) {
       console.warn("initiative_delivery_failed");
     }
   }
+}
+
+export function changedStatement(text,profile) {
+  if(!profile.autoMemory || profile.memoryPaused || text.length>200 || /[?@]|https?:|парол|секрет|токен|\d{6}/iu.test(text)) return null;
+  for(const [key,pattern] of fields) {
+    const value=pattern.exec(text)?.[1]?.trim(), previous=profile.personal?.[key];
+    if(previous && value && value.toLowerCase()!==previous.toLowerCase()) return {key,value};
+  }
+  return null;
 }

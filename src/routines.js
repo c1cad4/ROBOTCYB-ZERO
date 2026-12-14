@@ -1,3 +1,4 @@
+import { planDraft } from "./next-plan.js";
 import { attention } from "./review.js";
 import { readFeed } from "./workbench.js";
 import { agenda } from "./agenda.js";
@@ -74,6 +75,10 @@ async function digest(db, owner, now, zone, label) {
       if (label===morning) hints.push(...await attention(db,owner,now).catch(()=>[]));
       const conflicts=await agenda(db,owner,now,1,true);
       if(conflicts) hints.unshift(conflicts);
+      if(label===morning && profile.personal?.step) {
+        const idea=await planDraft(db,owner,now,profile,[{name:profile.personal.step,minutes:30}],true).catch(()=>null);
+        if(idea) hints.push(idea);
+      }
       if (hints.length) lines.push("Подсказки · /insights",...hints);
     } catch { console.warn("brief_hints_unavailable"); }
   }

@@ -1,3 +1,4 @@
+import { tableRequest, tableInstruction, sendTable } from "./table.js";
 import { telegramFile } from "./everyday.js";
 
 const maxPhoto = 2_000_000;
@@ -99,7 +100,8 @@ async function inspectPhoto(message, env, ru) {
   const caption = message.caption?.trim().slice(0, 1000);
   const hasQuestion = Boolean(caption && !caption.startsWith("🎨"));
   const handwriting = /рукопис|почерк|от руки|расшифруй текст/iu.test(caption ?? "");
-  const question = handwriting ? "Перепиши рукописный текст построчно. Вместо неразборчивых слов пиши [неразборчиво]. " + caption : hasQuestion ? caption : (ru
+  const table=!!(caption && !message.forward_origin && tableRequest.test(caption));
+  const question = table ? tableInstruction : handwriting ? "Перепиши рукописный текст построчно. Вместо неразборчивых слов пиши [неразборчиво]. " + caption : hasQuestion ? caption : (ru
     ? "Кратко опиши фото. Если видно документ, чек или ценник, выпиши читаемые данные."
     : "Briefly describe the photo and transcribe any clearly readable receipt or label.");
   const receipt = hasQuestion && /(?:чек|накладн|покупк|расход)/iu.test(caption);
@@ -123,7 +125,7 @@ async function inspectPhoto(message, env, ru) {
       reasoning: false, max_tokens: 550,
     }).catch(() => null);
     result = typeof fallback?.answer === "string" ? fallback.answer.trim().slice(0, 3200) : "";
-    if (!result && !receipt && !handwriting) {
+    if (!result && !receipt && !handwriting && !table) {
       const descriptive = await env.AI.run("@cf/moondream/moondream3.1-9B-A2B", {
         task: "caption", image, caption_length: "normal", max_tokens: 300,
       }).catch(() => null);
@@ -236,6 +238,10 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
         return true;
       }
       const result = await inspectPhoto(message, env, ru);
+      if (!message.forward_origin && tableRequest.test(instruction)) {
+        await sendTable(result,message.chat.id,api,render);
+        return true;
+      }
       if (typeof result === "string") await render(result);
       else if (!await offerPurchase(result.candidate, result.text)) await render(result.text || "Проверь сумму и продиктуй покупку отдельно.");
     } catch (error) {

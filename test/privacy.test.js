@@ -2583,3 +2583,58 @@ test("waiting list puts overdue commitments first, links exclude closed ones",as
   await f.click(11,list.reply_markup.inline_keyboard[0][0].callback_data,now);
   assert.doesNotMatch((await f.sendMessage(11,"/links Север",{},now))[0].body.text,/Обещание/);
 });
+
+test("schedule drafts fit work hours without creating reminders",async t=>{
+  const f=fixture(t),send=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await send("Рабочее время 10:00–12:00");
+  await send("Напомни сегодня в 11:00 проверить насос на 1 час");
+  const original=await send("/plan");
+  const draft=await send("Распланируй: звонок 20 мин; закупка 1 час");
+  assert.match(draft,/Сегодня 10:00–10:20.*звонок/);
+  assert.match(draft,/Завтра 10:00–11:00.*закупка/);
+  assert.equal(await send("/plan"),original);
+  assert.match(await send("Распланируй: звонок 0 мин"),/длительностью/);
+  await send("Запомни следующий шаг: позвонить Игорю");
+  assert.match(await send("/schedule"),/позвонить Игорю/);
+  assert.doesNotMatch((await f.sendMessage(12,"/schedule"))[0].body.text,/Игорю/);
+});
+test("conflicting direct statements preserve facts until explicit replacement",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:"ok"})};
+  await f.sendMessage(11,"/chat");await f.click(11,"personal:auto");
+  await f.sendMessage(11,"Моя цель: пасека");
+  assert.match((await f.sendMessage(11,"Моя цель: сад"))[0].body.text,/Оставил прежнее/);
+  const old=(await f.sendMessage(11,"/facts",{},f.time+31*86400000))[0].body.text;
+  assert.match(old,/пасека[\s\S]*автопамять.*актуальность/);
+  await f.sendMessage(11,"Запомни цель: сад");
+  assert.match((await f.sendMessage(11,"/facts"))[0].body.text,/сад[\s\S]*вручную/);
+  await f.sendMessage(11,"Забудь цель");
+  assert.equal((await personalityStore(f.env.DB).read(11)).factInfo.goal,undefined);
+});
+test("photo table emits guarded csv without creating a purchase",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:JSON.stringify([["Название","Цена"],["=SUM(A1)","1350"]])})};
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const [reply]=await f.sendMessage(11,"",{photo:[{file_id:"table"}],caption:"Извлеки таблицу в CSV"});
+  assert.equal(reply.method,"sendDocument");
+  assert.match(await reply.body.document.text(),/'=SUM/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM everyday_items WHERE title='Покупка'").get().n,0);
+});
+test("broken or uneven tables do not generate misleading files",async()=>{
+  const {sendTable}=await import("../src/table.js");
+  for(const s of ["bad","[]",'[["a","b"],["c"]]']) assert.match(await sendTable(s,11,()=>assert.fail(),x=>x),/фрагмент/);
+});
+test("document table returns csv only to its requester",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:'[["Товар","Цена"],["Овёс","900"]]'})};
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"documents/price.txt"}}):new Response("Товар Цена\nОвёс 900"));
+  const [reply]=await f.sendMessage(11,"",{document:{file_id:"price",file_name:"price.txt",file_size:50},caption:"Таблица"});
+  assert.equal(reply.method,"sendDocument");
+  assert.equal(reply.body.chat_id,11);
+  assert.match(await reply.body.document.text(),/Овёс.*900/);
+});
+test("mind shortcuts stay private and respond independently of AI",async t=>{
+  const f=fixture(t);
+  assert.match((await f.click(11,"mind:guide")).at(-1).body.text,/Распланируй/);
+  assert.match((await f.click(11,"mind:review")).at(-1).body.text,/Обзор дня/);
+});
