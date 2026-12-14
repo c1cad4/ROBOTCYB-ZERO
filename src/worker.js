@@ -1094,7 +1094,7 @@ async function acceptMedia(env, queued, ctx, now) {
   const state = await jobs.enqueue(message, kind, now);
   if (state === "duplicate") return;
 
-  const ru = /^ru(?:-|$)/iu.test(message.from.language_code ?? "ru");
+  const ru = /[а-яё]/iu.test(message.text ?? message.caption ?? "") || /^ru(?:-|$)/iu.test(message.from.language_code ?? "ru");
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   const busy = state === "busy";
   const generating = !message.photo && !message.document && !message.voice && !message.reply_to_message?.photo;

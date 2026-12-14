@@ -2479,3 +2479,16 @@ test("stalled inference releases wait",async()=>{
   const {bounded}=await import("../src/deadline.js");
   await assert.rejects(bounded(new Promise(()=>{}),10),/timeout/);
 });
+test("breed, posture and grass survive translation outage and vision fallback",async t=>{
+  const f=fixture(t), prompts=[];
+  let checks=0;
+  f.env.AI={run:async (model,payload)=>{
+    if(model.endsWith("schnell")) {prompts.push(payload.prompt);return {image:"/9j/2Q=="};}
+    if(payload.task==="query") return {answer: ++checks===1?"**MISMATCH**.":"MATCH."};
+    throw Error("offline");
+  }};
+  const calls=await f.sendMessage(11,"Нарисуй с проверкой французского бульдога, сидящего на зелёной траве");
+  assert.equal(prompts.length,2);
+  for(const prompt of prompts) assert.match(prompt,/French Bulldog.*upright bat ears.*sitting on lush green grass/);
+  assert.equal(calls.filter(c=>c.method==="sendPhoto").length,1);
+});
