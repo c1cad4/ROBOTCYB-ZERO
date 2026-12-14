@@ -2638,3 +2638,113 @@ test("mind shortcuts stay private and respond independently of AI",async t=>{
   assert.match((await f.click(11,"mind:guide")).at(-1).body.text,/Распланируй/);
   assert.match((await f.click(11,"mind:review")).at(-1).body.text,/Обзор дня/);
 });
+
+test("media studio gives a private guide and seven day markets have labeled outages",async t=>{
+  const f=fixture(t);
+  assert.match((await f.sendMessage(11,"/media"))[0].body.text,/Голос до 10 минут/);
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:503}));
+  assert.match((await f.sendMessage(11,"/markets week"))[0].body.text,/RobotCYB[\s\S]*CicadaFarm/);
+});
+test("long audio is a transcript, never a command, and limits precede downloads",async t=>{
+  const f=fixture(t);
+  const text="Напомни через 5 минут полить сад. "+"слово ".repeat(700);
+  f.env.AI={run:async()=>({text})};
+  const calls=t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"voice/test.ogg"}}):new Response("audio"));
+  const [doc]=await f.sendMessage(11,"",{voice:{file_id:"abc",duration:450}});
+  assert.equal(await doc.body.document.text(),text.trim());
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
+  assert.match((await f.sendMessage(11,"",{voice:{file_id:"abc",duration:601}}))[0].body.text,/10 минут/);
+  assert.equal(calls.mock.callCount(),2);
+});
+test("voice reply through queue preserves meeting instruction and does not execute audio",async t=>{
+  const f=fixture(t),{mediaUpdate}=await import("../src/media-jobs.js");
+  const original=f.message(11,"",{voice:{file_id:"abc",duration:42}});
+  const message=f.message(11,"Итоги встречи",{reply_to_message:original});
+  const incoming=mediaUpdate({message},["11"]);
+  const jobs=mediaJobs(f.env.DB);
+  await jobs.enqueue(incoming.message,incoming.kind,f.time);
+  const queued=JSON.parse((await jobs.claim(11,message.message_id,f.time)).payload);
+  assert.equal(queued.caption,"Итоги встречи");
+  f.env.AI={run:async model=>model.includes("whisper")?{text:"Напомни через час позвонить"}:{response:"Звонок"}};
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"voice/a.ogg"}}):new Response("audio"));
+  const replies=await f.sendMessage(11,"",queued);
+  assert.match(replies.at(-1).body.text,/Черновик · итоги встречи/);
+  assert.equal(mediaUpdate({message:{...message,reply_to_message:f.message(12,"",{voice:original.voice})}},["11"]),null);
+});
+test("price comparison refuses duplicate rows and different units",async()=>{
+  const {prices}=await import("../src/media-studio.js");
+  const a={title:"A",content:"Овёс;кг;30,50\nКорм;мешок;1400"},b={title:"Б",content:"Корм;кг;35\nОвёс;кг;29"};
+  assert.match(prices([a,b]),/Сопоставлено — 1[\s\S]*Б дешевле на 1,5 ₽/);
+  assert.match(prices([a,{...b,content:b.content+"\nОвёс;кг;32"}]),/без дублей/);
+});
+test("contracts only quote private saved rows and respect pause",async t=>{
+  const f=fixture(t);
+  const add=f.sqlite.prepare("INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at) VALUES (?,?,?,'document','doc',?,?,?)");
+  for(const [id,owner,body,state] of [[1,11,"Цена 100\nДоставка 7 дней","saved"],[2,11,"Срок 12 дней","saved"],[3,12,"Цена 999","saved"],[4,11,"Цена 888","draft"]])
+    add.run(String(id),owner,id,body,state,f.time);
+  const text=(await f.sendMessage(11,"Сравни договоры"))[0].body.text;
+  assert.match(text,/строка 2 — Доставка 7 дней/);
+  assert.doesNotMatch(text,/999|888/);
+  await f.click(11,"personal:pause");
+  assert.match((await f.sendMessage(11,"/terms"))[0].body.text,/на паузе/);
+});
+test("public sources use two providers and no private profile",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Запомни проект: Секретный");
+  const urls=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    urls.push(String(url));
+    return String(url).includes("wikipedia")?Response.json({query:{search:[{title:"Пасека",pageid:17}]}}):new Response("<item><title>Мёд</title><link>https://news.google.com/articles/1</link></item>");
+  });
+  const result=(await f.sendMessage(11,"/sources пчёлы"))[0].body.text;
+  assert.match(result,/curid=17[\s\S]*Мёд/);
+  assert.doesNotMatch(decodeURIComponent(urls.join()),/Секретный/);
+});
+test("news starts silently, deduplicates reordered headlines and respects stop",async t=>{
+  const f=fixture(t),{checkWatches}=await import("../src/watch.js");
+  let list=["A","B"];
+  t.mock.method(globalThis,"fetch",async()=>new Response(list.map(x=>"<item><title>"+x+"</title><link>https://news.google.com/articles/"+x+"</link></item>").join("")));
+  const reply=(await f.sendMessage(11,"Следи за новостями: пчёлы"))[0].body;
+  assert.match(reply.text,/Google Новости/);
+  const sent=[],tick=n=>checkWatches(f.env.DB,f.time+n*3600000,async(_,body)=>sent.push(body),["11"]);
+  list.reverse();await tick(1);assert.equal(sent.length,0);
+  list=["C","C","B"];await tick(2);await tick(3);assert.equal(sent.length,1);
+  assert.equal(sent[0].chat_id,11);
+  await f.click(11,reply.reply_markup.inline_keyboard[0][0].callback_data);
+  list=["D"];await tick(4);assert.equal(sent.length,1);
+});
+test("studio produces drafts without disclosing memory and reports model outage",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Запомни имя: Иван");
+  const requests=[];
+  f.env.AI={run:async(_,x)=>{requests.push(x);return {response:"Зимняя тайга"};}};
+  for(const name of ["Пост","Контент-план","Сценарий","Объявление","Презентация"]){
+    const reply=await f.sendMessage(11,name+": тайга");
+    assert.equal(reply.length,1);
+    assert.match(reply[0].body.text,/Черновик/);
+  }
+  assert.doesNotMatch(JSON.stringify(requests),/Иван/);
+  f.env.AI.run=async()=>{throw Error("private")};
+  assert.match((await f.sendMessage(11,"Пост: море"))[0].body.text,/не ответила/);
+});
+test("photo translation, product descriptions and receipt ambiguity",async t=>{
+  const f=fixture(t), prompts=[];
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async(_,x)=>{prompts.push(x.messages[1].content);return {response:"ПОКУПКА: корм за 150\nПОКУПКА: сено за 200"};}};
+  for(const caption of ["Переведи на китайский","Карточка товара","Разбери чек"]){
+    const [reply]=await f.sendMessage(11,"",{photo:[{file_id:"a"}],caption});
+    if(caption==="Разбери чек") assert.match(reply.body.text,/несколько позиций/);
+  }
+  assert.match(prompts[0],/китайский/);assert.match(prompts[1],/этикетке/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Покупка'").get().n,0);
+});
+test("visual check falls back to multimodal chat when other models are unavailable",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async name=>{
+    if(name.includes("schnell")) return {image:"/9j/2Q=="};
+    if(name.includes("gemma")) return {choices:[{message:{content:"MATCH"}}]};
+    throw Error("offline");
+  }};
+  const responses=await f.sendMessage(11,"Нарисуй с проверкой собаку");
+  assert.deepEqual(responses.map(r=>r.method),["sendPhoto"]);
+});

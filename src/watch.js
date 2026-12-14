@@ -1,3 +1,4 @@
+import { internetReply } from "./internet.js";
 const title = "Мониторинг RobotCYB";
 const shops = new Set(["www.dns-shop.ru", "www.mvideo.ru", "www.ozon.ru"]);
 const stop = id => ({ text: "Остановить", callback_data: "watchurl:" + id });
@@ -9,6 +10,15 @@ function target(text) {
   if (url.protocol !== "https:" || !shops.has(url.hostname) || url.port || url.username || url.password ||
       !/^\/(?:product|products)\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)?\/?$/iu.test(url.pathname)) throw Error("unsupported");
   return { url: url.origin + url.pathname };
+}
+
+const publicTopic=/^[\p{L}\p{N} .,-]{2,70}$/u;
+async function headlines(topic) {
+  const feed=await internetReply("новости "+topic);
+  const items=feed?.split("\n\n").slice(1).map(block=>block.split("\n"))
+    .filter(([name,url])=>name && /^https:\/\/news\.google\.com\//u.test(url))??[];
+  if(!items.length) throw Error("No news");
+  return items;
 }
 
 async function snapshot(item) {
@@ -44,23 +54,31 @@ async function snapshot(item) {
 
 export async function watchRequest(db, owner, messageId, text, now, render) {
   const match = /^следи за (ценой|репозиторием) (https:\/\/\S{1,400})$/iu.exec(text);
-  if (!match && text !== "/watches") return false;
+  const news=/^следи за новостями[: ]+(.+)$/iu.exec(text);
+  if (!match && !news && text !== "/watches") return false;
   const rows = (await db.prepare(`SELECT id,content FROM everyday_items WHERE owner_id = ? AND title = ?
     AND kind = 'note' AND state = 'saved'`).bind(owner,title).all()).results;
-  if (!match) {
+  if (!match && !news) {
     if (!rows.length) return render("Нет наблюдений. Напиши «Следи за репозиторием https://github.com/cyberia-to/cyber» или «Следи за ценой» со ссылкой на товар DNS, М.Видео или Ozon.");
     for (const row of rows) await render(JSON.parse(row.content).url, [[stop(row.id)]]);
     return true;
   }
   let item;
-  try {
+  if(news){
+    const topic=news[1].trim().toLowerCase();
+    if(!publicTopic.test(topic)||/\d{6}|секрет|парол/iu.test(topic)) return render("Укажи публичную тему до 70 символов без личных данных. Запрос отправляется в Google Новости.");
+    item={topic,url:"Новости · "+topic};
+  } else try {
     item = target(match[2]);
     if (Boolean(item.repo) !== (match[1].toLowerCase() === "репозиторием")) throw Error("wrong kind");
   } catch { return render("Поддерживаю публичные репозитории GitHub и прямые ссылки на товары DNS, М.Видео и Ozon."); }
   if (rows.some(row => JSON.parse(row.content).url === item.url)) return render("Уже слежу. Управление — /watches.");
   if (rows.length >= 5) return render("Лимит — пять наблюдений. Управление — /watches.");
-  try { item.last = await snapshot(item); }
-  catch { return render("Не удалось подтвердить цену в рублях или последний коммит. Наблюдение не создано."); }
+  try {
+    if(item.topic) item.seen=(await headlines(item.topic)).map(([name])=>name);
+    else item.last=await snapshot(item);
+  }
+  catch { return render(item.topic?"Нет доступных заголовков. Наблюдение не создано.":"Не удалось подтвердить цену в рублях или последний коммит. Наблюдение не создано."); }
   const id = crypto.randomUUID();
   const result = await db.prepare(`INSERT OR IGNORE INTO everyday_items
     (id,owner_id,message_id,kind,title,content,state,created_at,due_at)
@@ -68,6 +86,7 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
     WHERE owner_id=? AND kind='note' AND title=? AND state='saved' AND json_extract(content,'$.url')=?)`)
     .bind(id,owner,messageId,title,JSON.stringify(item),now,now+3600000,owner,title,item.url).run();
   if (!result.meta.changes) return render("Проверь список наблюдений — /watches.");
+  if(item.topic) return render("Google Новости · "+item.topic+"\nРаз в час сравниваю три верхних заголовка. Пришлю до двух новых за проверку. Управление — /watches.",[[stop(id)]]);
   return render("Проверяю раз в час. Сейчас " + (item.repo ? item.last.slice(0,8) : item.last + " ₽"), [[stop(id)]]);
 }
 
@@ -85,8 +104,23 @@ export async function checkWatches(db, now, api, access) {
       .bind(now+3600000,row.id,now).run();
     if (!claim.meta.changes || !access.includes(String(row.owner_id))) return;
     const saved = JSON.parse(row.content);
-    const item = target(saved.url);
     try {
+      if(saved.topic && publicTopic.test(saved.topic)){
+        const items=await headlines(saved.topic);
+        const seen=new Set(saved.seen);
+        const fresh=items.filter(([name])=>{
+          if(seen.has(name)) return false;
+          seen.add(name);
+          return true;
+        }).slice(0,2);
+        if(!fresh.length) return;
+        if(!await db.prepare("SELECT id FROM everyday_items WHERE id=? AND owner_id=? AND state='saved' AND title=?").bind(row.id,row.owner_id,title).first()) return;
+        await api("sendMessage",{chat_id:row.owner_id,text:saved.url+" · Google Новости\n\n"+fresh.map(x=>x.join("\n")).join("\n\n"),reply_markup:{inline_keyboard:[[stop(row.id)]]}});
+        saved.seen=[...saved.seen,...fresh.map(([name])=>name)].slice(-30);
+        await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=?").bind(JSON.stringify(saved),row.id,row.owner_id).run();
+        return;
+      }
+      const item = target(saved.url);
       const current = await snapshot(item);
       if (current === saved.last) return;
       if (!await db.prepare("SELECT id FROM everyday_items WHERE id=?").bind(row.id).first()) return;

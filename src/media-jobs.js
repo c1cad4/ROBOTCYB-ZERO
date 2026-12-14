@@ -21,7 +21,7 @@ export function mediaJobs(db) {
           duration: file.duration, file_name: file.file_name, mime_type: file.mime_type } } : {}),
         ...(message.photo ? { photo: [telegramPhoto(message)].filter(Boolean), caption: message.caption?.slice(0, 1000) } : {}),
         ...(message.forward_origin || message.forward_date ? { forward_origin: { type: "hidden_user" } } : {}),
-        ...(message.document ? { caption: message.caption?.slice(0, 1000) } : {}),
+        ...(message.document || message.voice ? { caption: message.caption?.slice(0, 1000) } : {}),
         ...(!file && !message.photo ? { text: message.text } : {}),
         ...(message.reply_to_message ? { reply_to_message: {
           from: { is_bot: message.reply_to_message.from?.is_bot },
@@ -91,8 +91,16 @@ export function mediaJobs(db) {
   };
 }
 
+export function voiceRequest(message) {
+  const prior=message.reply_to_message;
+  if(message.forward_origin || message.forward_date || message.voice || !prior?.voice?.file_id ||
+     prior.chat?.id!==message.from?.id || !/^(?:расшифруй(?: голосовое)?|итоги встречи|выдели задачи|\/transcript)[.!]?$/iu.test(message.text?.trim()??"")) return message;
+  const {reply_to_message,text,...rest}=message;
+  return {...rest,voice:prior.voice,caption:text.trim()};
+}
+
 export function mediaUpdate(update, allowlist) {
-  const message = update?.message;
+  const message = update?.message && voiceRequest(update.message);
   const owner = message?.from?.id;
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(message.message_id) ||
       message.chat?.type !== "private" || message.chat.id !== owner ||

@@ -1,3 +1,4 @@
+import { bounded } from "./deadline.js";
 import { profileTitle, weeklyTitle } from "./personality.js";
 import { momentTitle } from "./moments.js";
 const dayMs = 86_400_000;
@@ -399,7 +400,8 @@ export async function transcribeVoice(ai, buffer) {
   ];
   for (const [model, input] of available) {
     try {
-      const result = await ai.run(model, input());
+      if(buffer.byteLength>2000000 && model.endsWith("/whisper")) continue;
+      const result = await bounded(ai.run(model, input()),45000);
       const text = typeof result?.text === "string" ? result.text.trim() : "";
       if (text) return text;
       console.warn("voice_provider_empty", { model });

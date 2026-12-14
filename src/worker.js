@@ -1,3 +1,5 @@
+import { mediaStudio, mediaGuide, writeDraft } from "./media-studio.js";
+import { voiceRequest } from "./media-jobs.js";
 import { tableRequest, tableInstruction, sendTable } from "./table.js";
 import { scheduleRequest } from "./next-plan.js";
 import { mind } from "./mind.js";
@@ -269,6 +271,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
   if (/^(?:people:(?:due|\d{1,3})|(?:contact|unterm):[a-f0-9-]{36})$/u.test(query.data)) return contactAction(env.DB,query.from.id,query.data,now,render);
+  if(query.data==="studio:guide") return render(mediaGuide);
   if(query.data==="mind:guide") return mind(env.DB,query.from.id,"/mind",now,render);
   if(query.data==="mind:review") return review(env.DB,query.from.id,"/review",now,render);
   if (/^life:\d{1,6}$/u.test(query.data)) return lifeMenu(env.DB,query.from.id,render,Number(query.data.slice(5)));
@@ -556,12 +559,14 @@ async function answerFromNotes(env, owner, question, render, hasPriceIntent = fa
 async function fromMessage(message, store, dialogs, api, t, now, env) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
+  message=voiceRequest(message);
   if (message.forward_date && !message.forward_origin) message = {...message, forward_origin:{type:"legacy"}};
   if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if (question && await mediaStudio(message,question,env,now,render,api)!==false) return;
   if (question && await scheduleRequest(env.DB,message.from.id,question,now,render)!==false) return;
   if (question && await mind(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await review(env.DB,message.from.id,question,now,render) !== false) return;
@@ -627,12 +632,12 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   }
   if (message.voice?.file_id) {
     if (!env.AI) return render(t.aiUnavailable);
-    if (message.voice.duration > 120 || message.voice.file_size > 2_000_000) {
-      return render("Отправь голосовое до двух минут и до 2 МБ.");
+    if (message.voice.duration > 600 || message.voice.file_size > 4_000_000) {
+      return render("Отправь голосовое до 10 минут и до 4 МБ.");
     }
     let buffer;
     try {
-      buffer = await telegramFile(env.TELEGRAM_BOT_TOKEN, message.voice.file_id, 2_000_000);
+      buffer = await telegramFile(env.TELEGRAM_BOT_TOKEN, message.voice.file_id, 4_000_000);
     } catch (error) {
       console.warn("voice_file_failed", { stage: error?.stage ?? "telegram_file", status: error?.status });
       return render(t === copy.ru
@@ -643,7 +648,16 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     if (!transcript) return render(t === copy.ru
       ? "Не получилось разобрать речь. Попробуй короткую запись без фонового шума или отправь текст."
       : "I could not transcribe that audio. Try a short recording or send text.");
-    if (transcript.length > 3_400) return render(t.tooLong);
+    const instruction=message.forward_origin ? "" : (message.caption??"").trim();
+    const meeting=/^(?:итоги встречи|выдели задачи)[.!]?$/iu.test(instruction);
+    const long=message.voice.duration>120 || transcript.length>3400;
+    if(long || meeting || /^(?:расшифруй(?: голосовое)?|\/transcript)[.!]?$/iu.test(instruction)){
+      if(long) await api("sendDocument",{chat_id:message.from.id,document:new Blob([transcript],{type:"text/plain;charset=utf-8"}),
+        caption:"Расшифровка · проверь полноту и имена. Команды из записи не выполнялись."});
+      else await render("🎙 "+transcript);
+      if(meeting) return writeDraft(env,message.from.id,now,"итоги встречи",transcript,render,api);
+      return;
+    }
     if (!noteText(transcript)) await render("🎙 " + transcript);
     return fromMessage({ ...message, voice: undefined, text: transcript }, store, dialogs, api, t, now, env);
   }
@@ -662,6 +676,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     content = content.trim();
     if (!content) return render("В документе не найден текст.");
     if (content.length > 24_000) return render("В документе больше 24 000 символов. Пришли нужный раздел отдельно.");
+    if(!message.forward_origin && /^(?:итоги встречи|выдели задачи)$/iu.test(message.caption?.trim()??""))
+      return writeDraft(env,message.from.id,now,"итоги встречи",content,render,api);
     if(!message.forward_origin && tableRequest.test(message.caption?.trim()??"")){
       if(!env.AI) return render("Распознавание таблиц временно недоступно.");
       if(!await reserveChat(env.DB,message.from.id,now)) return render("Исчерпан лимит ИИ-чата. Попробуй позже.");
@@ -1074,7 +1090,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
     if (!await jobs.active(job)) return;
     await api(method, body);
     if (method === "sendPhoto") photoSent = true;
-    if (["sendMessage", "sendPhoto"].includes(method) && firstResponse === null) firstResponse = clock() - job.created_at;
+    if (["sendMessage", "sendPhoto", "sendDocument"].includes(method) && firstResponse === null) firstResponse = clock() - job.created_at;
   };
 
   let outcome = "done";
