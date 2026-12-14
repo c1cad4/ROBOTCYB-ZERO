@@ -52,10 +52,13 @@ export function mediaJobs(db) {
       now + leaseMs, owner, id, maxAttempts, now, now).first();
     },
     async ready(now) {
-      return (await q(`SELECT owner_id, message_id FROM media_jobs
-        WHERE attempts < ? AND ready_at <= ?
+      return (await q(`SELECT owner_id, message_id FROM (
+        SELECT owner_id,message_id,ready_at,kind,
+          ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY ready_at,message_id) AS turn
+        FROM media_jobs WHERE attempts < ? AND ready_at <= ?
           AND (state = 'pending' OR (state = 'running' AND lease_until <= ?))
-        ORDER BY ready_at LIMIT 4`, maxAttempts, now, now).all()).results;
+        ) ORDER BY turn, CASE WHEN ready_at<=? THEN 0 WHEN kind='voice' THEN 1 ELSE 2 END,
+          ready_at,owner_id,message_id LIMIT 4`, maxAttempts, now, now, now-120000).all()).results;
     },
     active(job) {
       return q(`SELECT 1 FROM media_jobs WHERE owner_id = ? AND message_id = ?

@@ -1,3 +1,4 @@
+import { attention } from "./review.js";
 import { readFeed } from "./workbench.js";
 import { agenda } from "./agenda.js";
 import { calendarDelivery } from "./life.js";
@@ -70,6 +71,7 @@ async function digest(db, owner, now, zone, label) {
   if (profile.briefHints && !profile.memoryPaused) {
     try {
       const hints = await insights(db,owner,now);
+      if (label===morning) hints.push(...await attention(db,owner,now).catch(()=>[]));
       const conflicts=await agenda(db,owner,now,1,true);
       if(conflicts) hints.unshift(conflicts);
       if (hints.length) lines.push("Подсказки · /insights",...hints);

@@ -1,3 +1,4 @@
+import { review } from "./review.js";
 import { bounded } from "./deadline.js";
 import { assistants } from "./assistants.js";
 import { operations, operationAction } from "./operations.js";
@@ -555,6 +556,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if (question && await review(env.DB,message.from.id,question,now,render) !== false) return;
   if (question && await assistants(message, question, env, now, render,
     input => whileTyping(api, message.chat.id, () => bounded(chatCompletion(env.AI, input)))) !== false) return;
   if (question && !message.forward_date && await operations(env.DB,message,question,now,render,api) !== false) return;

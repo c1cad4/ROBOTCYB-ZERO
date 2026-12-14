@@ -2492,3 +2492,31 @@ test("breed, posture and grass survive translation outage and vision fallback",a
   for(const prompt of prompts) assert.match(prompt,/French Bulldog.*upright bat ears.*sitting on lush green grass/);
   assert.equal(calls.filter(c=>c.method==="sendPhoto").length,1);
 });
+
+test("review combines private orders, stock, expenses and nearest task without AI",async t=>{
+  const f=fixture(t);
+  for(const s of ["Минимум 50 кг корм","Приход 30 кг корм","Заказ Север: 30 яиц за 600","Расход 150 бензин","Напомни через 20 минут проверить насос"]) await f.sendMessage(11,s);
+  const text=(await f.sendMessage(11,"Как у меня дела?"))[0].body.text;
+  for(const re of [/докупить 20/,/выдачи — 1/,/150 ₽/,/насос/]) assert.match(text,re);
+  assert.doesNotMatch((await f.sendMessage(12,"/review"))[0].body.text,/насос|докупить 20|выдачи — 1|150 ₽/);
+  await personalityStore(f.env.DB).set(11,"memoryPaused",1,f.time);
+  for(const s of ["/review","/prices"]) assert.match((await f.sendMessage(11,s))[0].body.text,/на паузе/);
+});
+test("price history compares confirmed kg prices despite different bag sizes",async t=>{
+  const f=fixture(t);
+  for(const s of ["40 кг пшеницы за 1200","20 кг пшеницы за 660"]) {
+    const draft=(await f.sendMessage(11,"Купили "+s+" рублей. Запомни цену."))[0].body;
+    await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  await f.sendMessage(11,"Купили 20 кг пшеницы за 900 рублей. Запомни цену.");
+  const text=(await f.sendMessage(11,"История цен на пшеницу"))[0].body.text;
+  assert.match(text,/30 ₽ → .*33 ₽\/кг \(\+10%\)/);
+  assert.doesNotMatch(text,/900/);
+  assert.doesNotMatch((await f.sendMessage(12,"/prices"))[0].body.text,/пшеницы/);
+});
+test("media retry batch gives four owners a turn and ages documents ahead of voice",async t=>{
+  const f=fixture(t), jobs=mediaJobs(f.env.DB);
+  for(const id of [11,11,11,12,13,14,15]) await jobs.enqueue(f.message(id,"test"),id===15?"voice":"document",id===11?f.time-130000:f.time);
+  const batch=await jobs.ready(f.time);
+  assert.deepEqual(batch.map(x=>x.owner_id),[11,15,12,13]);
+});

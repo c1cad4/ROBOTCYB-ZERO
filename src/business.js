@@ -52,7 +52,7 @@ export function suppliers(input) {
   return lines.join("\n");
 }
 
-async function report(db, owner, query, now) {
+export async function report(db, owner, query, now) {
   const shopping = query === "что докупить";
   const stock = query === "запасы" || shopping;
   const minimum = new Map();
