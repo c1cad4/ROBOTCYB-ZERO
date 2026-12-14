@@ -2757,3 +2757,24 @@ test("failed search shows encoded manual links without inventing results",async 
   assert.ok(text.includes("search="+encodeURIComponent("пчеловодство")));
   assert.ok(text.includes("&q="+encodeURIComponent("пчеловодство")));
 });
+
+test("office reply exports stay in one private chat, no extra AI call",async t=>{
+  const f=fixture(t);
+  const reply_to_message={chat:{id:11},from:{is_bot:true},text:"Поставка & цена\n<1350 ₽>"};
+  for(const command of ["В Word","В PowerPoint","/docx","/pptx"]){
+    const [file]=await f.sendMessage(11,command,{reply_to_message});
+    assert.equal(file.method,"sendDocument");
+    assert.equal(file.body.chat_id,11);
+    assert.match(await file.body.document.text(),/Поставка &amp; цена/);
+    assert.match(await file.body.document.text(),/&lt;1350 ₽&gt;/);
+    assert.match((await f.sendMessage(12,command,{reply_to_message}))[0].body.text,/Ответь на сообщение/);
+  }
+});
+test("slides from topic deliver an editable deck or explicit model failure",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:"Слайд 1. План\nЗакупки\nСлайд 2. Итог\nСроки"})};
+  const [file]=await f.sendMessage(11,"Сделай презентацию: Закупки");
+  assert.match(await file.body.document.text(),/slides\/slide2.xml/);
+  f.env.AI.run=async()=>{throw Error("offline")};
+  assert.match((await f.sendMessage(11,"Сделай презентацию: Ферма"))[0].body.text,/не ответила/);
+});

@@ -170,7 +170,7 @@ function telegram(token) {
     if (multipart) {
       for (const [key, value] of Object.entries(body)) {
         if (key === "photo") payload.append(key, value, value.type === "image/png" ? "robotcyb.png" : "robotcyb.jpg");
-        else if (key === "document") payload.append(key, value, value.type.startsWith("text/csv") ? "RobotCYB.csv" : value.type.startsWith("text/plain") ? "RobotCYB.txt" : value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
+        else if (key === "document") payload.append(key, value, value.type.endsWith(".presentationml.presentation") ? "RobotCYB.pptx" : value.type.endsWith(".wordprocessingml.document") ? "RobotCYB.docx" : value.type.startsWith("text/csv") ? "RobotCYB.csv" : value.type.startsWith("text/plain") ? "RobotCYB.txt" : value.type === "text/calendar" ? "robotcyb-reminder.ics" : "robotcyb-zero-export.json");
         else payload.append(key, String(value));
       }
     }
