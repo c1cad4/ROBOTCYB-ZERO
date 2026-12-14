@@ -109,9 +109,14 @@ export async function mediaStudio(message,text,env,now,render,api){
     const topic=source[1]?.trim();
     if(!topic||!/^[\p{L}\p{N} .,-]{2,80}$/u.test(topic)||/\d{6}|парол|секрет|токен доступа/iu.test(topic)) return render("Укажи публичную тему до 80 символов. Запрос отправляется в Википедию и Google Новости.");
     const [wiki,news]=await Promise.all([searchWikipedia(topic,"ru").catch(()=>null),internetReply("новости "+topic)]);
+    const encoded=encodeURIComponent(topic);
+    const wikiSearch="Открыть поиск в Википедии\nhttps://ru.wikipedia.org/w/index.php?search="+encoded;
+    const newsSearch="Открыть поиск новостей\nhttps://news.google.com/search?hl=ru&gl=RU&ceid=RU:ru&q="+encoded;
     const items=wiki?.slice(0,2).map(x=>x.title+"\n"+x.url)??[];
     const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")).slice(0,2);
-    return render(["Материалы для проверки · "+topic,"Википедия",...(items.length?items:["Нет доступных статей."]),"Google Новости",...(headlines.length?headlines:["Нет доступных заголовков."]),"Заголовки требуют проверки по оригиналам."].join("\n\n"));
+    if(!items.length && !headlines.length)
+      return render(["Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска.",wikiSearch,newsSearch].join("\n\n"));
+    return render(["Материалы для проверки · "+topic,"Википедия",...(items.length?items:[wikiSearch]),"Google Новости",...(headlines.length?headlines:[newsSearch]),"Заголовки требуют проверки по оригиналам."].join("\n\n"));
   }
   if(/^(?:\/markets week|наши токены за неделю)[?!]*$/iu.test(text)){
     const cards=await Promise.all(["RobotCYB","CicadaFarm"].map(async name=>{

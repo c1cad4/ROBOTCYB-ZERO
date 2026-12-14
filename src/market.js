@@ -233,7 +233,10 @@ export async function marketReply(source, env) {
       try {
         return poolCard(await displayedPool(undefined, token), token);
       } catch {
-        return token.name + " · Solana\nДанные пула сейчас недоступны.\nАдрес выпуска: " + token.mint;
+        const link=token.pool ? "https://www.geckoterminal.com/ru/solana/pools/"+token.pool :
+          "https://www.geckoterminal.com/ru/solana/tokens/"+token.mint;
+        return token.name + " · Solana\nДанные пула сейчас недоступны.\nАдрес выпуска: " + token.mint +
+          "\nПроверить вручную\n"+link+"\nhttps://explorer.solana.com/address/"+token.mint;
       }
     }));
     return cards.join("\n\n");

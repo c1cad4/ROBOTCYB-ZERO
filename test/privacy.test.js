@@ -2748,3 +2748,12 @@ test("visual check falls back to multimodal chat when other models are unavailab
   const responses=await f.sendMessage(11,"Нарисуй с проверкой собаку");
   assert.deepEqual(responses.map(r=>r.method),["sendPhoto"]);
 });
+
+test("failed search shows encoded manual links without inventing results",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:503}));
+  const text=(await f.sendMessage(11,"/sources пчеловодство"))[0].body.text;
+  assert.match(text,/прямые ссылки/);
+  assert.ok(text.includes("search="+encodeURIComponent("пчеловодство")));
+  assert.ok(text.includes("&q="+encodeURIComponent("пчеловодство")));
+});
