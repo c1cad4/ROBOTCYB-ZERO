@@ -1,3 +1,4 @@
+import { bounded } from "./deadline.js";
 import { assistants } from "./assistants.js";
 import { operations, operationAction } from "./operations.js";
 import { workbench } from "./workbench.js";
@@ -22,7 +23,7 @@ import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { inlineDemo, publicDemo } from "./demo.js";
-import { cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
+import { weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
@@ -174,7 +175,7 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
-    if (data.ok) return;
+    if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
     if (method === "answerCallbackQuery" && data.error_code === 400) return;
     if (method === "editMessageText" && data.error_code === 400) {
       if (/message is not modified/i.test(data.description)) return;
@@ -551,8 +552,11 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (message.forward_date && !message.forward_origin) message = {...message, forward_origin:{type:"legacy"}};
   if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
+    return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
+  }
   if (question && await assistants(message, question, env, now, render,
-    input => whileTyping(api, message.chat.id, () => chatCompletion(env.AI, input))) !== false) return;
+    input => whileTyping(api, message.chat.id, () => bounded(chatCompletion(env.AI, input)))) !== false) return;
   if (question && !message.forward_date && await operations(env.DB,message,question,now,render,api) !== false) return;
   if (question && !message.forward_date && await workbench(env.DB,message,question,now,render,api) !== false) return;
   if (question && !message.forward_date && await contactRequest(env,message,question,now,render) !== false) return;

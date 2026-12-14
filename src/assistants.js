@@ -1,7 +1,7 @@
 import { suppliers } from "./business.js";
 import { reserveChat } from "./growth.js";
 
-const guide = "RobotCYB · Рабочие инструменты\n\n/plan — расписание и пересечения\n/orders — заказы\n/farm — журнал хозяйства\n/csv — операции за 30 дней\n/compare — сравнить документы\n/txt — выгрузить ответ\n/feed — личная лента\n/history — изменения профиля\n\nПопробуй\n«Переведи на китайский: Когда отправка?»\n«Запрос поставщику на английском: 20 мешков по 35 кг»\n«Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990»";
+const guide = "RobotCYB · Рабочие инструменты\n\n/plan — расписание и пересечения\n/orders — заказы\n/farm — журнал хозяйства\n/csv — операции за 30 дней\n/compare — сравнить документы\n/txt — выгрузить ответ\n/feed — личная лента\n/weekly — статус воскресной истории\n/history — изменения профиля\n\nПопробуй\n«Переведи на китайский: Когда отправка?»\n«Запрос поставщику на английском: 20 мешков по 35 кг»\n«Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990»";
 
 export async function assistants(message, text, env, now, render, generate) {
   if (/^\/(?:agents|services)$/iu.test(text)) return render(guide);

@@ -2,7 +2,7 @@ import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 
 const greeting = "Привет! Я RobotCYB. Отвечайте прямо на моё сообщение, и продолжим здесь.";
-const privateIntents = /^(?:\/(?:business|agents|procure|translate|services|txt|orders|farm|contacts|progress|budget|life|projects|feed|history|compare|stock|csv|plan|brief|insights|watches|profile|admin|export_data|delete_data|remind|remember|journal|today|subscriptions|memory|tasks|ask)|баланс|долги|запасы|доход|расход|напомни|запомни|запиши|следи за|мои подписки|что у меня сегодня|сколько я потратил)(?:\s|[!?.,:]|$)/iu;
+const privateIntents = /^(?:\/(?:business|weekly|agents|procure|translate|services|txt|orders|farm|contacts|progress|budget|life|projects|feed|history|compare|stock|csv|plan|brief|insights|watches|profile|admin|export_data|delete_data|remind|remember|journal|today|subscriptions|memory|tasks|ask)|баланс|долги|запасы|доход|расход|напомни|запомни|запиши|следи за|мои подписки|что у меня сегодня|сколько я потратил)(?:\s|[!?.,:]|$)/iu;
 
 async function conversationReply(source, context, env) {
   const request = source.replace(/^[\s,.!?:]+/u, "");

@@ -48,7 +48,7 @@ export function suppliers(input) {
   const lines=["Цена за "+unit+(delivery?" с доставкой за указанную партию":" без доставки"),
     ...offers.map(x=>x.name+" — "+money(x.price))];
   const diff=Math.round(offers[1].price)-Math.round(offers[0].price);
-  lines.push(diff ? "У "+offers[0].name+" дешевле на "+money(diff)+"/"+unit+" относительно "+offers[1].name+"." : "Два лучших предложения равны с точностью до копейки.");
+  lines.push(diff ? "«"+offers[0].name+"» дешевле на "+money(diff)+"/"+unit+" по сравнению с «"+offers[1].name+"»." : "Два лучших предложения равны с точностью до копейки.");
   return lines.join("\n");
 }
 

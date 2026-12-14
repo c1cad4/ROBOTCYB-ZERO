@@ -2410,7 +2410,7 @@ test("supplier draft and translation only use explicit input",async t=>{
   await f.sendMessage(11,"/translate en",{reply_to_message:f.message(11,"Когда?")});
   assert.equal(inputs[1][1].content,"Когда?");
   assert.equal(inputs[1].length,2);
-  assert.match((await f.sendMessage(11,"Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990"))[0].body.text,/Юг дешевле/);
+  assert.match((await f.sendMessage(11,"Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990"))[0].body.text,/«Юг» дешевле/);
 });
 test("100 private order lists during scheduler run remain isolated",async t=>{
   const f=fixture(t),pending=[],ids=Array.from({length:100},(_,i)=>i+1000);
@@ -2427,4 +2427,55 @@ test("100 private order lists during scheduler run remain isolated",async t=>{
   worker.scheduled({cron:"* * * * *",scheduledTime:f.time},f.env,{waitUntil(p){scheduled=p;}});
   await Promise.all([scheduled,...ids.map(id=>run(id,"/orders"))]);
   assert.equal(new Set(pending).size,100);
+});
+
+const sun79 = Date.UTC(2026,11,13,9);
+async function weeklyFixture(t) {
+  const f=fixture(t), store=personalityStore(f.env.DB);
+  await store.set(11,"weekly",1,sun79-120000);
+  f.env.AI={run:async()=>({response:"История"})};
+  return {...f,store,deliver:(api,offset=0)=>deliverWeekly(f.env,sun79+offset*60000,api,["11"],"Asia/Vladivostok"),
+    status:async()=> (await f.sendMessage(11,"/weekly",{},sun79+2000000))[0].body.text};
+}
+test("weekly reports skipped without inventing a delivery",async t=>{
+  const f=await weeklyFixture(t);
+  await f.deliver(()=>{throw Error("unexpected");});
+  assert.match(await f.status(),/Пропуск.*нет материала/);
+  assert.doesNotMatch(await f.status(),/Telegram принял/);
+});
+test("weekly respects retry_after and shows confirmed Telegram time to owner only",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  let count=0;
+  const api=async()=>{
+    if(++count===1) throw Object.assign(Error(),{telegramCode:429,retryAfter:1800});
+    return {date:sun79/1000+1802};
+  };
+  await f.deliver(api);await f.deliver(api,15);assert.equal(count,1);
+  await f.deliver(api,30);await f.deliver(api,35);assert.equal(count,2);
+  assert.match(await f.status(),/Telegram принял выпуск .*19:30/);
+  assert.doesNotMatch((await f.sendMessage(12,"/weekly"))[0].body.text,/принял/);
+  await f.store.set(11,"weekly",0,sun79+2200000);
+  assert.equal((await f.store.read(11)).weeklyAccepted,undefined);
+});
+test("unsubscribe and rejoin during inference cancels old selection",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  f.env.AI.run=async()=>{
+    await f.store.set(11,"weekly",0,sun79+10);
+    await f.store.set(11,"weekly",1,sun79+20);
+    return {response:"Старая история"};
+  };
+  let sent=0;await f.deliver(()=>sent++);assert.equal(sent,0);
+});
+test("weekly retention cleanup runs without AI",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"old",sun79-8*86400000);
+  delete f.env.AI;
+  await f.deliver(()=>{});
+  assert.deepEqual(await f.store.snippets(11,sun79-2*86400000),[]);
+});
+test("stalled inference releases wait",async()=>{
+  const {bounded}=await import("../src/deadline.js");
+  await assert.rejects(bounded(new Promise(()=>{}),10),/timeout/);
 });
