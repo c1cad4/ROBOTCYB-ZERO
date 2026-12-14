@@ -28,7 +28,7 @@ async function searchIndex(query, language) {
     }));
 }
 
-export async function searchWikipedia(query,language){
+async function searchBoth(query,language){
   const found=await searchIndex(query,language).catch(()=>null);
   if(found?.length) return found;
   const origin=language==="ru"?"https://ru.wikipedia.org":"https://en.wikipedia.org";
@@ -41,4 +41,30 @@ export async function searchWikipedia(query,language){
   if(!Array.isArray(pages)) throw Error("Unexpected Wikipedia response");
   return pages.filter(p=>Number.isSafeInteger(p?.id)&&p.id>0&&typeof p.title==="string").slice(0,4)
     .map(p=>({title:p.title.slice(0,100),summary:typeof p.excerpt==="string"?p.excerpt.replace(/<[^>]*>/gu,"").slice(0,500):"",url:origin+"/?curid="+p.id}));
+}
+
+// For an exact topic, read a bounded introductory paragraph on the same origin.
+export async function searchWikipedia(query,language){
+  const found=await searchBoth(query,language).catch(()=>null);
+  if(found?.length) return found;
+  if(!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,79}$/u.test(query)) return [];
+  const title=query[0].toUpperCase()+query.slice(1);
+  const url="https://"+(language==="ru"?"ru":"en")+".wikipedia.org/wiki/"+encodeURIComponent(title.replaceAll(" ","_"));
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(3000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"}});
+  if(!response.ok||!response.headers.get("content-type")?.includes("text/html")) return [];
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let html="";
+  try {
+    while(html.length<160000){
+      const {done,value}=await reader.read();
+      if(done) break;
+      html+=decoder.decode(value,{stream:true});
+    }
+  } finally {await reader.cancel();}
+  if(!html.includes("mw-parser-output")) return [];
+  for(const [,paragraph] of html.matchAll(/<p(?:\s[^>]*)?>(.*?)<\/p>/gis)){
+    const summary=paragraph.replace(/<[^>]*>/gu,"").replace(/&nbsp;/gu," ").replace(/&amp;/gu,"&").replace(/\s+/gu," ").trim();
+    if(summary.length>45&&summary.toLowerCase().includes(query.toLowerCase())) return [{title,url,summary:summary.slice(0,400)}];
+  }
+  return [];
 }

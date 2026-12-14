@@ -2778,3 +2778,22 @@ test("slides from topic deliver an editable deck or explicit model failure",asyn
   f.env.AI.run=async()=>{throw Error("offline")};
   assert.match((await f.sendMessage(11,"Сделай презентацию: Ферма"))[0].body.text,/не ответила/);
 });
+
+test("invoice photo produces numeric XLSX and compares only private saved prices",async t=>{
+  const f=fixture(t);
+  const add=f.sqlite.prepare("INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at) VALUES (?,?,?,'document','doc',?,'saved',?)");
+  for(const id of [11,12]) add.run(String(id),id,id,"Овёс;кг;"+(id===11?30:999),f.time);
+  let price="29,99";
+  f.env.AI={run:async()=>({response:JSON.stringify([["Товар","Ед","Количество","Цена ₽"],["Овёс","кг","2,5",price]])})};
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const send=async()=> (await f.sendMessage(11,"",{photo:[{file_id:"bill"}],caption:"Разбери накладную"}))[0].body;
+  const file=await send();
+  assert.match(file.caption,/74,98/);
+  const xml=await file.document.text();
+  assert.match(xml,/<v>30<\/v>/);
+  assert.doesNotMatch(xml,/<v>999<\/v>/);
+  await f.click(11,"personal:pause");
+  assert.doesNotMatch(await (await send()).document.text(),/<v>30<\/v>/);
+  price="?";
+  assert.match((await send()).text,/Проверь накладную/);
+});

@@ -110,6 +110,7 @@ export function spreadsheet(rows){
   const xml=' xmlns="'+ns+'spreadsheetml/2006/main"';
   const lines=rows.map((row,i)=>'<row r="'+(i+1)+'">'+row.map((v,j)=>{
     const ref=String.fromCharCode(65+j)+(i+1);
+    if(Number.isFinite(v)) return '<c r="'+ref+'" t="n"><v>'+v+'</v></c>';
     return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+escape(v)+'</t></is></c>';
   }).join("")+'</row>').join("");
   return pack({

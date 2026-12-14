@@ -1,3 +1,4 @@
+import { invoiceRequest, invoicePrompt, invoice } from "./invoice.js";
 import { mediaStudio, mediaGuide, writeDraft } from "./media-studio.js";
 import { voiceRequest } from "./media-jobs.js";
 import { word } from "./office.js";
@@ -695,13 +696,16 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       }
       return render(hits.length?"Совпадений по строкам — "+hits.length+".\n\n"+hits.slice(0,10).join("\n\n"):"В извлечённом тексте совпадений нет.");
     }
-    if(tableRequest.test(action)){
+    const bill=invoiceRequest.test(action);
+    if(bill||tableRequest.test(action)){
+      if(bill&&/\.csv$/iu.test(message.document.file_name)) return invoice(JSON.stringify(csvRows(content)),env,message.from.id,api,render);
       if(/\.csv$/iu.test(message.document.file_name)) return sendTable(JSON.stringify(csvRows(content)),message.chat.id,api,render,action);
       if(!env.AI) return render("Распознавание таблиц временно недоступно.");
       if(!await reserveChat(env.DB,message.from.id,now)) return render("Исчерпан лимит ИИ-чата. Попробуй позже.");
       const result=await bounded(env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
-        messages:[{role:"system",content:tableInstruction},{role:"user",content}],max_tokens:1500
+        messages:[{role:"system",content:bill?invoicePrompt:tableInstruction},{role:"user",content}],max_tokens:1500
       })).catch(()=>null);
+      if(bill) return invoice(result?.response,env,message.from.id,api,render);
       return sendTable(result?.response,message.chat.id,api,render,action);
     }
     if (!message.forward_origin && /^(?:разбери|переведи|сравни|посчитай|проверь|подведи итог|найди|выдели|объясни|сделай сводку|о чём|сколько|какие)(?:\s|[?!.,]|$)/iu.test(message.caption?.trim() ?? "")) {

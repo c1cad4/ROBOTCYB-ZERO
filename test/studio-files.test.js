@@ -25,3 +25,7 @@ test("public Wikipedia search falls back on the same host",async t=>{
   });
   assert.deepEqual(await searchWikipedia("Корм","ru"),[{title:"Корм",summary:"Овёс",url:"https://ru.wikipedia.org/?curid=7"}]);
 });
+test("exact public topic can use article introduction when both APIs fail",async t=>{
+  t.mock.method(globalThis,"fetch",async url=>String(url).includes("/wiki/")?new Response('<div class="mw-parser-output"><p><b>Пчеловодство</b> — отрасль сельского хозяйства, разведение пчёл.</p></div>',{headers:{"content-type":"text/html"}}):new Response(null,{status:503}));
+  assert.match((await searchWikipedia("пчеловодство","ru"))[0].summary,/разведение пчёл/);
+});
