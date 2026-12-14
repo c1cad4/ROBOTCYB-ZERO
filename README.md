@@ -1,27 +1,15 @@
+[**◈ C1CAD4**](https://github.com/c1cad4)　/　`AGENTS`　/　`TELEGRAM PILOT`
+
 # ROBOTCYB ZERO
 
-Личный пилот Telegram-бота. Перешлите сообщение или введите поручение, проверьте карточку, сохраните её и вернитесь к ней через «Продолжить» или `/cases`. Можно отменить черновик или удалить сохранённое дело с подтверждением. Меню открывается через `/start` и `/help`, правила хранения доступны через `/privacy`.
+**Turn a forwarded message into a case you can reopen.**
 
-Пилот формирует заголовок из первой строки и сохраняет исходный текст. Интерфейс выбирает русский или английский по языку клиента Telegram. Показаны 10 последних сохранённых дел. Допуск в пилот определяется списком Telegram ID. ИИ, распознавание голосовых и напоминания запланированы следующим этапом.
+In an authorized private chat, send `/start`, forward a message, review the draft and save it. Use `/cases` to reopen a case or confirm deletion. See `/privacy` for retention details.
 
-## Локальная проверка
+**Local check** · Run `npm test` with Node.js 24. Tests use an in-memory SQLite database and a simulated Telegram transport.
 
-Нужен Node.js 24.
+**Storage** · The Cloudflare Worker uses D1. Drafts expire after 24 hours. Saved cases retain the original text until deleted. Deleting a case does not erase existing Telegram messages or backups.
 
-```sh
-node --test
-```
+---
 
-Тесты вызывают обработчик с примерами Telegram-обновлений и выполняют SQL-миграцию на SQLite в памяти. Внешние вызовы Telegram заменены тестовым транспортом.
-
-## Развёртывание пилота
-
-Используйте Cloudflare Workers Free и D1. Перед подключением основного бота проверьте сценарий на отдельном тестовом боте.
-
-1. Создайте D1 через `npx wrangler d1 create robotcyb-zero`, укажите полученный `database_id` в `wrangler.toml`, затем выполните `npx wrangler d1 migrations apply robotcyb-zero --remote`.
-2. Выполните `npx wrangler deploy`. Задайте через `npx wrangler secret put ИМЯ` три секрета: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (случайная строка из букв, цифр, `_` и `-`) и `PILOT_USER_IDS` (числовые Telegram ID через запятую).
-3. Проверьте текущий webhook у тестового бота через `getWebhookInfo`. Зарегистрируйте `https://<worker>/telegram` через Bot API `setWebhook`, указав тот же `secret_token` и `allowed_updates: ["message", "callback_query"]`. Используйте стандартный режим callback с полем `message`. После регистрации проверьте `/start`, пересылку, сохранение, повторное открытие и удаление в тестовой личке.
-
-В рабочей базе черновики действуют 24 часа, очистка выполняется по расписанию раз в час. Тексты сохранённых дел хранятся до удаления через карточку. Удаление убирает запись из активной базы, а отправленные сообщения и уже существующие резервные копии подчиняются срокам хранения соответствующих сервисов.
-
-[Telegram Bot API](https://core.telegram.org/bots/api) · [D1](https://developers.cloudflare.com/d1/)
+[Worker](src/worker.js) · [Case logic](src/cases.js) · [Migrations](migrations/) · [Pilot tests](test/pilot.test.js) · [License](LICENSE)
