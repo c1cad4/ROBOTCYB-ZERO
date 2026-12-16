@@ -34,7 +34,7 @@ export function mediaJobs(db) {
           text: message.reply_to_message.text === oraclePrompt ? oraclePrompt : undefined,
           ...(forecast?{chat:{id:owner},text:prior.text.split("\n").filter((line,i)=>!i||/ · (?:шт|кг|л) — /u.test(line)).slice(0,3).map(line=>line.slice(0,120)).join("\n")}:{ }),
           ...(previousFile?{chat:{id:owner},document:{file_id:previousFile.file_id,file_size:previousFile.file_size,mime_type:previousFile.mime_type,file_name:previousFile.file_name?.slice(-100)}}:{}),
-          caption: same?message.reply_to_message.caption?.slice(0, 1024):undefined,
+          caption: same || (!prior.chat && prior.from?.is_bot && prior.caption?.startsWith("🎨 ")) ? prior.caption?.slice(0,1024):undefined,
           ...(message.reply_to_message.chat?.id === owner && telegramPhoto(message.reply_to_message)
             ? { chat: { id: owner }, photo: [telegramPhoto(message.reply_to_message)] }
             : { photo: message.reply_to_message.photo?.length ? [{}] : undefined }),

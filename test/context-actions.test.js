@@ -132,3 +132,19 @@ test("agent controls are idempotent and do not silently enable delivery",async t
   assert.equal(cfg().rules.stock,false);
   assert.match(await send("Покажи пример сводки"),/Предпросмотр/);
 });
+
+test("real Telegram photo metadata does not turn a generation follow-up into inspection",async t=>{
+  const f=fixture(t),jobs=mediaJobs(f.env.DB);
+  f.env.AI={run:async model=>model.endsWith("schnell")?{image:"/9j/2Q=="}:{response:"French bulldog on a sofa"}};
+  const prior={chat:{id:11},from:{is_bot:true},photo:[{file_id:"dog"}],caption:"🎨 французский бульдог"};
+  const m=f.message(11,"Теперь пусть он будет на диване",{reply_to_message:prior});
+  await jobs.enqueue(m,"document",f.time);
+  const job=await jobs.claim(11,m.message_id,f.time);
+  const sent=[];
+  await handleUpdate({message:JSON.parse(job.payload)},f.env,async method=>sent.push(method),f.time);
+  assert.deepEqual(sent,["sendPhoto"]);
+  prior.chat.id=12;
+  const other=f.message(11,"Теперь пусть он будет на диване",{reply_to_message:prior});
+  await jobs.enqueue(other,"document",f.time);
+  assert.doesNotMatch((await jobs.claim(11,other.message_id,f.time)).payload,/dog|бульдог/);
+});

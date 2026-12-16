@@ -39,7 +39,7 @@ import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, fo
 import { inlineDemo, publicDemo } from "./demo.js";
 import { weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
-import { handleImages, musicPrompt } from "./images.js";
+import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
 import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
@@ -598,7 +598,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:озвучь(?: ответ)?|\/voice(?:_xai)?)$/iu.test(question)) {
     return voiceReply(message, env, api, render);
   }
-  if (question && !question.startsWith("/") && message.reply_to_message?.photo?.length &&
+  if (question && !question.startsWith("/") && getImageRequest(message)===null && message.reply_to_message?.photo?.length &&
       message.reply_to_message.chat?.id === message.chat.id) {
     message = { ...message, photo: message.reply_to_message.photo, caption: question };
   }
