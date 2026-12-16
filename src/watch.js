@@ -53,14 +53,17 @@ async function snapshot(item) {
 }
 
 export async function watchRequest(db, owner, messageId, text, now, render) {
-  const match = /^следи за (ценой|репозиторием) (https:\/\/\S{1,400})$/iu.exec(text);
+  const match = /^следи за (ценой|репозиторием) (https:\/\/\S{1,400})(?: ниже (\d{1,9}(?:[.,]\d{1,2})?)\s*(?:₽|руб\.?)?)?$/iu.exec(text);
   const news=/^следи за новостями[: ]+(.+)$/iu.exec(text);
   if (!match && !news && text !== "/watches") return false;
   const rows = (await db.prepare(`SELECT id,content FROM everyday_items WHERE owner_id = ? AND title = ?
     AND kind = 'note' AND state = 'saved'`).bind(owner,title).all()).results;
   if (!match && !news) {
     if (!rows.length) return render("Нет наблюдений. Напиши «Следи за репозиторием https://github.com/cyberia-to/cyber» или «Следи за ценой» со ссылкой на товар DNS, М.Видео или Ozon.");
-    for (const row of rows) await render(JSON.parse(row.content).url, [[stop(row.id)]]);
+    for (const row of rows) {
+      const w=JSON.parse(row.content);
+      await render(w.url+(w.below?" · ниже "+w.below+" ₽ · последняя цена "+w.last+" ₽":""),[[stop(row.id)]]);
+    }
     return true;
   }
   let item;
@@ -70,6 +73,10 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
     item={topic,url:"Новости · "+topic};
   } else try {
     item = target(match[2]);
+    if(match[3]){
+      item.below=Number(match[3].replace(",","."));
+      if(item.repo||!item.below)return render("Укажи ссылку на товар и положительный порог в рублях.");
+    }
     if (Boolean(item.repo) !== (match[1].toLowerCase() === "репозиторием")) throw Error("wrong kind");
   } catch { return render("Поддерживаю публичные репозитории GitHub и прямые ссылки на товары DNS, М.Видео и Ozon."); }
   if (rows.some(row => JSON.parse(row.content).url === item.url)) return render("Уже слежу. Управление — /watches.");
@@ -87,6 +94,7 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
     .bind(id,owner,messageId,title,JSON.stringify(item),now,now+3600000,owner,title,item.url).run();
   if (!result.meta.changes) return render("Проверь список наблюдений — /watches.");
   if(item.topic) return render("Google Новости · "+item.topic+"\nРаз в час сравниваю три верхних заголовка. Пришлю до двух новых за проверку. Управление — /watches.",[[stop(id)]]);
+  if(item.below)return render("Сейчас "+item.last+" ₽. "+(item.last<item.below?"Цена уже ниже порога. ":"")+"Проверяю раз в час. Напишу при переходе ниже "+item.below+" ₽.",[[stop(id)]]);
   return render("Проверяю раз в час. Сейчас " + (item.repo ? item.last.slice(0,8) : item.last + " ₽"), [[stop(id)]]);
 }
 
@@ -129,12 +137,13 @@ export async function checkWatches(db, now, api, access) {
       }
       const item = target(saved.url);
       const current = await once(item.url,()=>snapshot(item));
+      if(saved.below && !(saved.last>=saved.below && current<saved.below))return await commit({...saved,last:current});
       if (current === saved.last) return await commit(saved);
       if (!await db.prepare("SELECT id FROM everyday_items WHERE id=?").bind(row.id).first()) return;
       const text = item.repo ? "Новый коммит · " + item.repo + "\nhttps://github.com/" + item.repo + "/commit/" + current
-        : "Цена изменилась: " + saved.last + " → " + current + " ₽\n" + item.url;
+        : (saved.below?"Цена ниже "+saved.below+" ₽ · ":"Цена изменилась: ") + saved.last + " → " + current + " ₽\n" + item.url;
       await api("sendMessage", { chat_id: row.owner_id, text, reply_markup: { inline_keyboard: [[stop(row.id)]] } });
-      await commit({...item,last:current});
+      await commit({...saved,last:current});
     } catch {
       const failures=Math.min(10,(saved.failures??0)+1);
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND owner_id=? AND title=? AND state='saved' AND due_at=?")

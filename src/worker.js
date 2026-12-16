@@ -1,3 +1,4 @@
+import { compass } from "./compass.js";
 import { agentAction, agentIntent, deliverAgents, rescheduleAgents } from "./agents.js";
 import { family, familyMessage } from "./family.js";
 import { manager, managerAction } from "./manager.js";
@@ -575,6 +576,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if(question && await compass(env.DB,message.from.id,question,now,render)!==false)return;
   const intent=question && !message.forward_date && agentIntent(question);
   if(intent)return agentAction(env,message.from.id,intent,now,render,
     input=>whileTyping(api,message.from.id,()=>bounded(chatCompletion(env.AI,input))));

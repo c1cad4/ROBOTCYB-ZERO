@@ -1,3 +1,4 @@
+import { focus, comparison } from "./compass.js";
 import { planDraft } from "./next-plan.js";
 import { attention } from "./review.js";
 import { readFeed } from "./workbench.js";
@@ -72,6 +73,9 @@ async function digest(db, owner, now, zone, label) {
   if (profile.briefHints && !profile.memoryPaused) {
     try {
       const hints = await insights(db,owner,now);
+      hints.push(...await focus(db,owner,profile,now,zone).catch(()=>[]));
+      const offer=profile.comparisons?.[0];
+      if(label===morning && offer && now-offer.at<30*86400000)hints.push("Последнее сравнение · проверь актуальность цен",comparison(offer));
       if (label===morning) hints.push(...await attention(db,owner,now).catch(()=>[]));
       const conflicts=await agenda(db,owner,now,1,true);
       if(conflicts) hints.unshift(conflicts);

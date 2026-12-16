@@ -3256,3 +3256,50 @@ test("former pilot owners cannot starve the next eligible reminder",async t=>{
   assert.match(sent[0].text,/насос/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder' AND state='saved' AND lease_until IS NULL").get().n,20);
 });
+test("compass follows user goals, completed project tasks and private digest preferences",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Запомни цель: Пасека");
+  const draft=await f.send("Проект Пасека: Нужно сверить цену; После №1 заказать доставку");
+  const saved=(await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data)).at(-1).body;
+  const card=await f.send("/compass");
+  assert.match(card.text,/0\/2.*[\s\S]*сверить цену/);
+  assert.doesNotMatch(card.text,/заказать доставку/);
+  await f.click(11,saved.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await f.send("Что с моей целью?")).text,/1\/2[\s\S]*заказать доставку/);
+  await f.send("Включи подсказки");
+  for(const q of ["Утренний план","Вечерние итоги"])assert.match((await f.send(q)).text,/заказать доставку/);
+  assert.doesNotMatch((await f.send("/compass",12)).text,/заказать доставку/);
+  await f.send("Забудь цель");
+  assert.doesNotMatch((await f.send("/compass")).text,/заказать доставку/);
+});
+test("saved comparisons account for monthly delivery, opt-in and erasure",async t=>{
+  const f=await agentsFixture(t);
+  const q="экономия комбикорм: 4 по 1400 или 1225 доставка ";
+  const clean=s=>s.replace(/[\u00a0\u202f]/gu,"");
+  assert.match(clean((await f.send(q+"0")).text),/год 8400/);
+  assert.match((await f.send("Мои сравнения")).text,/пусто/);
+  assert.match(clean((await f.send("Запомни "+q+"100")).text),/год 7200/);
+  assert.match((await f.send("Мои сравнения")).text,/600 ₽/);
+  assert.match((await f.send("Мои сравнения",12)).text,/пусто/);
+  assert.match((await f.send(q+"701")).text,/Переплата за месяц 1 ₽/);
+  await f.click(11,"personal:pause");
+  assert.match((await f.send("/compass")).text,/паузе/);
+  await f.send("Забудь сравнения");
+  await f.click(11,"personal:resume");
+  assert.match((await f.send("Мои сравнения")).text,/пусто/);
+});
+test("price crossing alerts rearm only after recovery and remain owner scoped",async t=>{
+  const f=await agentsFixture(t),{checkWatches}=await import("../src/watch.js");
+  let price=1400;
+  t.mock.method(globalThis,"fetch",async()=>new Response('<script type="application/ld+json">'+JSON.stringify({"@type":"Product",offers:{priceCurrency:"RUB",price}})+'</script>'));
+  const q="Следи за ценой https://www.ozon.ru/product/example-1/ ниже ";
+  assert.match((await f.send(q+"1225 ₽")).text,/переходе ниже 1225/);
+  await f.send(q+"900",12);
+  let h=0;
+  for(price of [1225,1224,1100,1250,1200]){
+    const tick=()=>checkWatches(f.env.DB,f.time+h*3600000,async(_,b)=>f.calls.push(b),["11","12"]);
+    h++;await Promise.all([tick(),tick()]);
+  }
+  assert.deepEqual(f.calls.map(x=>x.chat_id),[11,11]);
+  assert.match(f.calls[1].text,/1250 → 1200/);
+});
