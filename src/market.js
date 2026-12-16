@@ -263,7 +263,7 @@ export async function marketReply(source, env) {
           error?.message==="No matching Solana pool at DEX Screener"?"Источник не вернул подходящий пул.":"Нет проверенного ответа от источника.";
         const link=token.pool ? "https://www.geckoterminal.com/ru/solana/pools/"+token.pool :
           "https://www.geckoterminal.com/ru/solana/tokens/"+token.mint;
-        return token.name + " · Solana\nДанные пула сейчас недоступны.\n"+reason+"\nАдрес выпуска: " + token.mint +
+        return token.name + " · Solana\nДанные пула сейчас недоступны.\n"+reason+(await mintQuote(token).catch(()=>""))+"\nАдрес выпуска: " + token.mint +
           "\nПроверить вручную\n"+link+"\nhttps://explorer.solana.com/address/"+token.mint;
       }
     }));
@@ -271,4 +271,15 @@ export async function marketReply(source, env) {
   } catch {
     return "Источник рынка сейчас недоступен. Попробуй чуть позже.";
   }
+}
+
+// A reference for the mint only. Never feed indicative prices to pool alerts.
+async function mintQuote(token){
+  const id="solana:"+token.mint;
+  const {payload,stale}=await data("https://coins.llama.fi/prices/current/"+id);
+  const quote=payload?.coins?.[id];
+  const stamp=quote?.timestamp*1000;
+  if(stale||!Number.isSafeInteger(stamp)||stamp>Date.now()+60000||Date.now()-stamp>1800000||
+    !(marketNumber(quote.price)>0)||!(marketNumber(quote.confidence)>=0.7)) return "";
+  return "\nСправочная цена токена вне пула · "+money(quote.price)+"\nDefiLlama · "+new Date(stamp).toISOString().slice(0,16).replace("T"," ")+" UTC";
 }

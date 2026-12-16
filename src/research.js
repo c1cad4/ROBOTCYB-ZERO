@@ -88,3 +88,21 @@ export async function papers(topic){
   return items.filter(x=>typeof x.title?.[0]==="string"&&/^10\.\d{4,9}\/[-.\w;()/:]+$/iu.test(x.DOI))
     .slice(0,3).map(x=>x.title[0].replace(/<[^>]*>/gu,"").slice(0,160)+"\nhttps://doi.org/"+x.DOI);
 }
+
+// Explicit public query only. Do not retain search terms.
+let libraryNext=0;
+export async function books(topic){
+  const now=Date.now();
+  if(now<libraryNext) return null;
+  libraryNext=now+1100;
+  const url=new URL("https://openlibrary.org/search.json");
+  url.search=new URLSearchParams({q:topic,fields:"key,title,author_name,first_publish_year",limit:"5"});
+  const res=await fetch(url,{headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"},redirect:"error",signal:AbortSignal.timeout(6000)});
+  if(res.status===429) libraryNext=Date.now()+Math.max(60000,(Number(res.headers.get("retry-after"))||0)*1000);
+  if(!res.ok) return null;
+  const {docs}=await res.json();
+  if(!Array.isArray(docs)) return null;
+  return docs.filter(d=>/^\/works\/OL\d+W$/u.test(d?.key)&&typeof d.title==="string").slice(0,3).map(d=>[
+    d.title.slice(0,190),[d.author_name?.[0]?.slice(0,80),Number.isInteger(d.first_publish_year)?d.first_publish_year:null].filter(Boolean).join(" · "),
+    "https://openlibrary.org"+d.key].filter(Boolean).join("\n"));
+}

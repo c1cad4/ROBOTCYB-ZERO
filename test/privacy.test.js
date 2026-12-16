@@ -2837,3 +2837,31 @@ test("paper search only returns valid DOIs and excludes secret queries",async t=
   assert.match(reply.body.text,/doi.org\/10.1234\/abc/);
   assert.doesNotMatch(reply.body.text,/example.com/);
 });
+test("missing and replied JPEG questions stay in the private chat",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:"Две собаки на снегу"})};
+  const calls=t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  for(const id of [22,11]){
+    const [reply]=await f.sendMessage(11,"Сколько собак на этом фото?",{reply_to_message:{chat:{id},document:{file_id:"x",file_name:"x.jpg",mime_type:"image/jpeg"}}});
+    if(id===22) assert.equal(calls.mock.callCount(),0);
+    assert.match(reply.body.text,id===22?/К этому вопросу/:/Две собаки/);
+  }
+});
+test("public books accept work keys only",async t=>{
+  const f=fixture(t);
+  const calls=t.mock.method(globalThis,"fetch",async()=>Response.json({docs:[{key:"/works/OL42W",title:"Овёс"},{key:"/other",title:"лишнее"}]}));
+  await f.sendMessage(11,"/books пароль 123456");
+  assert.equal(calls.mock.callCount(),0);
+  const [reply]=await f.sendMessage(11,"/books овёс");
+  assert.match(reply.body.text,/OL42W/);
+  assert.doesNotMatch(reply.body.text,/лишнее/);
+});
+test("reference price excludes stale quotes",async t=>{
+  const {marketReply}=await import("../src/market.js?mint-92");
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(!String(url).includes("coins.llama.fi"))return new Response("",{status:503});
+    const id=String(url).split("/").pop();
+    return Response.json({coins:{[id]:{price:2,confidence:1,timestamp:Math.floor(Date.now()/1000)-(id.startsWith("solana:9QL")?3600:0)}}});
+  });
+  assert.equal((await marketReply("Наши токены",{})).split("Справочная цена").length,2);
+});

@@ -1,5 +1,5 @@
 import { oraclePrompt } from "./oracle.js";
-import { getImageRequest, telegramPhoto } from "./images.js";
+import { imageDocument, getImageRequest, telegramPhoto } from "./images.js";
 
 const maxAttempts = 3;
 const leaseMs = 180_000;
@@ -99,6 +99,12 @@ export function voiceRequest(message) {
     return {...rest,voice:audio,caption:"Расшифруй",forward_origin:message.forward_origin??{type:"hidden_user"}};
   }
   const prior=message.reply_to_message;
+  if(!message.forward_origin&&!message.forward_date&&!message.document&&!message.photo&&!message.voice&&
+     prior?.chat?.id===message.from?.id&&message.chat?.id===message.from?.id&&imageDocument(prior?.document)&&
+     /^(?:что на|что изображено|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
+    const {reply_to_message,text,...rest}=message;
+    return {...rest,document:prior.document,caption:text.trim()};
+  }
   if(message.forward_origin || message.forward_date || message.voice || !prior?.voice?.file_id ||
      prior.chat?.id!==message.from?.id || !/^(?:расшифруй(?: голосовое)?|итоги встречи|выдели задачи|\/transcript)[.!]?$/iu.test(message.text?.trim()??"")) return message;
   const {reply_to_message,text,...rest}=message;

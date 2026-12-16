@@ -21,7 +21,7 @@ export function getImageRequest(message) {
   const previous = message.reply_to_message;
   if (text && !text.startsWith("/") && previous?.from?.is_bot && previous.photo?.length && previous.caption?.startsWith("🎨 ")) {
     if (/^(?:сделай|измени|добавь|убери|теперь|а теперь|пусть|перерисуй)\s/iu.test(text)) {
-      return (previous.caption.slice(3).trim() + ". Измени описание по уточнению: " + text).slice(0, 1000);
+      return (previous.caption.slice(3).replace(/\n✓ ИИ сверил с описанием\.$/u,"").trim() + ". Измени описание по уточнению: " + text).slice(0, 1000);
     }
   }
   return null;
@@ -281,6 +281,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     return true;
   }
   let photo;
+  let verified=false;
   try {
     const description=await generationPrompt(prompt,env.AI);
     const generate=async input=>generatedPhoto(await env.AI.run("@cf/black-forest-labs/flux-1-schnell",{prompt:input,steps:4}));
@@ -307,11 +308,11 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
           if(!verdict || verdict==="UNSURE"){
             const check=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{
               messages:[{role:"user",content:[{type:"image_url",image_url:{url:image}},
-                {type:"text",text:instruction+description}]}],max_tokens:40});
+                {type:"text",text:instruction+description}]}],max_tokens:640});
             verdict=classify(check?.choices?.[0]?.message?.content??check?.response);
           }
         } catch { verdict="UNSURE"; }
-        if(verdict==="MATCH") break;
+        if(verdict==="MATCH"){verified=true;break;}
         if(verdict!=="MISMATCH" || attempt===1) {
           console.warn("image_verification_incomplete",{reason:verdict==="MISMATCH"?"mismatch":"unknown"});
           await render(verdict==="MISMATCH"?"После второй попытки вижу расхождение с описанием. Проверь результат.":"Не удалось проверить совпадение. Покажу результат для оценки.");
@@ -326,7 +327,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     await render(ru ? "Генерация картинки сейчас недоступна. Попробуй чуть позже." : "I could not generate the image. Please try later.");
     return "failed";
   }
-  await api("sendPhoto", { chat_id: message.chat.id, photo, caption: ("🎨 " + prompt).slice(0, 1024) });
+  await api("sendPhoto", { chat_id: message.chat.id, photo, caption: ("🎨 " + prompt + (verified?"\n✓ ИИ сверил с описанием.":"")).slice(0, 1024) });
   console.info("image_photo_sent");
   return true;
 }

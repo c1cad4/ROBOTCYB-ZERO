@@ -612,6 +612,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     await render("Око Вероятности",[[{text:"👁 Открыть Око",web_app:{url:env.ORACLE_URL}},button("Мои прогнозы","eye:journal")]]);
     return api("sendMessage",{chat_id:message.chat.id,text:oraclePrompt,reply_markup:{force_reply:true}});
   }
+  if(question && !message.photo?.length && !message.document && !message.voice &&
+    /^(?:(?:сколько|что|кто|какой|какая|какие|где)\s+.{0,100}на (?:этом |этой )?(?:фото|снимке|картинке)|(?:опиши|улучши|разбери|обработай) (?:это )?(?:фото|снимок|картинку)[.!?]*$)/iu.test(question))
+    return render("К этому вопросу не прикреплено фото. Нажми «Ответить» на нужном снимке и повтори вопрос. Или пришли JPEG или PNG до 2 МБ с подписью.");
   const image = await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
     const purchase = parsePurchase(candidate);
     if (!purchase) return false;

@@ -2,7 +2,7 @@ import { slides, word } from "./office.js";
 import { bounded } from "./deadline.js";
 import { reserveChat } from "./growth.js";
 import { personalityStore, whileTyping } from "./personality.js";
-import { papers, searchWikipedia } from "./research.js";
+import { books, papers, searchWikipedia } from "./research.js";
 import { internetReply } from "./internet.js";
 import { marketReply } from "./market.js";
 
@@ -17,6 +17,7 @@ export const mediaGuide = [
   "Студия · «Пост: …», «Сценарий: …», «Объявление: …», «Презентация: …». Текст можно забрать ответом /txt.",
   "Ответь на текст «В Word» или «В PowerPoint». Для новой презентации напиши «Сделай презентацию: тема».",
   "Аудиофайл до 4 МБ · расшифровка без выполнения команд. /papers тема · поиск публикаций через Crossref. Только публичные темы.",
+  "Книги · /books тема — поиск в Open Library. Указывай только публичные темы.",
   "Поиск · /sources пчеловодство — тема уйдёт в Википедию и Google Новости. Указывай только публичные темы.",
   "Следи за новостями: пчеловодство — ежечасная проверка Google Новостей. Остановить — /watches.",
   "Рынок · /markets — оба проекта, BTC и SOL. /markets week — цены проектов за 7 дней. Лента · /feed."
@@ -139,6 +140,14 @@ export async function mediaStudio(message,text,env,now,render,api){
   }
   const task=/^(пост|объявление|сценарий|презентация|контент-план|итоги встречи)\s*:\s*([\s\S]*)$/iu.exec(text);
   if(task) return writeDraft(env,id,now,task[1].toLowerCase(),task[2],render,api);
+  const library=/^\/books(?:\s+(.+))?$/iu.exec(text);
+  if(library){
+    const topic=library[1]?.trim();
+    if(!topic||!/^[\p{L}\p{N} .,-]{2,80}$/u.test(topic)||/\d{6}|парол|секрет|токен доступа/iu.test(topic)) return render("Укажи публичную тему для Open Library. Например, /books пчеловодство");
+    const docs=await books(topic).catch(()=>null);
+    if(!docs?.length) return render(docs?"Книг по этой теме не нашёл.":"Open Library сейчас недоступна.",[[{text:"Искать книги",url:"https://openlibrary.org/search?q="+encodeURIComponent(topic)}]]);
+    return render(["Книги · Open Library",...docs].join("\n\n"));
+  }
   const article=/^\/papers(?:\s+(.+))?$/iu.exec(text);
   if(article){
     const topic=article[1]?.trim();
@@ -158,7 +167,7 @@ export async function mediaStudio(message,text,env,now,render,api){
     const items=wiki?.slice(0,2).map(x=>x.title+(x.summary?"\n"+x.summary.slice(0,220):"")+"\n"+x.url)??[];
     const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")&&x.length<=1200).slice(0,2);
     if(!items.length && !headlines.length)
-      return render("Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска. Для поиска по своим записям напиши «По моим записям, "+topic+"».",[
+      return render("Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска. Книги по теме — /books "+topic+" (Open Library). Для поиска по своим записям напиши «По моим записям, "+topic+"».",[
         [{text:"Википедия",url:wikiSearch.split("\n")[1]},{text:"Новости",url:newsSearch.split("\n")[1]}],
         [{text:"Научные публикации",url:"https://search.crossref.org/?q="+encoded}]
       ]);
