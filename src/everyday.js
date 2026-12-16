@@ -1,3 +1,4 @@
+import { concepts } from "./concepts.js";
 import { bounded } from "./deadline.js";
 import { profileTitle, weeklyTitle } from "./personality.js";
 import { momentTitle } from "./moments.js";
@@ -260,7 +261,8 @@ export function everydayStore(db) {
         WHERE owner_id = ? AND kind = 'journal' AND state = 'saved' AND created_at >= ?
         ORDER BY created_at DESC LIMIT 50`, owner, now - 7 * dayMs).all()).results;
     },
-    async search(owner, input) {
+    async search(owner, input, related=false) {
+      const wanted=related?concepts(input):new Set();
       const words = [...new Set(input.toLowerCase().replaceAll("ё","е").match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
         .filter((word) => !["что", "как", "где", "это", "мне", "найди", "сколько", "покажи", "унас", "стоит", "стоил", "стоила", "стоили", "стоило", "цена", "цену", "купили", "заплатили"].includes(word))
         .map(searchWord).slice(0, 8);
@@ -272,9 +274,10 @@ export function everydayStore(db) {
         const source = (row.title + "\n" + row.content).toLowerCase().replaceAll("ё","е");
         const matches = words.map((word) => source.indexOf(word)).filter((index) => index >= 0);
         const first = Math.max(0, Math.min(...matches) - row.title.length - 200);
-        return { row, first, score: matches.length };
+        const topic=!matches.length&&wanted.size?[...concepts(source)].find(x=>wanted.has(x)):null;
+        return { row, first:topic?0:first, score: matches.length || (topic?0.5:0),topic };
       }).filter(({ score }) => score).sort((a, b) => b.score - a.score).slice(0, 4)
-        .map(({ row, first }) => ({ ...row, content: row.content.slice(first, first + 1_800) }));
+        .map(({ row, first, topic }) => ({ ...row, topic, content: row.content.slice(first, first + 1_800) }));
     },
     async exportAll(owner) {
       const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at, timezone, repeats_left
@@ -302,9 +305,15 @@ export function everydayStore(db) {
       // Filter before LIMIT so former pilot owners cannot block active reminders.
       const pilot=Array.isArray(allowed);
       const filter=pilot?"AND owner_id IN (SELECT value FROM json_each(?))":"";
-      return (await q(`SELECT id, owner_id, title, content, repeats_left, timezone FROM everyday_items WHERE kind = 'reminder'
+      return (await q(`WITH ready AS (
+        SELECT id,owner_id,due_at FROM everyday_items WHERE kind = 'reminder'
         AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
-        ${filter} ORDER BY due_at,id LIMIT 20`, now, now,
+        ${filter} ORDER BY due_at,id LIMIT 100
+        ), ranked AS (
+          SELECT id,due_at,row_number() OVER (PARTITION BY owner_id ORDER BY due_at,id) AS turn FROM ready
+        )
+        SELECT e.id,e.owner_id,e.title,e.content,e.repeats_left,e.timezone
+        FROM ranked r JOIN everyday_items e ON e.id=r.id ORDER BY r.turn,r.due_at,r.id LIMIT 20`, now, now,
         ...(pilot?[JSON.stringify(allowed.filter(id=>/^[1-9]\d*$/u.test(id)))]:[])).all()).results;
     },
     async claim(id, now) {

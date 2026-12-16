@@ -1,3 +1,4 @@
+import { concepts } from "./concepts.js";
 import {personalityStore} from "./personality.js";
 import {meetingTitle,actionable,blocked,stamp} from "./project-clock.js";
 import {everydayStore} from "./everyday.js";
@@ -8,7 +9,7 @@ export async function focus(db,owner,p,now,zone){
   if(p.memoryPaused)return [];
   const topic=p.personal?.goal||p.personal?.project;
   if(!topic)return [];
-  const keys=tokens(topic);
+  const keys=tokens(topic),topics=concepts(topic);
   const {results}=await db.prepare("SELECT content FROM everyday_items WHERE owner_id=? AND kind='note' AND state='saved' AND title=? ORDER BY created_at DESC,message_id DESC LIMIT 100").bind(owner,meetingTitle).all();
   const open=[],conflicts=[];
   let done=0,total=0;
@@ -18,7 +19,9 @@ export async function focus(db,owner,p,now,zone){
     if(!Array.isArray(m?.parts))continue;
     for(const a of m.parts){
       if(!actionable(a))continue;
-      const match=[...tokens(m.name+" "+a.text)].find(w=>keys.has(w));
+      const source=m.name+" "+a.text;
+      const word=[...tokens(source)].find(w=>keys.has(w));
+      const match=word||[...concepts(source)].find(w=>topics.has(w));
       if(!match)continue;
       total++;
       if(a.done){done++;continue;}
@@ -27,11 +30,11 @@ export async function focus(db,owner,p,now,zone){
         if(a.due && parent?.due>=a.due)conflicts.push("Сверь сроки · "+m.name+" · «"+a.text.slice(0,90)+"» назначено не позже предыдущего шага №"+(a.after+1)+".");
         continue;
       }
-      open.push({due:a.due,line:m.name+" · "+a.text.slice(0,110)+(a.due?" · "+(a.due<now?"просрочено · ":"")+stamp(a.due,zone):"")+" (совпало «"+match+"»)"});
+      open.push({due:a.due,line:m.name+" · "+a.text.slice(0,110)+(a.due?" · "+(a.due<now?"просрочено · ":"")+stamp(a.due,zone):"")+(word?" (совпало «":" (возможная связь по теме «")+match+"»)"});
     }
   }
   open.sort((a,b)=>(a.due??Infinity)-(b.due??Infinity));
-  return total?["По совпадению слов в последних 100 протоколах · выполнено "+done+"/"+total+" · /projects",...conflicts.slice(0,1),...open.slice(0,2).map(a=>"→ "+a.line)]:["В последних 100 протоколах нет совпадений по словам цели. /projects"];
+  return total?["По словам и темам в последних 100 протоколах · выполнено "+done+"/"+total+" · /projects",...conflicts.slice(0,1),...open.slice(0,2).map(a=>"→ "+a.line)]:["В последних 100 протоколах нет совпадений по словам цели. /projects"];
 }
 export function comparison(o){
   const current=o.count*o.current, alternative=o.count*o.offer+o.shipping;

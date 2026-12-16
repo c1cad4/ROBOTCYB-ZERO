@@ -9,7 +9,7 @@ export async function ownerReport(db, now) {
       count(*) FILTER (WHERE state IN ('pending','running')) AS active,
       count(*) FILTER (WHERE state = 'running' AND lease_until < ?) AS expired
       FROM media_jobs WHERE created_at >= ?`).bind(now, now - 86_400_000),
-    db.prepare(`SELECT count(*) AS pending, count(*) FILTER (WHERE due_at <= ?) AS late
+    db.prepare(`SELECT min(due_at) AS oldest, count(*) AS pending, count(*) FILTER (WHERE due_at <= ?) AS late
       FROM everyday_items WHERE kind = 'reminder' AND state = 'saved' AND due_at IS NOT NULL`).bind(cutoff),
     db.prepare(`SELECT count(*) AS total, count(DISTINCT owner_id) AS players,
       count(*) FILTER (WHERE json_extract(content,'$.outcome') IS NOT NULL) AS closed,
@@ -44,7 +44,8 @@ export async function ownerReport(db, now) {
     "Медиа за сутки — " + media.total + " заданий, ошибок " + media.failed,
     "В очереди и работе за сутки — " + media.active + ", истёк срок обработки у " + media.expired,
     "Напоминаний в расписании — " + reminders.pending,
-    "Автоконтроль · включён у "+agents.total+", получили за сутки "+agents.delivered+", сбоев или неполных проверок "+agents.issues+", задержек более 5 мин "+agents.late,
+    "Максимальное опоздание напоминаний, мин — "+Math.max(0,Math.floor((now-(reminders.oldest??now))/60000)),
+    "Автоконтроль · включён у "+agents.total+", аккаунтов с принятой Telegram сводкой за сутки "+agents.delivered+", сбоев или неполных проверок "+agents.issues+", задержек более 5 мин "+agents.late,
     "Подписок на воскресную историю — " + weekly.subscribers,
     "",
     "👁 Око · игроки с записями — " + eye.players,

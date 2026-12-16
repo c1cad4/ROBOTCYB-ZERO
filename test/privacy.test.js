@@ -3303,3 +3303,87 @@ test("price crossing alerts rearm only after recovery and remain owner scoped",a
   assert.deepEqual(f.calls.map(x=>x.chat_id),[11,11]);
   assert.match(f.calls[1].text,/1250 → 1200/);
 });
+test("local topic recall isolates owners and never substitutes price subjects",async t=>{
+  const f=await agentsFixture(t);
+  const draft=await f.send("Запомни: на поляне проверили ульи");
+  await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await f.send("/ask пасека")).text,/связь по теме[\s\S]*ульи/);
+  assert.match((await f.send("/ask пасека",12)).text,/Не нашёл/);
+  assert.match((await f.send("/ask цена пасеки")).text,/Не нашёл/);
+  await f.click(11,"personal:pause");
+  assert.match((await f.send("/ask пасека")).text,/паузе/);
+});
+test("private rules require consent, reject stale toggles, deliver only on changes",async t=>{
+  const f=await agentsFixture(t);
+  assert.match((await f.send("/rules")).text,/Сначала/);
+  await f.send("Автоконтроль в 11:00");
+  await f.send("Минимум 10 кг корм");
+  const panel=await f.send("/rules"), button=f.button(panel,/Дефицит/);
+  await f.click(12,button);
+  await f.click(11,button);
+  await f.click(11,button);
+  assert.match(f.button(await f.send("/rules"),/✓ Дефицит/),/rule:stock/);
+  for(const re of [/оплаты/,/ответа/,/бюджета/])await f.click(11,f.button(await f.send("/rules"),re));
+  const order=await f.send("Заказ Север: 30 яиц за 600");
+  await f.click(11,f.button(order,/Выдан/));
+  await f.send("Бюджет на месяц 1000");
+  await f.send("Расход 850 корм");
+  await f.click(11,f.button(await f.send("/watch сегодня в 10:02 пришлю цену на комбикорм"),/контроль/));
+  const at=f.time+3600000;
+  await Promise.all([f.tick(at),f.tick(at)]);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].chat_id,11);
+  for(const re of [/прошла ли оплата/,/10 кг/,/стоимость с доставкой/,/Когда получится/,/обязательные расходы/])assert.match(f.calls[0].text,re);
+  await f.tick(at+86400000);
+  assert.equal(f.calls.length,1);
+  await f.click(11,f.button(await f.send("/rules"),/Дефицит/));
+  await f.send("Приход 5 кг корм");
+  await f.tick(at+172800000);
+  assert.doesNotMatch(f.calls.at(-1).text,/стоимость с доставкой/);
+});
+test("reminders share a batch across owners even behind a burst",async t=>{
+  const f=fixture(t),{everydayStore}=await import("../src/everyday.js");
+  const insert=f.sqlite.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES (?,?,?,'reminder','Напоминание','проверка','saved',?,?)");
+  for(let i=0;i<42;i++)insert.run(String(i),i<40?11:12,i,f.time-5000,f.time-100+i);
+  const batch=await everydayStore(f.env.DB).due(f.time);
+  assert.equal(batch.length,20);
+  assert.deepEqual(batch.slice(0,2).map(x=>x.owner_id),[11,12]);
+});
+for(const size of [100,1000,10000])test("scheduler selection and claims with "+size+" simulated owners",async t=>{
+  const f=fixture(t),{everydayStore}=await import("../src/everyday.js");
+  const db=everydayStore(f.env.DB);
+  const insert=f.sqlite.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES (?,?,1,'reminder','Напоминание',?,'saved',?,?)");
+  f.sqlite.exec("BEGIN");
+  for(let i=1;i<=size;i++)insert.run(String(i),i,String(i),f.time-10000,f.time-1000);
+  f.sqlite.exec("COMMIT");
+  const start=performance.now(),seen=new Set();
+  for(let i=0;i<size/20;i++){
+    const batch=await db.due(f.time);
+    assert.equal(batch.length,20);
+    for(const row of batch){
+      assert.equal(+row.content,row.owner_id);
+      assert.ok(await db.claim(row.id,f.time));
+      assert.ok(!await db.claim(row.id,f.time));
+      seen.add(row.id);
+    }
+  }
+  assert.equal(seen.size,size);
+  assert.equal((await db.due(f.time)).length,0);
+  t.diagnostic(size+" claims with duplicate check, ms "+Math.round(performance.now()-start));
+});
+test("note lookup uses fallback on server failure but respects provider throttle",async t=>{
+  const f=await agentsFixture(t);
+  const draft=await f.send("Запомни: на поляне проверили ульи");
+  await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  let status=503,calls=0;
+  f.env.AI={run:async model=>{
+    calls++;
+    if(model.includes("3.1"))throw Object.assign(Error("busy"),{status});
+    return {response:"Резерв [1]"};
+  }};
+  assert.match((await f.send("/ask поляне")).text,/Резерв/);
+  assert.equal(calls,2);
+  status=429;
+  assert.match((await f.send("/ask поляне")).text,/проверили ульи/);
+  assert.equal(calls,3);
+});
