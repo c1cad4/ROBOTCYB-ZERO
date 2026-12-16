@@ -132,7 +132,19 @@ async function displayedPool(address, token) {
     catch(error){
       if(!token?.mint) throw error;
       console.warn("market_primary_sources_unavailable");
-      return dexPool(token.pool,token.mint,true);
+      try { return await dexPool(token.pool,token.mint,true); }
+      catch(last){
+        if(!token.mint) throw last;
+        const path=token.pool?"/pools/"+token.pool:"/tokens/"+token.mint+"/pools";
+        try {
+          const snap=await data("https://api.coingecko.com/api/v3/onchain/networks/solana"+path);
+          const pools=[snap.payload.data].flat().filter(p=>solanaAddress.test(p?.attributes?.address??"")&&
+            (!token.pool||p.attributes.address===token.pool)&&tokenSide(p,token.mint));
+          pools.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
+          if(pools.length) return {...snap,pool:pools[0],source:"CoinGecko Onchain"};
+        } catch { /* Report the public DEX source failure below. */ }
+        throw last;
+      }
     }
   }
 }
@@ -237,10 +249,13 @@ export async function marketReply(source, env) {
     const cards = await Promise.all(selected.map(async (token) => {
       try {
         return poolCard(await displayedPool(undefined, token), token);
-      } catch {
+      } catch (error) {
+        const reason=Number.isInteger(error?.status)?"DEX Screener · HTTP "+error.status:
+          error?.message==="Market API cooldown"?"Повторный запрос отложен.":
+          error?.message==="No matching Solana pool at DEX Screener"?"Источник не вернул подходящий пул.":"Нет проверенного ответа от источника.";
         const link=token.pool ? "https://www.geckoterminal.com/ru/solana/pools/"+token.pool :
           "https://www.geckoterminal.com/ru/solana/tokens/"+token.mint;
-        return token.name + " · Solana\nДанные пула сейчас недоступны.\nАдрес выпуска: " + token.mint +
+        return token.name + " · Solana\nДанные пула сейчас недоступны.\n"+reason+"\nАдрес выпуска: " + token.mint +
           "\nПроверить вручную\n"+link+"\nhttps://explorer.solana.com/address/"+token.mint;
       }
     }));

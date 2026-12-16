@@ -76,3 +76,15 @@ export async function searchWikipedia(query,language){
   }
   return [];
 }
+
+// A separate, explicit search for published works. Never send private history.
+export async function papers(topic){
+  const url=new URL("https://api.crossref.org/works");
+  url.search=new URLSearchParams({"query.title":topic,rows:"4",select:"title,DOI,issued"});
+  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(4500)});
+  if(!response.ok) throw Error("HTTP "+response.status);
+  const items=(await response.json())?.message?.items;
+  if(!Array.isArray(items)) return [];
+  return items.filter(x=>typeof x.title?.[0]==="string"&&/^10\.\d{4,9}\/[-.\w;()/:]+$/iu.test(x.DOI))
+    .slice(0,3).map(x=>x.title[0].replace(/<[^>]*>/gu,"").slice(0,160)+"\nhttps://doi.org/"+x.DOI);
+}

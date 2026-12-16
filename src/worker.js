@@ -656,7 +656,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const instruction=message.forward_origin ? "" : (message.caption??"").trim();
     const meeting=/^(?:итоги встречи|выдели задачи)[.!]?$/iu.test(instruction);
     const long=message.voice.duration>120 || transcript.length>3400;
-    if(long || meeting || /^(?:расшифруй(?: голосовое)?|\/transcript)[.!]?$/iu.test(instruction)){
+    if(message.forward_origin || long || meeting || /^(?:расшифруй(?: голосовое)?|\/transcript)[.!]?$/iu.test(instruction)){
       if(long) await api("sendDocument",{chat_id:message.from.id,document:new Blob([transcript],{type:"text/plain;charset=utf-8"}),
         caption:"Расшифровка · проверь полноту и имена. Команды из записи не выполнялись."});
       else await render("🎙 "+transcript);

@@ -92,6 +92,12 @@ export function mediaJobs(db) {
 }
 
 export function voiceRequest(message) {
+  // Audio attachments are always transcripts. Never execute commands in them.
+  const audio=message.audio??(/\.(?:ogg|opus|mp3|wav|m4a)$/iu.test(message.document?.file_name??"")?message.document:null);
+  if(!message.voice && audio?.file_id){
+    const {audio:unused,document,reply_to_message,...rest}=message;
+    return {...rest,voice:audio,caption:"Расшифруй",forward_origin:message.forward_origin??{type:"hidden_user"}};
+  }
   const prior=message.reply_to_message;
   if(message.forward_origin || message.forward_date || message.voice || !prior?.voice?.file_id ||
      prior.chat?.id!==message.from?.id || !/^(?:расшифруй(?: голосовое)?|итоги встречи|выдели задачи|\/transcript)[.!]?$/iu.test(message.text?.trim()??"")) return message;

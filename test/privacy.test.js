@@ -2816,3 +2816,23 @@ test("short post retains numeric facts and rejects fabricated numbers",async t=>
     assert.doesNotMatch(text,/продано|99|Напиши/);
   }
 });
+
+test("attached audio is transcribed without running embedded commands",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({text:"Напомни через минуту купить овёс"})};
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")?Response.json({ok:true,result:{file_path:"voice/test.ogg"}}):new Response("audio"));
+  for(const kind of ["audio","document"]){
+    const [reply]=await f.sendMessage(11,"",{[kind]:{file_id:"voice",file_name:"test.ogg",duration:5}});
+    assert.match(reply.body.text,/🎙 Напомни/);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
+});
+test("paper search only returns valid DOIs and excludes secret queries",async t=>{
+  const f=fixture(t);
+  const calls=t.mock.method(globalThis,"fetch",async()=>Response.json({message:{items:[{title:["Овёс"],DOI:"10.1234/abc"},{title:["Чужой URL"],DOI:"https://example.com"}]}}));
+  await f.sendMessage(11,"/papers пароль 123456");
+  assert.equal(calls.mock.callCount(),0);
+  const [reply]=await f.sendMessage(11,"/papers овёс");
+  assert.match(reply.body.text,/doi.org\/10.1234\/abc/);
+  assert.doesNotMatch(reply.body.text,/example.com/);
+});

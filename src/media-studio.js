@@ -2,7 +2,7 @@ import { slides, word } from "./office.js";
 import { bounded } from "./deadline.js";
 import { reserveChat } from "./growth.js";
 import { personalityStore, whileTyping } from "./personality.js";
-import { searchWikipedia } from "./research.js";
+import { papers, searchWikipedia } from "./research.js";
 import { internetReply } from "./internet.js";
 import { marketReply } from "./market.js";
 
@@ -16,6 +16,7 @@ export const mediaGuide = [
   "«Разбери накладную» на фото или файле — Excel с суммами. Для сравнения сначала сохрани прайс в рублях, например «Овёс;кг;30».",
   "Студия · «Пост: …», «Сценарий: …», «Объявление: …», «Презентация: …». Текст можно забрать ответом /txt.",
   "Ответь на текст «В Word» или «В PowerPoint». Для новой презентации напиши «Сделай презентацию: тема».",
+  "Аудиофайл до 4 МБ · расшифровка без выполнения команд. /papers тема · поиск публикаций через Crossref. Только публичные темы.",
   "Поиск · /sources пчеловодство — тема уйдёт в Википедию и Google Новости. Указывай только публичные темы.",
   "Следи за новостями: пчеловодство — ежечасная проверка Google Новостей. Остановить — /watches.",
   "Рынок · /markets — оба проекта, BTC и SOL. /markets week — цены проектов за 7 дней. Лента · /feed."
@@ -138,6 +139,14 @@ export async function mediaStudio(message,text,env,now,render,api){
   }
   const task=/^(пост|объявление|сценарий|презентация|контент-план|итоги встречи)\s*:\s*([\s\S]*)$/iu.exec(text);
   if(task) return writeDraft(env,id,now,task[1].toLowerCase(),task[2],render,api);
+  const article=/^\/papers(?:\s+(.+))?$/iu.exec(text);
+  if(article){
+    const topic=article[1]?.trim();
+    if(!topic||!/^[\p{L}\p{N} .,-]{2,80}$/u.test(topic)||/\d{6}|парол|секрет|токен доступа/iu.test(topic)) return render("Укажи публичную тему для Crossref. Пример — /papers пчеловодство");
+    const docs=await papers(topic).catch(()=>null);
+    if(!docs?.length) return render((docs?"Публикаций не нашёл.":"Crossref сейчас недоступен.")+"\nhttps://search.crossref.org/?q="+encodeURIComponent(topic));
+    return render(["Публикации · Crossref",...docs].join("\n\n"));
+  }
   const source=/^(?:\/sources|найди источники)(?:[ :]+(.+))?$/iu.exec(text);
   if(source){
     const topic=source[1]?.trim();
@@ -149,7 +158,7 @@ export async function mediaStudio(message,text,env,now,render,api){
     const items=wiki?.slice(0,2).map(x=>x.title+(x.summary?"\n"+x.summary.slice(0,220):"")+"\n"+x.url)??[];
     const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")).slice(0,2);
     if(!items.length && !headlines.length)
-      return render(["Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска.",wikiSearch,newsSearch].join("\n\n"));
+      return render(["Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска. Для научных работ — /papers тема (Crossref).",wikiSearch,newsSearch].join("\n\n"));
     return render(["Материалы для проверки · "+topic,"Википедия",...(items.length?items:[wikiSearch]),"Google Новости",...(headlines.length?headlines:[newsSearch]),"Заголовки требуют проверки по оригиналам."].join("\n\n"));
   }
   if(/^(?:\/markets week|наши токены за неделю)[?!]*$/iu.test(text)){
