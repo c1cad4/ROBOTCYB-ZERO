@@ -64,7 +64,23 @@ export async function budgetNotice(db,owner,now) {
   }
 }
 
-async function forecast(db,owner,now,filter,implicit) {
+const daysOfWeek=["воскресенья","понедельника","вторника","среды","четверга","пятницы","субботы"];
+const normal=s=>s.toLowerCase().replaceAll("ё","е").replace(/(?:ом|ам|ы|у|а|и|ой)$/u,"");
+export async function stockQuestion(db,owner,text,now,render){
+  const q=text.toLowerCase().replaceAll("ё","е").replace(/[?!.,]+/gu," ").trim().replace(/\s+/gu," ")
+    .replace(/^(?:циб|роботциб|robotcyb|cyb) /u,"")
+    .replace(/^(?:че|что) (?:там )?(?:у нас )?с /u,"")
+    .replace(/(?:^| )(?:нам|мне|у нас|у меня|ли)(?= |$)/gu," ").trim().replace(/\s+/gu," ");
+  const match=/^(?:хватит (.{2,64})|(.{2,64}) хватит) до (завтра|послезавтра|воскресенья|понедельника|вторника|среды|четверга|пятницы|субботы)$/u.exec(q);
+  if(!match)return false;
+  const name=match[1]||match[2];
+  if((await personalityStore(db).read(owner)).memoryPaused)return render("Память на паузе. /profile");
+  const reply=await forecast(db,owner,now,name,true,match[3]);
+  if(reply===null && !/корм|пшениц|зерн|овес|овса|вод[аыу]|сена|сено|топлив|мук[аи]/u.test(name))return false;
+  return render(reply??"Нет данных о таком запасе. Проверь /stock или напиши «Приход 40 кг комбикорм».");
+}
+
+async function forecast(db,owner,now,filter,implicit,target) {
   const zone=await everydayStore(db).timezone(owner);
   const local=calendar(zone);
   const today=local(now);
@@ -75,7 +91,11 @@ async function forecast(db,owner,now,filter,implicit) {
   const goods=new Map();
   for(const row of results) {
     const {type,label,unit,value}=JSON.parse(row.content);
-    if(!unit || (filter && !label.includes(filter))) continue;
+    if(!unit)continue;
+    if(target){
+      const key=normal(filter);
+      if(normal(label)!==key && !(key==="корм" && normal(label)==="комбикорм"))continue;
+    }else if(filter&&!label.includes(filter))continue;
     const key=label+" · "+unit;
     const item=goods.get(key) ?? {balance:0,days:new Set(),used:0,unit};
     if(type==="минимум") item.min ??= value;
@@ -92,7 +112,10 @@ async function forecast(db,owner,now,filter,implicit) {
   }
   if(!goods.size && implicit) return null;
   if(!goods.size) return "Нет записей склада по запросу. Начни с «Приход 40 кг пшеница», затем «Списать 5 кг пшеница».";
+  const horizon=target==="завтра"?1:target==="послезавтра"?2:((daysOfWeek.indexOf(target)-new Date(today*day).getUTCDay()+7)%7||7);
   const lines=["Прогноз запасов · "+zone];
+  if(target)lines.push("До начала "+new Date((today+horizon)*day).toLocaleDateString("ru-RU",{timeZone:"UTC"})+" · считаю сегодняшний день целиком.");
+  if(target&&goods.size>1)lines.push("Несколько позиций. Считаю отдельно, без суммирования.");
   for(const [key,item] of goods) {
     const {balance,days,used,min,unit}=item;
     let line=key+" — "+qty(balance/100);
@@ -105,6 +128,12 @@ async function forecast(db,owner,now,filter,implicit) {
       const rate=used/span;
       const duration=balance/rate;
       line+=". За "+span+" дн. в среднем "+qty(rate/100)+" "+unit+"/день. Хватит "+(duration<1?"меньше чем на день":"примерно на "+Math.floor(duration)+" дн.");
+      if(target){
+        const needed=Math.ceil(used*horizon/span);
+        const delta=balance-needed;
+        const amount=unit==="шт"?Math.ceil(Math.abs(delta)/100):Math.abs(delta)/100;
+        line+=delta<0?" Скорее не хватит. Докупить "+qty(amount)+" "+unit+".":delta===0?" Хватит впритык.":" Скорее хватит. Останется около "+qty(delta/100)+" "+unit+".";
+      }
       if(min && balance>min) line+=" До минимума — около "+qty((balance-min)/rate)+" дн.";
     }
     if(min && balance>=0 && balance<=min) line+=balance===min?" Достигнут минимум.":" До минимума докупить "+qty((min-balance)/100)+" "+unit+".";
@@ -139,4 +168,33 @@ export async function analytics(db,owner,query,now,render) {
     return answer===null ? false : render(answer);
   }
   return false;
+}
+
+export async function weeklyCosts(db,owner,now,zone){
+  const local=calendar(zone),today=local(now);
+  const end=today-(new Date(today*day).getUTCDay()+6)%7;
+  const {results}=await db.prepare("SELECT title,content,created_at FROM everyday_items WHERE owner_id=? AND kind='note' AND state='saved' AND title IN (?,?) AND created_at BETWEEN ? AND ? LIMIT 5001")
+    .bind(owner,ledger,purchaseTitle,(end-15)*day,end*day+day).all();
+  if(results.length>5000)return "Больше 5000 записей. Сумму не показываю, чтобы не занизить расходы.";
+  const totals=[0,0],counts=[0,0];
+  for(const row of results){
+    const age=end-local(row.created_at);
+    if(age<1||age>14)continue;
+    let amount;
+    if(row.title===purchaseTitle)amount=parsePurchase(row.content)?.total;
+    else {
+      const e=JSON.parse(row.content);
+      if(e.type!=="расход")continue;
+      amount=e.value;
+    }
+    const i=age<=7?0:1;
+    if(!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(totals[i]+amount))return "Проверь суммы записей. Не удалось сверить расходы.";
+    totals[i]+=amount;counts[i]++;
+  }
+  const date=d=>new Date(d*day).toLocaleDateString("ru-RU",{timeZone:"UTC"});
+  const diff=totals[0]-totals[1];
+  return ["Расходы · "+date(end-7)+" – "+date(end-1)+" · "+zone,
+    counts[0]?rub(totals[0])+" · записей "+counts[0]:"Нет записанных расходов за неделю.",
+    counts[0]&&counts[1]?(diff===0?"Без изменений.":(diff>0?"Больше":"Меньше")+" на "+rub(Math.abs(diff))+" относительно предыдущей недели."):"Для сравнения нужны записи за обе недели.",
+    "По сохранённым покупкам и расходам. /business"].join("\n");
 }

@@ -14,7 +14,8 @@ const help = "Напиши «Напомни купить корм», а зате
 
 // Limit corrections to explicit command words, leaving names and payload intact.
 export function correctCommand(text) {
-  return text.replace(/^(?:роботциб|robotcyb|пожалуйста)[,\s]+(?=напомни\s)/iu,"")
+  return text.replace(/^(?:циб|роботциб|robotcyb|cyb)[,\s]+(?=напомн|нопомни|напонми|проверь мои дела|журнал агентов|расходы за прошлую неделю)/iu,"")
+    .replace(/^(?:роботциб|robotcyb|пожалуйста)[,\s]+(?=напомни\s)/iu,"")
     .replace(/^(?:напомнги|напомнни|напонми|нопомни|напомнм|напомниь|напомнт|напомн|напмни|напомни мне мне)(?=[\s,:])/iu,"Напомни")
     .replace(/^напомни[,\s]+пожалуйста[,\s]+/iu,"Напомни ")
     .replace(/^напомни\s+мне\s+(?:сегодя|сегоня|севодня)\s+/iu,"Напомни мне сегодня ")

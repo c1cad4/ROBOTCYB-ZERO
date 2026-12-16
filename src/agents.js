@@ -1,3 +1,4 @@
+import {weeklyCosts} from "./analytics.js";
 import { compass } from "./compass.js";
 import { everydayStore, parseReminder, localWallClock } from "./everyday.js";
 import { actionable, blocked, meetingTitle, stamp } from "./project-clock.js";
@@ -27,6 +28,12 @@ const quiet=(hour,start,end)=>start<end ? hour>=start&&hour<end : hour>=start||h
 const localHour=(now,zone)=>Number(new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",hourCycle:"h23"}).format(now));
 function next(now,zone,config){
   const time=config.time || "09:00";
+  if(config.costs&&config.types?.length===0){
+    for(let offset=0;offset<=8;offset++){
+      const due=parseReminder("понедельник "+time+" дело",now+offset*day,zone)?.due;
+      if(due>now)return due;
+    }
+  }
   for(let offset=0;offset<=2;offset++){
     const due=parseReminder(time+" дело",now+offset*day,zone)?.due;
     if(due>now)return due;
@@ -150,7 +157,8 @@ async function dashboard(db,owner,now,render){
     "Пишу только тебе при изменениях. Не отправляю заказы и не меняю записи. Тихие часы "+start+"–"+end+".",
     "«Автоконтроль в 10:30» · «Отключи автоконтроль»",
     "Наблюдения за новостями, товарами и GitHub — /watches. Подписки — /subscriptions. Остальные инструменты — /services."];
-  if(cfg?.on)lines.push("Разделы: "+cfg.types.map(k=>names[k]).join(", "),"Следующая проверка · "+stamp(row.due_at,zone));
+  if(cfg?.on)lines.push("Разделы: "+(cfg.types.map(k=>names[k]).join(", ")||"только недельный отчёт"),"Следующая проверка · "+stamp(row.due_at,zone));
+  if(cfg?.costs)lines.push("По понедельникам · расходы за завершённую неделю.");
   if(cfg?.pausedUntil>now)lines.push("Пауза до "+stamp(cfg.pausedUntil,zone));
   if(cfg?.checked)lines.push("Последняя проверка · "+stamp(cfg.checked,zone)+" · "+cfg.status);
   if(cfg?.sent)lines.push("Telegram принял сводку · "+stamp(cfg.sent,zone));
@@ -158,10 +166,11 @@ async function dashboard(db,owner,now,render){
   buttons.push([btn("Мой ориентир","compass"),btn("Если → то","rules")]);
   if(cfg?.on){
     for(const pair of [["work","sales"],["stock","cash"]])buttons.push(pair.map(k=>btn((cfg.types.includes(k)?"✓ ":"+ ")+names[k],"set:"+k+":"+cfg.rev)));
+    buttons.push([btn(cfg.costs?"✓ Расходы по понедельникам":"+ Расходы по понедельникам","costtoggle:"+cfg.rev),btn("Журнал","log")]);
     if(cfg.types.includes("stock"))buttons.push([btn(cfg.weekly?"✓ Закупка по понедельникам":"+ Закупка по понедельникам","weekly:"+cfg.rev)]);
     if(cfg.weekly)lines.push("В понедельник при нехватке добавлю черновик закупки, даже если остаток не менялся.");
     buttons.push([btn("Пауза на сутки","pause:"+cfg.rev),btn("Отключить","off:"+cfg.rev)]);
-  } else buttons.push([btn("Включить ежедневно в 09:00","enable")]);
+  } else buttons.push([btn("Включить ежедневно в 09:00","enable")],[btn("Только расходы по понедельникам","coststart")]);
   return render(lines.join("\n\n"),buttons);
 }
 const rev=()=>crypto.randomUUID().slice(0,12);
@@ -171,12 +180,31 @@ async function configure(db,owner,now,zone,profile,action,render){
   const cfg=old??{types:all,time:"09:00"};
   const [op,...parts]=action.split(":");
   let due=row?.due_at;
-  if(op==="off"){
+  if(op==="coststart"){
+    if(row)return dashboard(db,owner,now,render);
+    return configure(db,owner,now,zone,profile,"coston",render);
+  }
+  if(op==="costtoggle"){
+    if(!row||parts[0]!==cfg.rev)return dashboard(db,owner,now,render);
+    return configure(db,owner,now,zone,profile,(cfg.costs?"costoff:":"coston:")+cfg.rev,render);
+  }
+  if((op==="costoff"||op==="coston")&&parts.length&&cfg.rev!==parts[0])return dashboard(db,owner,now,render);
+  if(op==="off"||(op==="costoff"&&!cfg.types.length)){
     if(!row||parts.length&&parts[0]!==cfg.rev)return dashboard(db,owner,now,render);
     await db.prepare("DELETE FROM everyday_items WHERE "+scope+" AND content=?").bind(title,owner,row.content).run();
     return dashboard(db,owner,now,render);
   }
-  if(op==="enable"||op==="time"){
+  if(op==="costoff"&&!row)return dashboard(db,owner,now,render);
+  if(op==="coston"||op==="costoff"){
+    cfg.costs=op==="coston";
+    if(!row){
+      cfg.on=true;
+      cfg.types=[];
+      const [start,end]=windowFor(profile);
+      if(quiet(9,start,end))cfg.time=String(end).padStart(2,"0")+":00";
+      due=next(now,zone,cfg);
+    }
+  }else if(op==="enable"||op==="time"){
     if(op==="enable"&&row)return dashboard(db,owner,now,render);
     cfg.time=op==="time"?parts.join(":"):"09:00";
     const [start,end]=windowFor(profile);
@@ -199,11 +227,12 @@ async function configure(db,owner,now,zone,profile,action,render){
     else if(op==="set"&&all.includes(parts[0])){
       const k=parts[0];
       cfg.types=cfg.types.includes(k)?cfg.types.filter(v=>v!==k):cfg.types.concat(k);
-      if(!cfg.types.length)return render("Оставь один раздел или отключи автоконтроль.",[[btn("Отключить","off:"+cfg.rev)],home]);
+      if(!cfg.types.length&&!cfg.costs)return render("Оставь один раздел или отключи автоконтроль.",[[btn("Отключить","off:"+cfg.rev)],home]);
       if(!cfg.types.includes("stock"))cfg.weekly=false;
       if(cfg.rules&&!cfg.types.includes(k))delete cfg.rules[k];
     }else return dashboard(db,owner,now,render);
   }
+  if(row&&op==="set"&&cfg.costs)due=next(Math.max(now,(cfg.pausedUntil??0)-1),zone,cfg);
   cfg.rev=rev();
   if(row)await db.prepare("UPDATE everyday_items SET content=?,due_at=?,lease_until=NULL WHERE "+scope+" AND content=?")
     .bind(JSON.stringify(cfg),due,title,owner,row.content).run();
@@ -226,8 +255,13 @@ export async function agentAction(env,owner,action,now,render,generate){
   if(action==="menu")return dashboard(db,owner,now,render);
   const profile=await personalityStore(db).read(owner);
   const zone=await everydayStore(db).timezone(owner);
-  if(/^off(?:$|:)/u.test(action))return configure(db,owner,now,zone,profile,action,render);
+  if(/^(?:off|costoff)(?:$|:)/u.test(action))return configure(db,owner,now,zone,profile,action,render);
   if(profile.memoryPaused)return render("Память на паузе. Настройки — /profile.",[home]);
+  if(action==="log"){
+    const cfg=parse(await get(db,owner));
+    return render(["Журнал проверок · последние 7",...(cfg?.history?.length?cfg.history.map(h=>stamp(h.at,zone)+" · "+h.status):["Пока нет проверок."])].join("\n"),[home]);
+  }
+  if(action==="costs")return render(await weeklyCosts(db,owner,now,zone),[home]);
   if(action==="rules")return rulePanel(parse(await get(db,owner)),render);
   if(action==="preview"){
     const cfg=parse(await get(db,owner));
@@ -282,6 +316,10 @@ export async function agentAction(env,owner,action,now,render,generate){
   return configure(db,owner,now,zone,profile,action,render);
 }
 export function agentIntent(text){
+  if(/^(?:журнал агентов|журнал проверок|\/agentlog)[.!?]*$/iu.test(text))return "log";
+  if(/^(?:каждый понедельник (?:анализируй|показывай|присылай) расходы(?: хозяйства)?|включи расходы по понедельникам)[.!]*$/iu.test(text))return "coston";
+  if(/^(?:отключи|выключи) расходы по понедельникам[.!]*$/iu.test(text))return "costoff";
+  if(/^(?:расходы за прошлую неделю|\/weekcost)[.!?]*$/iu.test(text))return "costs";
   if(/^(?:мои правила|правила агентов|\/rules)[!?.]*$/iu.test(text))return "rules";
   if(/^(?:\/agents|\/auto|мои агенты|автоконтроль)[!?.]*$/iu.test(text))return "menu";
   if(/^(?:проверь мои дела|проверь всё сейчас|что требует внимания)[!?.]*$/iu.test(text))return "scan";
@@ -317,6 +355,7 @@ async function run(db,row,now,api,access){
   const args=[row.id,row.content,lease];
   async function finish(status,due){
     cfg.status=status;
+    cfg.history=[{at:now,status},...(cfg.history??[])].slice(0,7);
     await db.prepare("UPDATE everyday_items SET content=?,due_at=?,lease_until=NULL WHERE "+match).bind(JSON.stringify(cfg),due,...args).run();
   }
   const zone=row.zone;
@@ -326,6 +365,9 @@ async function run(db,row,now,api,access){
   if(!access.includes(String(owner))||profile.memoryPaused)return finish("пауза",tomorrow);
   const [start,end]=windowFor(profile);
   if(quiet(localHour(now,zone),start,end))return finish("тихие часы",next(now,zone,{time:String(end).padStart(2,"0")+":00"}));
+  if(!cfg.types.length&&cfg.costs&&new Date(localWallClock(now,zone)).getUTCDay()!==1){
+    return finish("ожидаю понедельника",tomorrow);
+  }
   const result=await scan(db,owner,now,zone,cfg.types);
   cfg.checked=now;
   const visible=result.items.slice(0,40);
@@ -337,7 +379,9 @@ async function run(db,row,now,api,access){
   const changed=result.buy.filter(g=>fresh.some(i=>i.id===g.key));
   const weekly=cfg.weekly&&local.getUTCDay()===1&&cfg.lastDraft!==date&&result.buy.length;
   const draft=weekly||(cfg.rules?.stock&&changed.length);
-  if(!fresh.length&&!draft){
+  const costs=cfg.costs&&local.getUTCDay()===1&&cfg.lastCosts!==date
+    ?await weeklyCosts(db,owner,now,zone).catch(()=>"Расходы временно недоступны. Повтори /weekcost."):null;
+  if(!fresh.length&&!draft&&!costs){
     if(!result.issues.length)cfg.seen=keep;
     return finish(result.issues.length?"неполная проверка":"без новых сигналов",tomorrow);
   }
@@ -353,6 +397,11 @@ async function run(db,row,now,api,access){
     else if(card.text.length+text.length<3950)card.text+="\n\n"+text;
     else card.buttons.push([btn("Подготовить закупку","buy")]);
   }
+  if(costs){
+    if(!fresh.length&&!draft)card.text=[costs,...result.issues].join("\n");
+    else if(card.text.length+costs.length<3900)card.text+="\n\n"+costs;
+    else card.buttons.push([btn("Расходы за неделю","costs")]);
+  }
   addHints(card,fresh,cfg);
   try{
     await api("sendMessage",{chat_id:owner,text:card.text,reply_markup:{inline_keyboard:[...card.buttons,home,[btn("Отключить","off:"+cfg.rev)]]}});
@@ -365,6 +414,7 @@ async function run(db,row,now,api,access){
     delete cfg.retry;
     return finish("доставка не подтверждена",tomorrow);
   }
+  if(costs)cfg.lastCosts=date;
   cfg.sent=now;
   if(weekly)cfg.lastDraft=date;
   delete cfg.retry;
