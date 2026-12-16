@@ -1,6 +1,8 @@
 name: Deploy ROBOTCYB ZERO isolated staging
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/telegram-reminder-time]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +11,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-reminder-time'
+    if: github.ref == 'refs/heads/feat/telegram-reminder-time' && (github.event_name == 'workflow_dispatch' || github.event.before == 'eaa4645800dcc999cddc7a2bff0bebb86133e23939ca7b24692e109d52f0f2bc')
     runs-on: ubuntu-latest
     environment: staging
     env:

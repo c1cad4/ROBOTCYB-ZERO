@@ -1078,8 +1078,18 @@ async function deliverReminders(env, now) {
   const items = everydayStore(env.DB);
   const allowed = privateAccess(env);
   const send = telegram(env.TELEGRAM_BOT_TOKEN);
-  const due = await items.due(now, allowed);
-  await Promise.allSettled(due.map(async (item) => {
+  const started=Date.now();
+  let throttled=false;
+  for(let wave=0;wave<2;wave++){
+    const due=await items.due(now,allowed);
+    if(!due.length)return;
+    const results=await Promise.allSettled(due.map(deliver));
+    if(results.some(r=>r.status==="rejected"))throw Error("Reminder claim or deferral failed");
+    if(wave || due.length<20 || throttled || Date.now()-started>15000)return;
+    // Keep the extra batch separate from the initial burst.
+    await new Promise(resolve=>setTimeout(resolve,1100));
+  }
+  async function deliver(item){
     if (!allowed.includes(String(item.owner_id)) || !await items.claim(item.id, now)) return;
     try {
       const routine = await routineDelivery(env.DB, item, now);
@@ -1094,10 +1104,11 @@ async function deliverReminders(env, now) {
       } else await items.sent(item.id, now);
     } catch (error) {
       const rateLimited = Number.isSafeInteger(error.retryAfter);
+      if(rateLimited || error.telegramCode===429)throttled=true;
       if (rateLimited) await items.defer(item.id, now, now + Math.max(1000, error.retryAfter * 1000));
       console.warn("reminder_delivery_failed", { rate_limited: rateLimited });
     }
-  }));
+  }
 }
 
 function pilotAllowlist(env) {

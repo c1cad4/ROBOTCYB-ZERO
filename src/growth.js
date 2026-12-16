@@ -59,21 +59,38 @@ export async function hub(action, db, owner, render, now, language) {
   if (action === "business") return render("/farm · /orders · /csv · /plan · /contacts · /projects · /progress · /insights · /brief · /business · /waiting · /watches · /subscriptions", [back]);
   if (action === "invite") {
     if (!p.invite) {
-      await store.set(owner,"invite",crypto.randomUUID().replaceAll("-",""),now);
+      // Concurrent opens must keep the first issued link valid.
+      await db.prepare(`INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at)
+        VALUES (?,?,0,'note',?,?,'saved',?)
+        ON CONFLICT(owner_id,message_id,kind) DO UPDATE SET content=json_patch(everyday_items.content,excluded.content)
+        WHERE everyday_items.title=excluded.title AND json_extract(everyday_items.content,'$.invite') IS NULL`)
+        .bind(crypto.randomUUID(),owner,profileTitle,JSON.stringify({invite:crypto.randomUUID().replaceAll("-","")}),now).run();
     }
     const code = (await store.read(owner)).invite;
+    if(!/^[a-f0-9]{32}$/u.test(code??""))return render("Ссылка пока недоступна. Попробуй позже.",[back]);
     const count = await db.prepare(`SELECT count(*) AS n FROM everyday_items WHERE ${scope}
       AND json_extract(content,'$.referral')=?`).bind(profileTitle,code).first();
     const url = "https://t.me/robotcyb_bot?start=ref_" + code;
     return render(url + "\nНовых запусков по ссылке — " + count.n,
-      [[{text:l[11],url:"https://t.me/share/url?url="+encodeURIComponent(url)}],back]);
+      [[{text:l[11],url:"https://t.me/share/url?url="+encodeURIComponent(url)+"&text="+encodeURIComponent("Попробуй RobotCYB. Скажи голосом «Через 20 минут напомни проверить насос».")}],back]);
   }
   if (action === "feedback") return render("Что улучшить? Сохраняю только последнюю оценку.", [
     [button("👍 Всё удобно","hub:good"),button("Есть ошибка","hub:bug")],
     [button("Сложно разобраться","hub:confusing")],back]);
-  if (action === "pro") return render("RobotCYB PRO · изучаем спрос. Платежи отключены.",
-    [[button(p.proInterest ? "Убрать интерес" : "Мне интересно",p.proInterest ? "hub:no" : "hub:yes")],back]);
-  if (["yes","no"].includes(action)) await store.set(owner,"proInterest", Number(action === "yes"), now);
+  const choices={ai:"Больше запросов ИИ",media:"Фото и документы",agents:"Автоматизация",team:"Команда и семья"};
+  if(action.startsWith("vote:")&&Object.hasOwn(choices,action.slice(5))){
+    await store.patch(owner,{proInterest:1,proChoice:action.slice(5)},now);
+    return hub("pro",db,owner,render,now,language);
+  }
+  if(action==="pro"){
+    const selected=choices[p.proChoice];
+    return render(["RobotCYB PRO · изучаем спрос. Платежи отключены.",
+      "Что тебе пригодится больше всего? Сохраняю один выбор в твоём профиле. Это не подписка.",
+      selected?"Твой выбор · "+selected:p.proInterest?"Интерес отмечен.":"Можно пропустить."].join("\n\n"),
+      [...Object.entries(choices).map(([k,v])=>[button((p.proChoice===k?"✓ ":"")+v,"hub:vote:"+k)]),
+      [button(p.proInterest?"Убрать интерес":"Мне интересно",p.proInterest?"hub:no":"hub:yes")],back]);
+  }
+  if (["yes","no"].includes(action)) await store.patch(owner,action==="yes"?{proInterest:1}:{proInterest:0,proChoice:null},now);
   else if (["good","bug","confusing"].includes(action)) await store.set(owner,"feedback",action,now);
   else return render(titles[lang],[back]);
   return render("Спасибо, учёл.",[back]);

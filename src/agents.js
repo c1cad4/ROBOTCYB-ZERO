@@ -15,7 +15,7 @@ const rules={stock:"Дефицит → заявка",sales:"Нет оплаты 
 function rulePanel(cfg,render){
   if(!cfg?.on)return render("Сначала задай время проверки, например «Автоконтроль в 10:30».",[home]);
   return render("Если → то · при новых сигналах в сводке. Черновики получаешь только ты. Письма никому не отправляются. Для отключения нажми ещё раз.",[
-    ...cfg.types.map(k=>[btn((cfg.rules?.[k]?"✓ ":"+ ")+rules[k],"rule:"+k+":"+cfg.rev)]),home]);
+    ...cfg.types.map(k=>[btn((cfg.rules?.[k]?"✓ ":"+ ")+rules[k],"rule:"+k+":"+cfg.rev)]),[btn("Показать пример по моим делам","preview")],home]);
 }
 const home=[btn("Управление","menu")];
 const money=n=>(n/100).toLocaleString("ru-RU")+" ₽";
@@ -44,7 +44,7 @@ async function read(db,owner,title,limit){
 async function scan(db,owner,now,zone,types){
   const items=[], issues=[],buy=[];
   let rank;
-  const push=(id,text,button)=>items.push({id,text,button,rank:rank++});
+  const push=(id,text,button,amount)=>items.push({id,text,button,amount,rank:rank++});
   for(const type of types){
     rank=0;
     try{
@@ -77,7 +77,7 @@ async function scan(db,owner,now,zone,types){
         for(const row of results.slice(0,10)){
           const e=parse(row);
           push(row.id,"Заказ выдан, оплата не отмечена · "+e.customer+" · "+e.description.slice(0,60)+" · "+money(e.value),
-            {text:"Проверить заказ",callback_data:"ops:open:"+row.id});
+            {text:"Проверить заказ",callback_data:"ops:open:"+row.id},money(e.value));
         }
       }
       if(type==="stock"){
@@ -229,6 +229,20 @@ export async function agentAction(env,owner,action,now,render,generate){
   if(/^off(?:$|:)/u.test(action))return configure(db,owner,now,zone,profile,action,render);
   if(profile.memoryPaused)return render("Память на паузе. Настройки — /profile.",[home]);
   if(action==="rules")return rulePanel(parse(await get(db,owner)),render);
+  if(action==="preview"){
+    const cfg=parse(await get(db,owner));
+    if(!cfg?.on)return rulePanel(cfg,render);
+    const result=await scan(db,owner,now,zone,cfg.types);
+    const first=result.items.slice(0,8);
+    const card=report(first,result.issues,"Предпросмотр · до 8 сигналов, включая уже показанные");
+    addHints(card,first,cfg);
+    if(cfg.rules?.stock&&result.buy.length){
+      const draft=draftText(result.buy.slice(0,8),[]);
+      if(card.text.length+draft.length<3950)card.text+="\n\n"+draft;
+      else card.buttons.push([btn("Подготовить закупку","buy")]);
+    }
+    return render(card.text,[...card.buttons,[btn("К правилам","rules")],home]);
+  }
   if(action==="sources")return sourceStatus(db,owner,render);
   if(action==="buy")return purchaseDraft(db,owner,now,zone,render);
   const page=/^page:(scan|work|sales|stock|cash):(\d{1,4})$/u.exec(action);
@@ -282,6 +296,16 @@ async function fingerprint(item){
   const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",data));
   return Array.from(bytes.slice(0,12),b=>b.toString(16).padStart(2,"0")).join("");
 }
+function addHints(card,fresh,cfg){
+  for(const [index,item] of fresh.entries()){
+    const data=item.button?.callback_data??"";
+    let hint;
+    if(cfg.rules?.sales&&data.startsWith("ops:open:"))hint="Черновик · Здравствуйте! Уточните, пожалуйста, прошла ли оплата за выданный заказ"+(item.amount?" на "+item.amount:"")+"? Если да, подскажите дату платежа.";
+    if(cfg.rules?.work&&data.startsWith("watchdraft:"))hint="Черновик · Здравствуйте! Возвращаюсь к нашей договорённости. Когда получится дать ответ?";
+    if(cfg.rules?.cash&&item.id==="cash")hint="Перед следующей покупкой сверь обязательные расходы и остаток в /budget.";
+    if(hint&&card.text.length+hint.length<3950)card.text+="\n\nК п. "+(index+1)+" · "+hint;
+  }
+}
 async function run(db,row,now,api,access){
   const owner=row.owner_id, cfg=parse(row);
   if(!cfg?.on)return;
@@ -329,14 +353,7 @@ async function run(db,row,now,api,access){
     else if(card.text.length+text.length<3950)card.text+="\n\n"+text;
     else card.buttons.push([btn("Подготовить закупку","buy")]);
   }
-  for(const [index,item] of fresh.entries()){
-    const data=item.button?.callback_data??"";
-    let hint;
-    if(cfg.rules?.sales&&data.startsWith("ops:open:"))hint="Черновик · Здравствуйте! Уточните, пожалуйста, прошла ли оплата за выданный заказ? Если да, подскажите дату платежа.";
-    if(cfg.rules?.work&&data.startsWith("watchdraft:"))hint="Черновик · Здравствуйте! Возвращаюсь к нашей договорённости. Когда получится дать ответ?";
-    if(cfg.rules?.cash&&item.id==="cash")hint="Перед следующей покупкой сверь обязательные расходы и остаток в /budget.";
-    if(hint&&card.text.length+hint.length<3950)card.text+="\n\nК п. "+(index+1)+" · "+hint;
-  }
+  addHints(card,fresh,cfg);
   try{
     await api("sendMessage",{chat_id:owner,text:card.text,reply_markup:{inline_keyboard:[...card.buttons,home,[btn("Отключить","off:"+cfg.rev)]]}});
   }catch(error){

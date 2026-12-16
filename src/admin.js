@@ -24,7 +24,11 @@ export async function ownerReport(db, now) {
       count(*) FILTER (WHERE json_extract(content,'$.feedback')='bug') AS bugs,
       count(*) FILTER (WHERE json_extract(content,'$.feedback')='good') AS good,
       count(*) FILTER (WHERE json_extract(content,'$.feedback')='confusing') AS confusing,
-      count(*) FILTER (WHERE json_extract(content,'$.proInterest')=1) AS interested
+      count(*) FILTER (WHERE json_extract(content,'$.proInterest')=1) AS interested,
+      count(*) FILTER (WHERE json_extract(content,'$.proChoice')='ai') AS vote_ai,
+      count(*) FILTER (WHERE json_extract(content,'$.proChoice')='media') AS vote_media,
+      count(*) FILTER (WHERE json_extract(content,'$.proChoice')='agents') AS vote_agents,
+      count(*) FILTER (WHERE json_extract(content,'$.proChoice')='team') AS vote_team
       FROM everyday_items WHERE kind='note' AND title=? AND message_id=0`)
       .bind(Math.floor(now / 86400000),Math.floor(now / 86400000),profileTitle),
     db.prepare(`SELECT count(*) AS total,
@@ -41,6 +45,7 @@ export async function ownerReport(db, now) {
     "Новых запусков по приглашениям — " + growth.referrals,
     "Отзывы · удобно " + growth.good + ", ошибки " + growth.bugs + ", сложно " + growth.confusing,
     "Интерес к PRO — " + growth.interested,
+    "Выбор PRO · ИИ "+growth.vote_ai+", медиа "+growth.vote_media+", агенты "+growth.vote_agents+", команда "+growth.vote_team,
     "Медиа за сутки — " + media.total + " заданий, ошибок " + media.failed,
     "В очереди и работе за сутки — " + media.active + ", истёк срок обработки у " + media.expired,
     "Напоминаний в расписании — " + reminders.pending,
