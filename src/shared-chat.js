@@ -1,3 +1,4 @@
+import {agreements} from "./brief-actions.js";
 import { chatCompletion } from "./chat-provider.js";
 import { bounded } from "./deadline.js";
 import { marketReply } from "./market.js";
@@ -10,6 +11,8 @@ async function conversationReply(source, context, env) {
   const request = source.replace(/^[\s,.!?:]+/u, "");
   if (!request || /^(?:привет|поздоровайся(?: с нами)?)[.!?]*$/iu.test(request)) return greeting;
   if (privateIntents.test(request)) return "Для личных записей, напоминаний и подписок открой чат со мной.";
+  if(/^(?:разбери договоренности|разбери договорённости|кто что делает|покажи поручения|выдели задачи)[!?.]*$/iu.test(request))
+    return context.trim()?agreements(context.slice(0,4096)):"Ответь на сообщение с договорённостями и напиши «Кто что делает?»";
   const summary = /^(?:подведи итог|итоги обсуждения|что решили)[?.!]*$/iu.test(request);
   if (summary && !context) return "Ответь на сообщение с договорённостями и напиши «Подведи итог».";
   if (!env.AI) return "Сейчас могу показать рыночную карточку или пост из X. Обычный разговор временно недоступен.";
@@ -43,7 +46,7 @@ export async function sharedChat(update, env, api, allowed) {
   if (guest ? typeof message.guest_query_id !== "string" :
     !mention && message.reply_to_message?.from?.username?.toLowerCase() !== username.toLowerCase()) return;
   const incoming = message.text ?? message.caption ?? "";
-  const context = message.reply_to_message?.text ?? message.reply_to_message?.caption ?? message.quote?.text ?? "";
+  const context = message.quote?.text ?? message.reply_to_message?.text ?? message.reply_to_message?.caption ?? "";
   const source = (mention ? incoming.slice(0, mention.offset) + incoming.slice(mention.offset + mention.length) : incoming).replace(/^[\s,!:]+/u, "").trim();
   if(!guest && !message.forward_origin && !message.forward_date && /^опрос:/iu.test(source)) {
     const [question,...answers]=source.slice(6).split(";").map(s=>s.trim());

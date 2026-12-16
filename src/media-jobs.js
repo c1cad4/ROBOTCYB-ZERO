@@ -1,3 +1,4 @@
+import {draftKind} from "./brief-actions.js";
 import { oraclePrompt } from "./oracle.js";
 import { imageDocument, getImageRequest, telegramPhoto } from "./images.js";
 
@@ -114,7 +115,7 @@ export function voiceRequest(message) {
     return {...rest,document:prior.document,caption:text.trim()};
   }
   if(message.forward_origin || message.forward_date || message.voice || !prior?.voice?.file_id ||
-     prior.chat?.id!==message.from?.id || !/^(?:расшифруй(?: голосовое)?|итоги встречи|выдели задачи|\/transcript)[.!]?$/iu.test(message.text?.trim()??"")) return message;
+     prior.chat?.id!==message.from?.id || (!draftKind(message.text) && !/^(?:расшифруй(?: голосовое)?|итоги встречи|выдели задачи|\/transcript)[.!]?$/iu.test(message.text?.trim()??""))) return message;
   const {reply_to_message,text,...rest}=message;
   return {...rest,voice:prior.voice,caption:text.trim()};
 }

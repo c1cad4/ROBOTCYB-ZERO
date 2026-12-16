@@ -1,3 +1,4 @@
+import {draftKind} from "./brief-actions.js";
 import { stockQuestion } from "./analytics.js";
 import {chatCompletion} from "./chat-provider.js";
 import { compass } from "./compass.js";
@@ -664,13 +665,13 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       ? "Не получилось разобрать речь. Попробуй короткую запись без фонового шума или отправь текст."
       : "I could not transcribe that audio. Try a short recording or send text.");
     const instruction=message.forward_origin ? "" : (message.caption??"").trim();
-    const meeting=/^(?:итоги встречи|выдели задачи)[.!]?$/iu.test(instruction);
+    const meeting=draftKind(instruction);
     const long=message.voice.duration>120 || transcript.length>3400;
     if(message.forward_origin || long || meeting || /^(?:расшифруй(?: голосовое)?|\/transcript)[.!]?$/iu.test(instruction)){
       if(long) await api("sendDocument",{chat_id:message.from.id,document:new Blob([transcript],{type:"text/plain;charset=utf-8"}),
         caption:"Расшифровка · проверь полноту и имена. Команды из записи не выполнялись."});
       else await render("🎙 "+transcript);
-      if(meeting) return writeDraft(env,message.from.id,now,"итоги встречи",transcript,render,api);
+      if(meeting) return writeDraft(env,message.from.id,now,meeting,transcript,render,api);
       return;
     }
     if (!noteText(transcript)) await render("🎙 " + transcript);

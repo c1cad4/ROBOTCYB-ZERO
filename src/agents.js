@@ -15,7 +15,7 @@ const btn=(text,data)=>({text,callback_data:"auto:"+data});
 const rules={stock:"Дефицит → заявка",sales:"Нет оплаты → письмо",work:"Нет ответа → письмо",cash:"Риск бюджета → совет"};
 function rulePanel(cfg,render){
   if(!cfg?.on)return render("Сначала задай время проверки, например «Автоконтроль в 10:30».",[home]);
-  return render("Если → то · при новых сигналах в сводке. Черновики получаешь только ты. Письма никому не отправляются. Для отключения нажми ещё раз. Можно написать «Включи заявки при нехватке» или «Покажи пример сводки».",[
+  return render("Если → то · при новых сигналах в сводке. Черновики получаешь только ты. Письма никому не отправляются. Для отключения нажми ещё раз. Для всех отслеживаемых обещаний · «Готовь черновик через 2 дня после срока». Можно написать «Включи заявки при нехватке» или «Покажи пример сводки».",[
     ...cfg.types.map(k=>[btn((cfg.rules?.[k]?"✓ ":"+ ")+rules[k],"rule:"+k+":"+cfg.rev)]),[btn("Показать пример по моим делам","preview")],home]);
 }
 const home=[btn("Управление","menu")];
@@ -48,7 +48,7 @@ async function read(db,owner,title,limit){
   const {results}=await db.prepare("SELECT id,content FROM everyday_items WHERE owner_id=? AND title=? AND kind='note' AND state='saved' ORDER BY created_at DESC,message_id DESC LIMIT ?").bind(owner,title,limit+1).all();
   return results;
 }
-async function scan(db,owner,now,zone,types){
+async function scan(db,owner,now,zone,types,waitDays=0){
   const items=[], issues=[],buy=[];
   let rank;
   const push=(id,text,button,amount)=>items.push({id,text,button,amount,rank:rank++});
@@ -58,8 +58,12 @@ async function scan(db,owner,now,zone,types){
       if(type==="work"){
         const {results}=await db.prepare(`SELECT id,content,due_at FROM everyday_items WHERE owner_id=? AND kind='reminder'
           AND title=? AND state IN ('saved','sent') AND due_at<=? ORDER BY due_at LIMIT 11`).bind(owner,followupTitle,now).all();
-        for(const row of results.slice(0,10))push(row.id,"Нет отметки об ответе · "+stamp(row.due_at,zone)+" · "+row.content.replace(/^.*Обещание собеседника: /u,"").slice(0,110),
+        for(const row of results.slice(0,10)){
+          const delayed=waitDays>0 && row.due_at+waitDays*day<=now;
+          push(row.id,(delayed?"Пора уточнить · ":"Нет отметки об ответе · ")+stamp(row.due_at,zone)+" · "+row.content.replace(/^.*Обещание собеседника: /u,"").slice(0,110),
           {text:"Подготовить сообщение",callback_data:"watchdraft:"+row.id});
+          items.at(-1).wait=waitDays>0&&!delayed;
+        }
         if(results.length>10)issues.push("Показаны первые 10 ожиданий. /waiting");
         rank=0;
         const meetings=await read(db,owner,meetingTitle,100);
@@ -159,6 +163,7 @@ async function dashboard(db,owner,now,render){
     "Наблюдения за новостями, товарами и GitHub — /watches. Подписки — /subscriptions. Остальные инструменты — /services."];
   if(cfg?.on)lines.push("Разделы: "+(cfg.types.map(k=>names[k]).join(", ")||"только недельный отчёт"),"Следующая проверка · "+stamp(row.due_at,zone));
   if(cfg?.costs)lines.push("По понедельникам · расходы за завершённую неделю.");
+  if(cfg?.waitDays)lines.push("Черновики по обещаниям · через "+cfg.waitDays+" сут. после срока. Обычные напоминания остаются без изменений.");
   if(cfg?.pausedUntil>now)lines.push("Пауза до "+stamp(cfg.pausedUntil,zone));
   if(cfg?.checked)lines.push("Последняя проверка · "+stamp(cfg.checked,zone)+" · "+cfg.status);
   if(cfg?.sent)lines.push("Telegram принял сводку · "+stamp(cfg.sent,zone));
@@ -215,7 +220,11 @@ async function configure(db,owner,now,zone,profile,action,render){
     delete cfg.pausedUntil;
   }else{
     if(!row||parts.at(-1)!==cfg.rev)return dashboard(db,owner,now,render);
-    if(op==="resume"){
+    if(op==="delay"&&cfg.types.includes("work")&&/^(?:[0-9]|[12][0-9]|30)$/u.test(parts[0])){
+      cfg.waitDays=Number(parts[0]);
+      cfg.rules={...cfg.rules,work:true};
+    }
+    else if(op==="resume"){
       if(!(cfg.pausedUntil>now))return dashboard(db,owner,now,render);
       delete cfg.pausedUntil;
       due=next(now,zone,cfg);
@@ -227,6 +236,7 @@ async function configure(db,owner,now,zone,profile,action,render){
     else if(op==="rule" && cfg.types.includes(parts[0])){
       const k=parts[0];
       cfg.rules={...cfg.rules,[k]:!cfg.rules?.[k]};
+      if(k==="work"&&!cfg.rules.work)delete cfg.waitDays;
     }
     else if(op==="weekly"&&cfg.types.includes("stock"))cfg.weekly=!cfg.weekly;
     else if(op==="set"&&all.includes(parts[0])){
@@ -235,6 +245,7 @@ async function configure(db,owner,now,zone,profile,action,render){
       if(!cfg.types.length&&!cfg.costs)return render("Оставь один раздел или отключи автоконтроль.",[[btn("Отключить","off:"+cfg.rev)],home]);
       if(!cfg.types.includes("stock"))cfg.weekly=false;
       if(cfg.rules&&!cfg.types.includes(k))delete cfg.rules[k];
+      if(!cfg.types.includes("work"))delete cfg.waitDays;
     }else return dashboard(db,owner,now,render);
   }
   if(row&&op==="set"&&cfg.costs)due=next(Math.max(now,(cfg.pausedUntil??0)-1),zone,cfg);
@@ -274,6 +285,13 @@ export async function agentAction(env,owner,action,now,render,generate){
     if(action==="pauseNow"&&cfg.pausedUntil>now)return dashboard(db,owner,now,render);
     return configure(db,owner,now,zone,profile,(action==="pauseNow"?"pause:":"resume:")+cfg.rev,render);
   }
+  if(action.startsWith("waitdays:")){
+    const n=Number(action.slice(9));
+    if(!Number.isInteger(n)||n<0||n>30)return render("Укажи от 0 до 30 суток.",[home]);
+    const cfg=parse(await get(db,owner));
+    if(!cfg?.on||!cfg.types.includes("work"))return render("Сначала включи автоконтроль и раздел «Поручения» в /agents.",[home]);
+    return configure(db,owner,now,zone,profile,"delay:"+n+":"+cfg.rev,render);
+  }
   if(action==="log"){
     const cfg=parse(await get(db,owner));
     return render(["Журнал проверок · последние 7",...(cfg?.history?.length?cfg.history.map(h=>stamp(h.at,zone)+" · "+h.status):["Пока нет проверок."])].join("\n"),[home]);
@@ -283,7 +301,7 @@ export async function agentAction(env,owner,action,now,render,generate){
   if(action==="preview"){
     const cfg=parse(await get(db,owner));
     if(!cfg?.on)return rulePanel(cfg,render);
-    const result=await scan(db,owner,now,zone,cfg.types);
+    const result=await scan(db,owner,now,zone,cfg.types,cfg.waitDays);
     const first=result.items.slice(0,8);
     const card=report(first,result.issues,"Предпросмотр · до 8 сигналов, включая уже показанные");
     addHints(card,first,cfg);
@@ -333,6 +351,8 @@ export async function agentAction(env,owner,action,now,render,generate){
   return configure(db,owner,now,zone,profile,action,render);
 }
 export function agentIntent(text){
+  const wait=/^(?:готовь черновик через) (два|один|три|\d{1,3}) (?:день|дня|дней|сутки|суток) после срока[.!]*$/iu.exec(text.toLowerCase());
+  if(wait)return "waitdays:"+({один:1,два:2,три:3}[wait[1]]??wait[1]);
   text=text.replace(/^(?:циб|роботциб|robotcyb)[,\s]+/iu,"");
   if(/^(?:поставь (?:агентов|автоконтроль) на паузу(?: на сутки)?|приостанови автоконтроль на сутки)[.!]*$/iu.test(text))return "pauseNow";
   if(/^возобнови (?:автоконтроль|работу агентов)[.!]*$/iu.test(text))return "resumeNow";
@@ -365,7 +385,7 @@ function addHints(card,fresh,cfg){
     const data=item.button?.callback_data??"";
     let hint;
     if(cfg.rules?.sales&&data.startsWith("ops:open:"))hint="Черновик · Здравствуйте! Уточните, пожалуйста, прошла ли оплата за выданный заказ"+(item.amount?" на "+item.amount:"")+"? Если да, подскажите дату платежа.";
-    if(cfg.rules?.work&&data.startsWith("watchdraft:"))hint="Черновик · Здравствуйте! Возвращаюсь к нашей договорённости. Когда получится дать ответ?";
+    if(cfg.rules?.work&&!item.wait&&data.startsWith("watchdraft:"))hint="Черновик · Здравствуйте! Возвращаюсь к нашей договорённости. Когда получится дать ответ?";
     if(cfg.rules?.cash&&item.id==="cash")hint="Перед следующей покупкой сверь обязательные расходы и остаток в /budget.";
     if(hint&&card.text.length+hint.length<3950)card.text+="\n\nК п. "+(index+1)+" · "+hint;
   }
@@ -394,7 +414,7 @@ async function run(db,row,now,api,access){
   if(!cfg.types.length&&cfg.costs&&new Date(localWallClock(now,zone)).getUTCDay()!==1){
     return finish("ожидаю понедельника",tomorrow);
   }
-  const result=await scan(db,owner,now,zone,cfg.types);
+  const result=await scan(db,owner,now,zone,cfg.types,cfg.waitDays);
   cfg.checked=now;
   const visible=result.items.slice(0,40);
   const hashes=await Promise.all(visible.map(fingerprint));

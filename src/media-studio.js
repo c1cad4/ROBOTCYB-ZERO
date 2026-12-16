@@ -1,3 +1,4 @@
+import {draftKind} from "./brief-actions.js";
 import { slides, word } from "./office.js";
 import { bounded } from "./deadline.js";
 import { reserveChat } from "./growth.js";
@@ -8,6 +9,7 @@ import { marketReply } from "./market.js";
 
 export const mediaGuide = [
   "RobotCYB · Медиа",
+  "Ответь на текст или голосовое · «Сделай пост», «Письмо поставщику», «Коммерческое предложение», «План съёмки» или «Сценарий».",
   "Голос до 10 минут и 4 МБ. Для длинной записи пришлю TXT. Ответь на голосовое «Расшифруй» или «Итоги встречи».",
   "Фото · «Переведи на русский», «Прочитай почерк», «Разбери чек», «Карточка товара». Для уточнения ответь на фото.",
   "Фото или документ · подпись «Таблица» для CSV. Два сохранённых документа — «Сравни договоры» или «Сравни прайсы».",
@@ -79,6 +81,9 @@ export function prices(docs) {
 }
 
 const briefs = new Map([
+  ["письмо поставщику","Короткое вежливое письмо. Отдели запрос от подтверждённых условий. Не подтверждай заказ или оплату."],
+  ["коммерческое предложение","Структура: предложение, состав, цена, сроки, следующий шаг. Недостающие условия пометь «уточнить»."],
+  ["план съемки","Составь раскадровку: место, план камеры, действие, свет, звук и реплика. Каждый кадр с новой строки."],
   ["пост","Короткий пост для Telegram, живой первый абзац и финальный вопрос."],
   ["сценарий","Сценарий ролика на 30 секунд. Для каждого кадра дай время, действие и реплику."],
   ["объявление","Заголовок и объявление. Отдельно укажи, какие данные стоит добавить."],
@@ -89,7 +94,7 @@ const briefs = new Map([
 
 export async function writeDraft(env,id,now,kind,input,render,api,deliver){
   if(!input || input.length>12000) return render("Нужен текст до 12 000 символов.");
-  const brief=["пост","объявление"].includes(kind);
+  const brief=["пост","объявление","письмо поставщику","коммерческое предложение"].includes(kind);
   const facts=input.replace(/\s+(?:напиши|сделай|оформи) (?:в )?(?:одну строку|одной строкой|одну строчку|одной строке|кратко)(?: без рекламы)?[.!]?$/iu,"").trim();
   if(brief && facts && facts!==input.trim() && facts.length<3500)
     return render("Черновик · "+kind+"\n\n"+facts.replace(/\s+/gu," "));
@@ -113,6 +118,10 @@ export async function writeDraft(env,id,now,kind,input,render,api,deliver){
 
 export async function mediaStudio(message,text,env,now,render,api){
   const id=message.from.id;
+  const kind=draftKind(text),prior=message.reply_to_message;
+  if(kind&&prior?.chat?.id===id&&message.chat.id===id&&!message.forward_origin&&!message.forward_date&&prior.text?.trim()){
+    return writeDraft(env,id,now,kind,prior.text.trim(),render,api);
+  }
   if(/^(?:\/media|\/studio|медиастудия)$/iu.test(text)) return render(mediaGuide);
   const create=/^сделай презентацию[ :]+([\s\S]+)$/iu.exec(text);
   const format=/^(?:\/docx|\/pptx|(?:сохрани |оформи )?в (?:word|ворд|powerpoint|презентацию))[.!]?$/iu.test(text);
@@ -138,8 +147,8 @@ export async function mediaStudio(message,text,env,now,render,api){
     if(results.length!==2) return render("Сохрани два документа. Сравню последние два в этом личном чате.");
     return render((/прайс|pricelist/iu.test(text)?prices:terms)(results.reverse()));
   }
-  const task=/^(пост|объявление|сценарий|презентация|контент-план|итоги встречи)\s*:\s*([\s\S]*)$/iu.exec(text);
-  if(task) return writeDraft(env,id,now,task[1].toLowerCase(),task[2],render,api);
+  const task=/^(письмо поставщику|коммерческое предложение|план съ[её]мки|пост|объявление|сценарий|презентация|контент-план|итоги встречи)\s*:\s*([\s\S]*)$/iu.exec(text);
+  if(task) return writeDraft(env,id,now,task[1].toLowerCase().replace("ё","е"),task[2],render,api);
   const library=/^\/books(?:\s+(.+))?$/iu.exec(text);
   if(library){
     const topic=library[1]?.trim();
