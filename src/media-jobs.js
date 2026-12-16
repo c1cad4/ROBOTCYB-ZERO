@@ -13,6 +13,12 @@ export function mediaJobs(db) {
       const owner = message.from.id;
       const id = message.message_id;
       const file = message[kind];
+      const prior=message.reply_to_message;
+      const same=prior?.chat?.id===owner;
+      const compare=same && (telegramPhoto(message)||imageDocument(message.document)) &&
+        /^(?:сравни|что изменилось)(?:\s|[?.!]|$)/iu.test(message.caption?.trim()??"");
+      const previousFile=compare&&imageDocument(prior.document)&&prior.document.file_id.length<=512?prior.document:null;
+      const forecast=same && message.voice && prior.from?.is_bot && prior.text?.startsWith("Прогноз запасов · ");
       const payload = JSON.stringify({
         message_id: id,
         chat: { id: owner, type: "private" },
@@ -26,7 +32,9 @@ export function mediaJobs(db) {
         ...(message.reply_to_message ? { reply_to_message: {
           from: { is_bot: message.reply_to_message.from?.is_bot },
           text: message.reply_to_message.text === oraclePrompt ? oraclePrompt : undefined,
-          caption: message.reply_to_message.caption?.slice(0, 1024),
+          ...(forecast?{chat:{id:owner},text:prior.text.split("\n").filter((line,i)=>!i||/ · (?:шт|кг|л) — /u.test(line)).slice(0,3).map(line=>line.slice(0,120)).join("\n")}:{ }),
+          ...(previousFile?{chat:{id:owner},document:{file_id:previousFile.file_id,file_size:previousFile.file_size,mime_type:previousFile.mime_type,file_name:previousFile.file_name?.slice(-100)}}:{}),
+          caption: same?message.reply_to_message.caption?.slice(0, 1024):undefined,
           ...(message.reply_to_message.chat?.id === owner && telegramPhoto(message.reply_to_message)
             ? { chat: { id: owner }, photo: [telegramPhoto(message.reply_to_message)] }
             : { photo: message.reply_to_message.photo?.length ? [{}] : undefined }),
@@ -101,7 +109,7 @@ export function voiceRequest(message) {
   const prior=message.reply_to_message;
   if(!message.forward_origin&&!message.forward_date&&!message.document&&!message.photo&&!message.voice&&
      prior?.chat?.id===message.from?.id&&message.chat?.id===message.from?.id&&imageDocument(prior?.document)&&
-     /^(?:что на|что изображено|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
+     /^(?:что на|что изображено|что здесь|что тут|что это|кто это|кто на|какая порода|какого цвета|видно ли|есть ли|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
     const {reply_to_message,text,...rest}=message;
     return {...rest,document:prior.document,caption:text.trim()};
   }

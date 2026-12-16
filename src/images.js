@@ -1,3 +1,4 @@
+import { bounded } from "./deadline.js";
 import { invoiceRequest, invoicePrompt, invoice } from "./invoice.js";
 import { tableRequest, tableInstruction, sendTable } from "./table.js";
 import { telegramFile } from "./everyday.js";
@@ -253,7 +254,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     }
     try {
       if (!message.forward_origin && /^(?:сравни|что изменилось)(?:\s|[?.!]|$)/iu.test(instruction)) {
-        await render(await comparePhotos(message, env, instruction));
+        await render(await bounded(comparePhotos(message, env, instruction),20000));
         return true;
       }
       const result = await inspectPhoto(message, env, ru);

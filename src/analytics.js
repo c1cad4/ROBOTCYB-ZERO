@@ -66,11 +66,20 @@ export async function budgetNotice(db,owner,now) {
 
 const daysOfWeek=["воскресенья","понедельника","вторника","среды","четверга","пятницы","субботы"];
 const normal=s=>s.toLowerCase().replaceAll("ё","е").replace(/(?:ом|ам|ы|у|а|и|ой)$/u,"");
-export async function stockQuestion(db,owner,text,now,render){
-  const q=text.toLowerCase().replaceAll("ё","е").replace(/[?!.,]+/gu," ").trim().replace(/\s+/gu," ")
+export async function stockQuestion(db,owner,text,now,render,prior){
+  let q=text.toLowerCase().replaceAll("ё","е").replace(/[?!.,]+/gu," ").trim().replace(/\s+/gu," ")
     .replace(/^(?:циб|роботциб|robotcyb|cyb) /u,"")
     .replace(/^(?:че|что) (?:там )?(?:у нас )?с /u,"")
     .replace(/(?:^| )(?:нам|мне|у нас|у меня|ли)(?= |$)/gu," ").trim().replace(/\s+/gu," ");
+  // Only recover a product label; recompute quantities from the owner's current ledger.
+  const follow=/^(?:а )?(?:хватит )?до (завтра|послезавтра|воскресенья|понедельника|вторника|среды|четверга|пятницы|субботы)$/u.exec(q);
+  if(follow&&prior?.chat?.id===owner&&prior.from?.is_bot&&prior.text?.startsWith("Прогноз запасов · ")){
+    const labels=[...prior.text.matchAll(/^(.{1,80}) · (?:шт|кг|л) — /gmu)];
+    if(labels.length!==1)return render("Уточни товар, например «Хватит ли пшеницы до пятницы?»");
+    if((await personalityStore(db).read(owner)).memoryPaused)return render("Память на паузе. /profile");
+    const result=await forecast(db,owner,now,labels[0][1],true,follow[1],true);
+    return render(result??"Для этого товара больше нет записей. /stock");
+  }
   const match=/^(?:хватит (.{2,64})|(.{2,64}) хватит) до (завтра|послезавтра|воскресенья|понедельника|вторника|среды|четверга|пятницы|субботы)$/u.exec(q);
   if(!match)return false;
   const name=match[1]||match[2];
@@ -80,7 +89,7 @@ export async function stockQuestion(db,owner,text,now,render){
   return render(reply??"Нет данных о таком запасе. Проверь /stock или напиши «Приход 40 кг комбикорм».");
 }
 
-async function forecast(db,owner,now,filter,implicit,target) {
+async function forecast(db,owner,now,filter,implicit,target,exact=false) {
   const zone=await everydayStore(db).timezone(owner);
   const local=calendar(zone);
   const today=local(now);
@@ -92,7 +101,8 @@ async function forecast(db,owner,now,filter,implicit,target) {
   for(const row of results) {
     const {type,label,unit,value}=JSON.parse(row.content);
     if(!unit)continue;
-    if(target){
+    if(exact){if(label!==filter)continue;}
+    else if(target){
       const key=normal(filter);
       if(normal(label)!==key && !(key==="корм" && normal(label)==="комбикорм"))continue;
     }else if(filter&&!label.includes(filter))continue;
@@ -140,6 +150,7 @@ async function forecast(db,owner,now,filter,implicit,target) {
     if(lines.join("\n").length+line.length>3600) {lines.push("Уточни товар, например «Когда закончится пшеница?»");break;}
     lines.push(line);
   }
+  if(goods.size===1&&lines.join("\n").length<3500)lines.push("Ответь на это сообщение, например «А до воскресенья?»");
   lines.push("Оценка по списаниям при прежнем расходе. Дни без записей считаю нулевыми.");
   return lines.join("\n");
 }

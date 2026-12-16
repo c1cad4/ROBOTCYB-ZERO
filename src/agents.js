@@ -15,7 +15,7 @@ const btn=(text,data)=>({text,callback_data:"auto:"+data});
 const rules={stock:"Дефицит → заявка",sales:"Нет оплаты → письмо",work:"Нет ответа → письмо",cash:"Риск бюджета → совет"};
 function rulePanel(cfg,render){
   if(!cfg?.on)return render("Сначала задай время проверки, например «Автоконтроль в 10:30».",[home]);
-  return render("Если → то · при новых сигналах в сводке. Черновики получаешь только ты. Письма никому не отправляются. Для отключения нажми ещё раз.",[
+  return render("Если → то · при новых сигналах в сводке. Черновики получаешь только ты. Письма никому не отправляются. Для отключения нажми ещё раз. Можно написать «Включи заявки при нехватке» или «Покажи пример сводки».",[
     ...cfg.types.map(k=>[btn((cfg.rules?.[k]?"✓ ":"+ ")+rules[k],"rule:"+k+":"+cfg.rev)]),[btn("Показать пример по моим делам","preview")],home]);
 }
 const home=[btn("Управление","menu")];
@@ -169,7 +169,7 @@ async function dashboard(db,owner,now,render){
     buttons.push([btn(cfg.costs?"✓ Расходы за неделю · Пн":"+ Расходы за неделю · Пн","costtoggle:"+cfg.rev),btn("Журнал","log")]);
     if(cfg.types.includes("stock"))buttons.push([btn(cfg.weekly?"✓ Закупка по понедельникам":"+ Закупка по понедельникам","weekly:"+cfg.rev)]);
     if(cfg.weekly)lines.push("В понедельник при нехватке добавлю черновик закупки, даже если остаток не менялся.");
-    buttons.push([btn("Пауза на сутки","pause:"+cfg.rev),btn("Отключить","off:"+cfg.rev)]);
+    buttons.push([cfg.pausedUntil>now?btn("Возобновить","resume:"+cfg.rev):btn("Пауза на сутки","pause:"+cfg.rev),btn("Отключить","off:"+cfg.rev)]);
   } else buttons.push([btn("Включить ежедневно в 09:00","enable")],[btn("Только расходы по понедельникам","coststart")]);
   return render(lines.join("\n\n"),buttons);
 }
@@ -215,7 +215,12 @@ async function configure(db,owner,now,zone,profile,action,render){
     delete cfg.pausedUntil;
   }else{
     if(!row||parts.at(-1)!==cfg.rev)return dashboard(db,owner,now,render);
-    if(op==="pause"){
+    if(op==="resume"){
+      if(!(cfg.pausedUntil>now))return dashboard(db,owner,now,render);
+      delete cfg.pausedUntil;
+      due=next(now,zone,cfg);
+    }
+    else if(op==="pause"){
       cfg.pausedUntil=now+day;
       due=next(cfg.pausedUntil-1,zone,cfg);
     }
@@ -257,6 +262,18 @@ export async function agentAction(env,owner,action,now,render,generate){
   const zone=await everydayStore(db).timezone(owner);
   if(/^(?:off|costoff)(?:$|:)/u.test(action))return configure(db,owner,now,zone,profile,action,render);
   if(profile.memoryPaused)return render("Память на паузе. Настройки — /profile.",[home]);
+  if(action==="pauseNow"||action==="resumeNow"||action.startsWith("switch:")){
+    const cfg=parse(await get(db,owner));
+    if(!cfg?.on)return render("Автоконтроль выключен. Для запуска укажи время, например «Автоконтроль в 10:30».",[home]);
+    if(action.startsWith("switch:")){
+      const [,type,value]=action.split(":");
+      if(!cfg.types.includes(type))return render("Сначала включи этот раздел в /agents.",[home]);
+      if(Boolean(cfg.rules?.[type])===(value==="on"))return rulePanel(cfg,render);
+      return configure(db,owner,now,zone,profile,"rule:"+type+":"+cfg.rev,render);
+    }
+    if(action==="pauseNow"&&cfg.pausedUntil>now)return dashboard(db,owner,now,render);
+    return configure(db,owner,now,zone,profile,(action==="pauseNow"?"pause:":"resume:")+cfg.rev,render);
+  }
   if(action==="log"){
     const cfg=parse(await get(db,owner));
     return render(["Журнал проверок · последние 7",...(cfg?.history?.length?cfg.history.map(h=>stamp(h.at,zone)+" · "+h.status):["Пока нет проверок."])].join("\n"),[home]);
@@ -316,6 +333,15 @@ export async function agentAction(env,owner,action,now,render,generate){
   return configure(db,owner,now,zone,profile,action,render);
 }
 export function agentIntent(text){
+  text=text.replace(/^(?:циб|роботциб|robotcyb)[,\s]+/iu,"");
+  if(/^(?:поставь (?:агентов|автоконтроль) на паузу(?: на сутки)?|приостанови автоконтроль на сутки)[.!]*$/iu.test(text))return "pauseNow";
+  if(/^возобнови (?:автоконтроль|работу агентов)[.!]*$/iu.test(text))return "resumeNow";
+  if(/^(?:покажи пример сводки|предпросмотр правил)[.!?]*$/iu.test(text))return "preview";
+  const rule=/^(включи|выключи|отключи) (заявки при нехватке|черновики по неоплаченным заказам|черновики по обещаниям|советы по бюджету)[.!]*$/iu.exec(text.toLowerCase());
+  if(rule){
+    const type={"заявки при нехватке":"stock","черновики по неоплаченным заказам":"sales","черновики по обещаниям":"work","советы по бюджету":"cash"}[rule[2]];
+    return "switch:"+type+":"+(rule[1]==="включи"?"on":"off");
+  }
   if(/^(?:журнал агентов|журнал проверок|\/agentlog)[.!?]*$/iu.test(text))return "log";
   if(/^(?:каждый понедельник (?:анализируй|показывай|присылай) расходы(?: хозяйства)?|включи расходы по понедельникам)[.!]*$/iu.test(text))return "coston";
   if(/^(?:отключи|выключи) расходы по понедельникам[.!]*$/iu.test(text))return "costoff";
