@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import worker, { handleUpdate } from "../src/worker.js";
+import { deliverWeekly, personalityStore } from "../src/personality.js";
+import { mediaJobs } from "../src/media-jobs.js";
+import { telegramFile } from "../src/everyday.js";
+import { deletionRequestLifetimeMs } from "../src/cases.js";
+
+function fixture(t) {
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql", "0007_subscriptions.sql"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+  }
+  const apiCalls = [];
+  const env = {
+    PILOT_USER_IDS: "11,12",
+    TELEGRAM_BOT_TOKEN: "test-token",
+    TELEGRAM_WEBHOOK_SECRET: "test-secret",
+    DB: {
+      prepare(sql) {
+        const statement = sqlite.prepare(sql);
+        return {
+          bind(...args) {
+            return {
+              readOnly: /^SELECT /u.test(sql.trim()),
+              first: async () => statement.get(...args),
+              all: async () => ({ results: statement.all(...args) }),
+              run: async () => ({ meta: statement.run(...args) }),
+            };
+          },
+        };
+      },
+      async batch(statements) {
+        sqlite.exec("BEGIN");
+        try {
+          const result = [];
+          for (const statement of statements) result.push(await (statement.readOnly ? statement.all() : statement.run()));
+          sqlite.exec("COMMIT");
+          return result;
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      },
+    },
+  };
+  const time = Date.UTC(2026, 11, 11);
+  let nextMessageId = 100;
+  const message = (id, text, extras = {}) => ({
+    message_id: nextMessageId++,
+    chat: { id, type: "private" },
+    from: { id, language_code: "ru" },
+    text, ...extras,
+  });
+  async function sendMessage(id, text, extras = {}, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({ message: message(id, text, extras) }, env,
+      async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls.filter(({ method }) => method !== "sendChatAction");
+  }
+  async function click(id, data, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({
+      callback_query: {
+        id: "cb",
+        from: { id, language_code: "ru" },
+        message: { chat: { id, type: "private" }, message_id: 999 },
+        data,
+      },
+    }, env, async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls;
+  }
+  return { sqlite, env, time, message, sendMessage, click };
+}
+import {sendTable} from "../src/table.js";
+
+import {deliverSocial,nextSlot} from "../src/social.js";
+function group(t){
+ const f=fixture(t),posts=[];
+ let admin=true;
+ const api=async(method,b)=>{
+   if(method==="getChatAdministrators")return admin?[{user:{id:11},status:"creator"}]:[];
+   if(method==="sendMessage"){posts.push(b);return {message_id:posts.length};}
+ };
+ const cmd=(text,extra={},time=f.time)=>handleUpdate({message:f.message(11,text,{chat:{type:"supergroup",id:-55},is_topic_message:true,message_thread_id:42,...extra})},f.env,api,time);
+ const tick=now=>deliverSocial(f.env.DB,now,api,["11"]);
+ return {...f,cmd,tick,posts,revoke(){admin=false}};
+}
+test("social admin only, isolated thread, duplicate timer, pause and resume",async t=>{
+ const f=group(t),h=3600000;
+ await f.cmd("/social ведущий ферма",{from:{id:12}});
+ assert.match(f.posts.at(-1).text,/администратор/);
+ await f.tick(f.time+2*h);
+ assert.equal(f.posts.length,1);
+ await f.cmd("/social@robotcyb_bot ведущий ферма");
+ await Promise.all([f.tick(f.time+2*h),f.tick(f.time+2*h)]);
+ assert.equal(f.posts.length,3);
+ assert.equal(f.posts.at(-1).message_thread_id,42);
+ await f.tick(f.time+4*h);
+ const last=f.posts.at(-1);
+ await f.tick(f.time+6*h);
+ assert.equal(f.posts.length,4);
+ await f.cmd("привет",{reply_to_message:{message_id:4,from:{is_bot:true,username:"robotcyb_bot"},text:last.text}},f.time+7*h);
+ await f.tick(f.time+8*h);
+ assert.match(f.posts.at(-1).text,/датчик/);
+ await f.cmd("/social стоп");
+ const n=f.posts.length;
+ await f.tick(f.time+10*h);
+ assert.equal(f.posts.length,n);
+});
+test("social pilot, bot and forwarded filters, no late replay or revoked admin",async t=>{
+ const f=group(t),h=3600000;
+ for(const extra of [{from:{id:13}},{from:{id:11,is_bot:true}},{forward_origin:{type:"hidden_user"}}])await f.cmd("/social активно",extra);
+ assert.equal(f.posts.length,0);
+ await f.cmd("/social активно");
+ await f.tick(f.time+3*h);
+ assert.equal(f.posts.length,1);
+ f.revoke();
+ await f.tick(f.time+6*h);
+ assert.equal(f.posts.length,1);
+ assert.equal(nextSlot(f.time+11*h,"ведущий"),f.time+22*h);
+});

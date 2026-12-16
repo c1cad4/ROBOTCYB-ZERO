@@ -1,3 +1,4 @@
+import {deliverSocial} from "./social.js";
 import {seven} from "./seven.js";
 import {six} from "./six.js";
 import {reader} from "./reader.js";
@@ -195,6 +196,8 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
+    if(data.ok && method==='getChatAdministrators')return data.result;
+    if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
     if (method === "answerCallbackQuery" && data.error_code === 400) return;
     if (method === "editMessageText" && data.error_code === 400) {
@@ -1073,7 +1076,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const user = query ? query.from : message?.from;
   const allowed = privateAccess(env);
   if (update.guest_message || (!query && ["group", "supergroup"].includes(message?.chat?.type))) {
-    return sharedChat(update, env, api, pilotAllowlist(env));
+    return sharedChat(update, env, api, pilotAllowlist(env),now);
   }
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
       || message.chat.id !== user.id) {
@@ -1293,6 +1296,7 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
+        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env)));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));

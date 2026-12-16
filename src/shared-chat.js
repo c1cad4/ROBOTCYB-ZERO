@@ -1,3 +1,4 @@
+import {socialCommand} from "./social.js";
 import {agreements} from "./brief-actions.js";
 import { chatCompletion } from "./chat-provider.js";
 import { bounded } from "./deadline.js";
@@ -29,7 +30,7 @@ async function conversationReply(source, context, env) {
   return "Сейчас не получилось ответить. Попробуй ещё раз.";
 }
 
-export async function sharedChat(update, env, api, allowed) {
+export async function sharedChat(update, env, api, allowed, now=Date.now()) {
   const guest = update.guest_message;
   const message = guest ?? update.message;
   if (!message) return;
@@ -40,6 +41,7 @@ export async function sharedChat(update, env, api, allowed) {
   const sender = guest ? (message.guest_bot_caller_user ?? message.from) : message.from;
   if (sender?.is_bot || !allowed.includes(String(sender?.id))) return;
   if (!guest && !group) return;
+  if (!guest && group && await socialCommand(message,env,api,username,now)) return;
   if (!guest && message.new_chat_members?.some((member) => member.is_bot && member.username?.toLowerCase() === username.toLowerCase())) {
     return api("sendMessage", { chat_id: message.chat.id, text: "Привет! Я RobotCYB. Позови меня по имени или ответь на моё сообщение. Могу разобрать ссылку на пул или показать пост из X." });
   }
