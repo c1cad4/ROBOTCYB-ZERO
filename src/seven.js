@@ -19,6 +19,7 @@ export async function seven(db,owner,text,now,render){
   const fix=/^исправь (имя|привычку|привычка|идею|идея|работу|работа|проект|цель|следующий шаг|предпочтение|прогресс)\s*:\s*(.+)$/iu.exec(text);
   const query=/^(сравни поставщиков|у кого (?:лучше|дешевле) купить|прогноз закупок|проверь покупки)(?:\s*:\s*|\s+)(.{2,70}?)[?!.]*$/iu.exec(text);
   if(!fix&&!query)return false;
+  if(query&&/^(?:сравни поставщиков)/iu.test(text)&&/;|\d+\s*(?:кг|шт|меш)|доставка\s+\d/iu.test(query[2]))return false;
   const profile=await personalityStore(db).read(owner);
   if(profile.memoryPaused)return render("Память на паузе. Настройки — /profile.");
   if(fix){
@@ -58,7 +59,7 @@ export async function seven(db,owner,text,now,render){
   }
   const lines=[query[2]+" · покупки за 90 дней · "+zone];
   if(missing)lines.push("Пропущено похожих записей без точного совпадения товара и единицы — "+missing+".");
-  if(!groups.size)return render(lines.join("\n")+"\nНет сопоставимых записей. Пример формата — «40 кг "+name+" за 1350 у Ивана».");
+  if(!groups.size)return render(lines.join("\n")+"\nНет сопоставимых записей. Пример формата — «40 кг "+name+" за 1350 у поставщика».");
   if(warnings.length)return render([...lines,"Возможные повторы в один день — "+warnings.length+".",...warnings.slice(0,4),"Проверь покупки перед сравнением. Данные не изменены."].join("\n"));
   for(const [unit,g] of groups){
     lines.push("Единица · "+unit);
