@@ -63,7 +63,7 @@ async function topicCard(db,owner,input,zone){
 export async function six(db,owner,text,now,render){
   const topic=/^(?:сводка по теме|всё по теме|все по теме)\s*:?\s+(.{2,60})$/iu.exec(text);
   const cmd=normal(text).replace(/[!?\.]+$/u,"");
-  if(!topic&&!["с чего начать день","что осталось на сегодня","итог моих дел","чего не хватит на три дня"].includes(cmd))return false;
+  if(!topic&&!["приоритеты проектов","что осталось на сегодня","итог моих дел","чего не хватит на три дня"].includes(cmd))return false;
   if((await personalityStore(db).read(owner)).memoryPaused)return render("Память на паузе. Настройки — /profile.");
   const zone=await everydayStore(db).timezone(owner);
   if(topic)return render(await topicCard(db,owner,topic[1],zone));

@@ -89,7 +89,7 @@ test("stack six topic, open work, isolation and pause",async t=>{
  await f.click(11,draft.reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith("sec:save:")).callback_data);
  await add(f,501,purchaseTitle,"рамки за 420 у Ивана");
  const ask=async(id,text)=>(await f.sendMessage(id,text)).at(-1).body.text;
- assert.match(await ask(11,"С чего начать день?"),/купить рамки/);
+ assert.match(await ask(11,"Приоритеты проектов?"),/купить рамки/);
  const topic="Сводка по теме рамки";
  const result=await ask(11,topic);
  for(const word of ["420","Ивана","Пасека"])assert.ok(result.includes(word),result);
