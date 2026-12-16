@@ -1,3 +1,5 @@
+import {priorities} from "./six.js";
+import {stockRisks} from "./analytics.js";
 import { focus, comparison } from "./compass.js";
 import { planDraft } from "./next-plan.js";
 import { attention } from "./review.js";
@@ -71,6 +73,11 @@ async function digest(db, owner, now, zone, label) {
     lines.push("Записей в журнале за день — " + totals.n, "Что удалось сегодня? Напиши «Прогресс: …».");
   }
   if (profile.briefHints && !profile.memoryPaused) {
+    const extra=await Promise.allSettled([priorities(db,owner,now,zone,label===evening),label===morning?stockRisks(db,owner,now):null]);
+    for(const row of extra){
+      if(row.status==="fulfilled"&&row.value&&lines.join("\n").length+row.value.length<3450)lines.push(row.value);
+      if(row.status==="rejected")console.warn("daily_summary_source_failed");
+    }
     try {
       const hints = await insights(db,owner,now);
       hints.push(...await focus(db,owner,profile,now,zone).catch(()=>[]));

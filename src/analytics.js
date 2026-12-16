@@ -89,7 +89,10 @@ export async function stockQuestion(db,owner,text,now,render,prior){
   return render(reply??"Нет данных о таком запасе. Проверь /stock или напиши «Приход 40 кг комбикорм».");
 }
 
-async function forecast(db,owner,now,filter,implicit,target,exact=false) {
+export function stockRisks(db,owner,now){
+  return forecast(db,owner,now,null,true,null,false,true);
+}
+async function forecast(db,owner,now,filter,implicit,target,exact=false,risks=false) {
   const zone=await everydayStore(db).timezone(owner);
   const local=calendar(zone);
   const today=local(now);
@@ -122,6 +125,22 @@ async function forecast(db,owner,now,filter,implicit,target,exact=false) {
   }
   if(!goods.size && implicit) return null;
   if(!goods.size) return "Нет записей склада по запросу. Начни с «Приход 40 кг пшеница», затем «Списать 5 кг пшеница».";
+  if(risks){
+    const warnings=[];
+    for(const [key,{balance,min,days,used,unit}] of goods){
+      const name=key.slice(0,64);
+      if(balance<0)warnings.push([0,name+" · отрицательный остаток, сверь журнал"]);
+      else if(balance===0)warnings.push([1,name+" · запас исчерпан"]);
+      else if(min>0&&balance<=min)warnings.push([2,name+" · на минимуме или ниже, осталось "+qty(balance/100)+" "+unit]);
+      else if(days.size>=3&&Math.min(...days)<7&&used>0){
+        const span=Math.max(...days)+1;
+        const left=balance*span/used;
+        if(left<=3)warnings.push([3+left,name+" · хватит примерно на "+qty(left)+" дн. по списаниям за "+span+" дн."]);
+      }
+    }
+    warnings.sort((a,b)=>a[0]-b[0]);
+    return warnings.length?"Проверь запасы · /stock\n"+warnings.slice(0,4).map(x=>x[1]).join("\n")+(warnings.length>4?"\nЕщё позиций: "+(warnings.length-4):""):null;
+  }
   const horizon=target==="завтра"?1:target==="послезавтра"?2:((daysOfWeek.indexOf(target)-new Date(today*day).getUTCDay()+7)%7||7);
   const lines=["Прогноз запасов · "+zone];
   if(target)lines.push("До начала "+new Date((today+horizon)*day).toLocaleDateString("ru-RU",{timeZone:"UTC"})+" · считаю сегодняшний день целиком.");
