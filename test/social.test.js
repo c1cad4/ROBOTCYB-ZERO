@@ -86,7 +86,7 @@ function group(t){
    if(method==="sendMessage"){posts.push(b);return {message_id:posts.length};}
  };
  const cmd=(text,extra={},time=f.time)=>handleUpdate({message:f.message(11,text,{chat:{type:"supergroup",id:-55},is_topic_message:true,message_thread_id:42,...extra})},f.env,api,time);
- const tick=now=>deliverSocial(f.env.DB,now,api,["11"]);
+ const tick=now=>deliverSocial(f.env.DB,now,api,["11"],f.env.AI);
  return {...f,cmd,tick,posts,revoke(){admin=false}};
 }
 test("social admin only, isolated thread, duplicate timer, pause and resume",async t=>{
@@ -122,4 +122,42 @@ test("social pilot, bot and forwarded filters, no late replay or revoked admin",
  await f.tick(f.time+6*h);
  assert.equal(f.posts.length,1);
  assert.equal(nextSlot(f.time+11*h,"ведущий"),f.time+22*h);
+});
+import {promptFor,recordPrompt,recordResponse} from "../src/social-voice.js";
+test("social generated questions use only public topics, deduplicate and count one response",async t=>{
+ const f=group(t),h=3600000,calls=[];
+ const q="Какую работу на ферме вы бы доверили роботу?";
+ f.env.AI={run:async(_,input)=>{calls.push(input);return {response:q}}};
+ await f.cmd("/social активно ферма друг");
+ await f.tick(f.time+2*h);
+ assert.match(f.posts.at(-1).text,/доверили роботу/);
+ const reply={reply_to_message:{message_id:2,from:{is_bot:true,username:"robotcyb_bot"},text:f.posts.at(-1).text}};
+ await f.cmd("привет",reply,f.time+3*h);
+ await f.cmd("привет",reply,f.time+3*h);
+ await f.tick(f.time+6*h);
+ assert.doesNotMatch(f.posts.at(-1).text,/доверили роботу/);
+ assert.equal(calls.length,2);
+ assert.doesNotMatch(JSON.stringify(calls),/robotcyb_bot|message_id|привет"|\-55/);
+ await f.cmd("/social");
+ assert.match(f.posts.at(-1).text,/Отвечали на 1 из 2/);
+});
+test("social fallback on unsafe output, throttling and opt-out; learn format from replies",async()=>{
+ const bank=["А какой у вас опыт?"],c={style:"философ",topic:"ии",index:0};
+ const bad={run:async()=>({response:"Какой у вас пароль для доступа?"})};
+ assert.equal((await promptFor(c,bank,bad)).q,bank[0]);
+ assert.equal((await promptFor(c,bank,{run:async()=>{throw {status:429}}})).q,bank[0]);
+ const ok={run:async()=>({response:"Как отличить хорошую идею от плохой?"})};
+ for(let i=0;i<4;i++){
+   recordPrompt(c,{q:bank[0],f:i});if(i===2)recordResponse(c);c.index++;
+ }
+ assert.equal((await promptFor(c,bank,ok)).f,2);
+ assert.equal((await promptFor({...c,style:"база"},bank,ok)).q,bank[0]);
+});
+test("social stop during generation cancels pending post",async t=>{
+ const f=group(t);
+ await f.cmd("/social активно идеи скептик");
+ f.env.AI={run:async()=>{await f.cmd("/social стоп");return {response:"Как проверить новую идею за день?"}}};
+ await f.tick(f.time+7200000);
+ assert.equal(f.posts.length,2);
+ assert.match(f.posts.at(-1).text,/отключена/);
 });

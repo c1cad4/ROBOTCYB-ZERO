@@ -1296,7 +1296,7 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
-        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env)));
+        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));
