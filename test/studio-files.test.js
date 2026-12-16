@@ -90,3 +90,53 @@ test("catalogue pauses after 429 and keeps other hosts independent",async t=>{
   await alternateCatalogue("solar",false);
   assert.equal(calls.mock.callCount(),2);
 });
+
+test("Solana verifies pool, mint, vault ownership and shared slot before showing reserves",async t=>{
+  const {reserveCards,reserveText}=await import("../src/solana-reserves.js?valid");
+  const mint="9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump";
+  const sol="So11111111111111111111111111111111111111112";
+  const address="4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii";
+  const bytes=Buffer.alloc(253);
+  bytes.set([241,154,109,4,17,177,109,188]);
+  function put(offset,s){
+    let n=0n;
+    for(const c of s)n=58n*n+BigInt("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".indexOf(c));
+    bytes.set(Buffer.from(n.toString(16).padStart(64,"0"),"hex"),offset);
+  }
+  put(43,mint);put(75,sol);put(139,mint);put(171,sol);
+  const a={owner:"pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",executable:false,data:[bytes.toString("base64"),"base64"]};
+  function vault(mint,amount,decimals){
+    return {executable:false,owner:"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",data:{parsed:{type:"account",info:{mint,owner:address,state:"initialized",tokenAmount:{amount,decimals}}}}};
+  }
+  const v=vault(mint,"4000000",6);
+  let count=0;
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    count++;
+    const req=JSON.parse(opts.body);
+    assert.equal(url,"https://api.mainnet-beta.solana.com");
+    assert.equal(req.method,"getMultipleAccounts");
+    const value=[a,null,a];
+    if(req.params[1].encoding==="jsonParsed"){
+      assert.equal(req.params[1].minContextSlot,100);
+      assert.deepEqual(req.params[0].slice(3),[mint,sol]);
+      value.push(v,vault(sol,"2000000000",9));
+    }
+    return Response.json({id:1,result:{context:{slot:100},value}});
+  });
+  const rows=await reserveCards();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].address,address);
+  assert.match(reserveText(rows[0],{name:"CicadaFarm"}),/0,5 SOL за токен/);
+  await reserveCards();
+  assert.equal(count,2);
+  v.data.parsed.info.owner=mint;
+  assert.deepEqual(await (await import("../src/solana-reserves.js?wrong")).reserveCards(),[]);
+  assert.equal(count,4);
+});
+test("Solana RPC 429 pauses reads and never creates empty prices",async t=>{
+  const {reserveCards}=await import("../src/solana-reserves.js?limit");
+  const mock=t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:429}));
+  assert.deepEqual(await reserveCards(),[]);
+  assert.deepEqual(await reserveCards(),[]);
+  assert.equal(mock.mock.callCount(),1);
+});

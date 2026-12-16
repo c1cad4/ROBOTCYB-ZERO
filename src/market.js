@@ -1,3 +1,4 @@
+import { reserveCards, reserveText } from "./solana-reserves.js";
 const tokens = {
   robotcyb: { name: "RobotCYB", mint: "8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump", pool: "5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ" },
   cicadafarm: { name: "CicadaFarm", mint: "9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump" },
@@ -270,10 +271,14 @@ export async function marketReply(source, env) {
       }), ...ids.map((id) => "https://www.coingecko.com/en/coins/" + id)].join("\n");
     }
     const selected = both ? Object.values(tokens) : [tokens[project[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]];
+    let chain;
     const cards = await Promise.all(selected.map(async (token) => {
       try {
         return poolCard(await displayedPool(undefined, token), token);
       } catch (error) {
+        chain ??= reserveCards();
+        const row=(await chain).find(r=>r.mint===token.mint);
+        if(row) return reserveText(row,token);
         const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
           Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
           error?.message==="Market API cooldown"?"Повторный запрос отложен.":
