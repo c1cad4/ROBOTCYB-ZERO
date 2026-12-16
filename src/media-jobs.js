@@ -61,7 +61,7 @@ export function mediaJobs(db) {
       now + leaseMs, owner, id, maxAttempts, now, now).first();
     },
     async ready(now) {
-      return (await q(`SELECT owner_id, message_id FROM (
+      return (await q(`SELECT owner_id, message_id, ready_at FROM (
         SELECT owner_id,message_id,ready_at,kind,
           ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY ready_at,message_id) AS turn
         FROM media_jobs WHERE attempts < ? AND ready_at <= ?
@@ -110,7 +110,7 @@ export function voiceRequest(message) {
   const prior=message.reply_to_message;
   if(!message.forward_origin&&!message.forward_date&&!message.document&&!message.photo&&!message.voice&&
      prior?.chat?.id===message.from?.id&&message.chat?.id===message.from?.id&&imageDocument(prior?.document)&&
-     /^(?:посчитай предметы|проверь ценник|сделай мем|пост по фото|что на|что изображено|что здесь|что тут|что это|кто это|кто на|какая порода|какого цвета|видно ли|есть ли|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
+     /^(?:сверь суммы|идея ролика|посчитай предметы|проверь ценник|сделай мем|пост по фото|что на|что изображено|что здесь|что тут|что это|кто это|кто на|какая порода|какого цвета|видно ли|есть ли|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
     const {reply_to_message,text,...rest}=message;
     return {...rest,document:prior.document,caption:text.trim()};
   }

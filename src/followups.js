@@ -120,14 +120,15 @@ export async function offerFollowup(env, message, source, now, render, name = ""
     action("Отмена", `cancelitem:${draft.id}`)]]);
 }
 
-export async function showFollowups(db, owner, now, render) {
+export async function showFollowups(db, owner, now, render, lateOnly=false) {
   const pending = await openFollowups(db, owner,true);
-  const results = pending.slice(0,8);
+  const filtered=lateOnly?pending.filter(item=>item.due_at<=now):pending;
+  const results = filtered.slice(0,8);
   const zone = await everydayStore(db).timezone(owner);
   const clock = new Intl.DateTimeFormat("ru-RU",{timeZone:zone,day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
-  return render(results.length ? "Жду ответа · "+zone+(pending.length>8?" · первые 8 по сроку":"")+"\n" + results.map((item, index) =>
+  return render(results.length ? (lateOnly?"Срок прошёл · ":"Жду ответа · ")+zone+(filtered.length>8?" · первые 8 по сроку":"")+"\n" + results.map((item, index) =>
     `${index + 1}. ${item.due_at<=now?"Срок прошёл · ":""}${clock.format(item.due_at)} · ${item.content.replace(/^.*Обещание собеседника: /u, "").slice(0, 360)}`).join("\n")
-    : "Пока нет обещаний на контроле. Перешли сообщение с обещанием и сроком.",
+    : lateOnly?"Просроченных ожиданий нет.": "Пока нет обещаний на контроле. Перешли сообщение с обещанием и сроком.",
   results.map((item, index) => [
     action(`Ответ получен №${index + 1}`, `watchclose:${item.id}`),
     ...(item.due_at <= now ? [action(`Составить сообщение №${index + 1}`, `watchdraft:${item.id}`)] : []),

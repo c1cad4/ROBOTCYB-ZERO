@@ -1,3 +1,4 @@
+import {reader} from "./reader.js";
 import {projectMemory} from "./project-memory.js";
 import {styleChoice} from "./intent-pack.js";
 import {draftKind} from "./brief-actions.js";
@@ -570,6 +571,20 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
+  }
+  if(question&&!message.forward_date&&message.chat.type==="private"){
+    if(/^(?:\/readaloud|читай вслух|озвучка на устройстве)[.!]?$/iu.test(question))
+      return render("Скопируй текст и вставь его на странице чтения. Нужен русский голос на устройстве.\n"+new URL("/reader",terminalUrl).href);
+    if(/^(?:кого я жду|от кого жду ответа|кто задерживает ответ|какие обещания просрочены)[?!\.]*$/iu.test(question)){
+      if((await personalityStore(env.DB).read(message.from.id)).memoryPaused)return render("Память на паузе. Настройки — /profile.");
+      return showFollowups(env.DB,message.from.id,now,render,/задерживает|просрочены/iu.test(question));
+    }
+    const prior=message.reply_to_message;
+    const follow=/^(?:а )?(что осталось|что решили|что просрочено|история)[?!.]*$/iu.exec(question);
+    if(follow&&prior?.from?.is_bot&&prior.chat?.id===message.from.id&&!prior.forward_origin&&!prior.forward_date){
+      const ref=prior.reply_markup?.inline_keyboard?.flat().find(b=>/^sec:open:[a-f0-9-]{36}$/iu.test(b.callback_data))?.callback_data;
+      if(ref)return projectMemory(env.DB,message.from.id,follow[1],now,render,ref.slice(9));
+    }
   }
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
     if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
@@ -1184,6 +1199,7 @@ async function drainMedia(env, now) {
   await jobs.sweep(now);
   const ready = await jobs.ready(now);
   // Preserve order within a user's retry batch while serving other users concurrently.
+  if(ready.length)console.info(JSON.stringify({event:"media_retry_batch",size:ready.length,oldest_ready_ms:Math.max(0,...ready.map(row=>now-row.ready_at)),owners:new Set(ready.map(row=>row.owner_id)).size}));
   const lanes=new Map();
   for(const job of ready){
     const run=()=>processMedia(env,jobs,job.owner_id,job.message_id);
@@ -1218,6 +1234,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const onStaging = url.origin === new URL(terminalUrl).origin;
+    if(onStaging && path==="/reader" && request.method==="GET")return reader();
     if (onStaging && path === "/oracle/api") return oracleApi(request,env,privateAccess(env),Date.now());
     const terminal = onStaging && request.method === "GET" && (terminalResponse(path) || oracleAppResponse(path));
     if (terminal) return terminal;

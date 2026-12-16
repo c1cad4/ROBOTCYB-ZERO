@@ -87,6 +87,10 @@ test("saved decisions and open work are isolated and actionable",async t=>{
  assert.doesNotMatch(result.text,/Ивану/);
  assert.match(result.reply_markup.inline_keyboard[0][0].callback_data,/^sec:open:/);
  assert.doesNotMatch((await f.sendMessage(12,query)).at(-1).body.text,/купить рамки/);
+ const reply={reply_to_message:{...result,from:{is_bot:true},chat:{id:11,type:"private"}}};
+ assert.match((await f.sendMessage(11,"А что осталось?",reply)).at(-1).body.text,/Ивану/);
+ reply.reply_to_message.chat.id=12;
+ assert.doesNotMatch((await f.sendMessage(12,"А что осталось?",reply)).at(-1).body.text,/Ивану/);
  const open=(await f.sendMessage(11,"Что осталось по проекту Пасека")).at(-1).body.text;
  assert.match(open,/Ивану/);
  assert.doesNotMatch(open,/рамки/);
@@ -111,4 +115,21 @@ test("100 queued files, overflow, repeated claims and chat in parallel",async t=
  assert.equal(new Set(ready.map(r=>r.owner_id)).size,4);
  const claims=await Promise.all(Array.from({length:16},()=>q.claim(ready[0].owner_id,ready[0].message_id,f.time)));
  assert.equal(claims.filter(Boolean).length,1);
+});
+test("reader keeps text on device, overdue filter and retry timing",async t=>{
+ const f=fixture(t);
+ const link=(await f.sendMessage(11,"Читай вслух")).at(-1).body.text.split("\n").at(-1);
+ const response=await worker.fetch(new Request(link),f.env);
+ assert.equal(response.status,200);
+ assert.match(response.headers.get("content-security-policy"),/connect-src 'none'/);
+ const html=await response.text();
+ assert.match(html,/localService/);
+ assert.doesNotMatch(html,/localStorage|fetch\(/);
+ assert.match((await f.sendMessage(11,"Кто задерживает ответ?")).at(-1).body.text,/Просроченных ожиданий нет/);
+ const q=mediaJobs(f.env.DB),m=f.message(11,undefined,{voice:{file_id:"v",duration:3}});
+ await q.enqueue(m,"voice",f.time);
+ const item=await q.claim(11,m.message_id,f.time);
+ await q.retry(item,f.time,180);
+ assert.equal((await q.ready(f.time+179999)).length,0);
+ assert.equal((await q.ready(f.time+180000))[0].ready_at,f.time+180000);
 });

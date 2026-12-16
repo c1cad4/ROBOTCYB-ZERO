@@ -1,7 +1,12 @@
 import {actionable,blocked,meetingTitle,stamp} from "./project-clock.js";
 import {personalityStore} from "./personality.js";
 
-export async function projectMemory(db,owner,text,now,render){
+export async function projectMemory(db,owner,text,now,render,priorId){
+  if(priorId){
+    const row=await db.prepare("SELECT content FROM everyday_items WHERE owner_id=? AND id=? AND kind='note' AND state='saved' AND title=? AND json_valid(content)").bind(owner,priorId,meetingTitle).first();
+    if(!row)return render("Проект недоступен. Открой /projects.");
+    text+=" по проекту "+JSON.parse(row.content).name;
+  }
   const match=/^(что (?:мы )?решили|что осталось|что просрочено|история) (?:по проекту|проекта|в проекте) [«"]?([^«»"\n]{1,48}?)[»"]?[?!.]*$/iu.exec(text);
   if(!match)return false;
   if((await personalityStore(db).read(owner)).memoryPaused)return render("Память на паузе. Настройки — /profile.");
