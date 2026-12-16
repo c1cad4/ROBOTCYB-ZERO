@@ -6,6 +6,7 @@ const money = n => (n / 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 
 const amount = text => Math.round(Number(text.replace(",", ".")) * 100);
 const format = text => text.trim().replace(/\s+/gu, " ").toLowerCase();
 const commands = [
+  "Мои дела — /manager · Касса в Excel — /cashxlsx",
   "Учёт · суммы в рублях",
   "Поставщики — /contacts · Кому пора написать?",
   "Бюджет на месяц 15000 · /budget · Убери бюджет",

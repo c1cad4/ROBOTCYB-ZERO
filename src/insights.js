@@ -1,3 +1,4 @@
+import { managerHints } from "./manager.js";
 import { parsePurchase, purchaseTitle } from "./everyday.js";
 import { followupTitle } from "./followups.js";
 import { personalityStore } from "./personality.js";
@@ -67,7 +68,7 @@ export async function insights(db, owner, now, scope = "all") {
     Math.floor((now-item.saved_at)/day) + " дн. назад. Проверь /cases.");
   if (scope === "tasks") return lines;
   const costs = spending(notes.results,now);
-  return scope === "costs" ? costs : lines.concat(costs);
+  return scope === "costs" ? costs : lines.concat(await managerHints(db,owner),costs);
 }
 
 export async function insightRequest(db, owner, text, now, render) {

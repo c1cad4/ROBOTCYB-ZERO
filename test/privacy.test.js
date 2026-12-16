@@ -2892,3 +2892,97 @@ test("catalogue outages keep curated bee references separate from search",async 
   assert.match(await alternateCatalogue("beekeeping",false),/42188183/);
   assert.equal(await alternateCatalogue("solar",false),null);
 });
+
+test("shift preview, owner isolation, double click, stock, cash, farm and Excel",async t=>{
+  const f=fixture(t);
+  const say=async text=>(await f.sendMessage(11,text))[0].body;
+  const draft=await say("Сегодня собрал 17 яиц, израсходовал 3 кг корма, купил два мешка пшеницы за 2700.");
+  assert.match(draft.text,/Проверь смену/);
+  const cb=draft.reply_markup.inline_keyboard[0][0].callback_data;
+  const count=()=>f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND message_id<0").get().n;
+  assert.equal(count(),0);
+  await f.click(12,cb);
+  assert.equal(count(),0);
+  await f.click(11,cb);
+  await f.click(11,cb);
+  assert.equal(count(),4);
+  assert.match((await say("/farm")).text,/яйца — 17/);
+  assert.match((await say("/stock")).text,/корм · кг — -3/);
+  assert.match((await say("баланс")).text.replace(/\s/g,""),/2700/);
+  const excel=await say("/cashxlsx");
+  assert.match(excel.document.type,/spreadsheet/);
+  assert.match(await excel.document.text(),/2700.00/);
+});
+test("cancelled or ambiguous shifts never change the ledger",async t=>{
+  const f=fixture(t);
+  const [d]=await f.sendMessage(11,"Смена: собрал 5 яиц; списал 1,5 кг корма");
+  const [save,cancel]=d.body.reply_markup.inline_keyboard[0];
+  await f.click(11,cancel.callback_data);
+  await f.click(11,save.callback_data);
+  const [bad]=await f.sendMessage(11,"Смена: собрал 2 яйца, продал неизвестно сколько");
+  assert.match(bad.body.text,/Ничего не записал/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE message_id<0").get().n,0);
+});
+test("person, orders and debt timeline stay with the owner",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Контакт Иван: водитель из Пластуна");
+  await f.sendMessage(11,"Заказ Иван: 30 яиц за 600");
+  await f.sendMessage(11,"мне должны 300 Иван");
+  const [result]=await f.sendMessage(11,"Карточка Иван");
+  for(const re of [/водитель/,/30 яиц/,/300/])assert.match(result.body.text,re);
+  assert.doesNotMatch((await f.sendMessage(12,"Карточка Иван"))[0].body.text,/30 яиц|300|водитель из Пластуна/);
+  assert.match((await f.sendMessage(11,"Найди контакт водитель"))[0].body.text,/Иван/);
+});
+test("project tags, scenario, meter and stock alerts",async t=>{
+  const f=fixture(t);
+  const say=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await say("Доход 3000 яйца #Ферма");
+  await say("Расход 800 тара #Ферма");
+  await say("Доход 999 яйца #Ферма2");
+  assert.match((await say("Финансы проекта Ферма")).replace(/\s/g,""),/2200/);
+  assert.match(await say("Сценарий яиц: 15 яиц в день, 4 мешка по 1400, десяток 200, рост 15%"),/218,67/);
+  await say("Электричество 3,5 кВтч");
+  assert.match(await say("История Электричество"),/3,5 кВтч/);
+  await say("Приход 5 кг корм");
+  await say("Минимум 10 кг корм");
+  assert.match(await say("/manager"),/докупить 5/);
+  assert.match(await say("/insights"),/докупить 5/);
+});
+test("voice shift can be undone only by owner and leaves other stock alone",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Приход 10 кг корм");
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"file/input.ogg",file_size:4}}):new Response("test"));
+  f.env.AI={run:async()=>({text:"Сегодня собрал 12 яиц, израсходовал 2 кг корма."})};
+  const d=(await f.sendMessage(11,"",{voice:{file_id:"voice",duration:4}})).at(-1).body;
+  const card=(await f.click(11,d.reply_markup.inline_keyboard[0][0].callback_data)).at(-1).body;
+  const undo=card.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,undo);
+  assert.match((await f.sendMessage(11,"/stock"))[0].body.text,/корм · кг — 8/);
+  await f.click(11,undo);
+  assert.match((await f.sendMessage(11,"/stock"))[0].body.text,/корм · кг — 10/);
+  assert.doesNotMatch((await f.sendMessage(11,"/farm"))[0].body.text,/яйца — 12/);
+});
+test("resource sums and historical purchase comparison use confirmed records only",async t=>{
+  const f=fixture(t);
+  for(const s of ["Вода 20 л","Вода 2,5 л","Электричество 1 кВтч"])await f.sendMessage(11,s);
+  const [total]=await f.sendMessage(11,"Расход ресурсов");
+  assert.match(total.body.text,/22,5 л/);
+  for(const text of ["Купил 40 кг пшеницы за 1350 у Север, запиши","Купил 30 кг пшеницы за 900 у Юг, запиши"]){
+    const [draft]=await f.sendMessage(11,text);
+    const save=draft.body.reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith("saveitem:"));
+    if(save)await f.click(11,save.callback_data);
+  }
+  const [answer]=await f.sendMessage(11,"Где дешевле пшеница 40 кг?");
+  assert.match(answer.body.text.replace(/\s/g,""),/Юг.*1200.*Север.*1350/);
+});
+test("manager menu and contact directory respect chat ownership",async t=>{
+  const f=fixture(t);
+  const buttons=async data=>(await f.click(11,data)).at(-1).body.reply_markup.inline_keyboard.flat();
+  assert.ok((await buttons("hub:tools")).some(x=>x.callback_data==="mgr:main"));
+  assert.equal((await buttons("mgr:main")).length,4);
+  await f.sendMessage(11,"Сотрудник Вера: склад");
+  await f.sendMessage(11,"Клиент Дима: доставка");
+  assert.match((await f.sendMessage(11,"/crm"))[0].body.text,/Вера/);
+  assert.doesNotMatch((await f.sendMessage(11,"Мои клиенты"))[0].body.text,/Вера/);
+  assert.doesNotMatch((await f.sendMessage(12,"/crm"))[0].body.text,/Вера|Дима/);
+});

@@ -48,6 +48,7 @@ export async function hub(action, db, owner, render, now, language) {
   if (action === "tools") return render(titles[lang], [
     ...(lang==="ru"?[[button("Обзор дня","mind:review"),button("Планирование","mind:guide")],[button("Медиастудия","studio:guide")]]:[]),
     [button(({ru:"Личные дела",en:"Personal lists",zh:"个人事务"})[lang],"life:0")],
+    ...(lang==="ru"?[[button("Мои дела · люди и хозяйство","mgr:main")]]:[]),
     [button(l[4],"mode:list"),button(l[5],"help:ideas")],
     [button(l[6],"help:research"),button(l[7],"help:knowledge")],
     [button(l[8],"cyb:modes"),button(l[9],"personal:show")],
