@@ -87,6 +87,10 @@ const briefs = new Map([
 
 export async function writeDraft(env,id,now,kind,input,render,api,deliver){
   if(!input || input.length>12000) return render("Нужен текст до 12 000 символов.");
+  const brief=["пост","объявление"].includes(kind);
+  const facts=input.replace(/\s+(?:напиши|сделай|оформи) (?:в )?(?:одну строку|одной строкой|одну строчку|одной строке|кратко)(?: без рекламы)?[.!]?$/iu,"").trim();
+  if(brief && facts && facts!==input.trim() && facts.length<3500)
+    return render("Черновик · "+kind+"\n\n"+facts.replace(/\s+/gu," "));
   if(!env.AI) return render("Модель сейчас недоступна.");
   if(!await reserveChat(env.DB,id,now)) return render("Лимит ИИ-чата исчерпан. Попробуй позже.");
   const answer=await whileTyping(api,id,async()=>bounded(env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
@@ -94,6 +98,13 @@ export async function writeDraft(env,id,now,kind,input,render,api,deliver){
     max_tokens:950
   }))).catch(()=>null);
   const result=answer?.response?.trim();
+  if(brief && result){
+    const digits=s=>(s.match(/\d+(?:[,.]\d+)?/gu)??[]).map(n=>n.replace(",",".")).sort().join("|");
+    if(digits(input)!==digits(result.slice(0,3850))) {
+      console.warn("draft_number_mismatch");
+      return render(facts.length<=3500?"Черновик · "+kind+"\n\n"+facts+"\n\nСохранил исходный текст, поскольку в черновике изменились числа.":"В черновике изменились числа. Пришли короткий фрагмент для проверки.");
+    }
+  }
   if(deliver && result) return result.length>12000?render("Сократи тему презентации."):deliver(result);
   return render(result?"Черновик · "+kind+"\n\n"+result.slice(0,3850):"Модель не ответила. Повтори запрос позже.");
 }

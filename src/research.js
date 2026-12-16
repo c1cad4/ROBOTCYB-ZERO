@@ -50,6 +50,14 @@ export async function searchWikipedia(query,language){
   if(!/^[\p{L}\p{N}][\p{L}\p{N} -]{1,79}$/u.test(query)) return [];
   const title=query[0].toUpperCase()+query.slice(1);
   const url="https://"+(language==="ru"?"ru":"en")+".wikipedia.org/wiki/"+encodeURIComponent(title.replaceAll(" ","_"));
+  const summaryURL=url.replace("/wiki/","/api/rest_v1/page/summary/");
+  const summaryResponse=await fetch(summaryURL,{redirect:"error",signal:AbortSignal.timeout(2000)}).catch(()=>null);
+  if(summaryResponse?.ok && summaryResponse.headers.get("content-type")?.includes("json")){
+    const entry=await summaryResponse.json().catch(()=>null);
+    if(entry?.title?.toLowerCase()===title.toLowerCase()&&typeof entry.extract==="string"&&entry.extract.trim())
+      return [{title,url,summary:entry.extract.slice(0,400)}];
+  }
+  console.warn("search_api_fallback");
   const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(3000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"}});
   if(!response.ok||!response.headers.get("content-type")?.includes("text/html")) return [];
   const reader=response.body.getReader(),decoder=new TextDecoder();

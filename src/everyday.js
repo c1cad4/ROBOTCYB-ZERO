@@ -169,7 +169,7 @@ export function purchaseTotal(rows) {
 }
 
 export function noteText(message) {
-  const beginning = /^(?:запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(message);
+  const beginning = /^(?:(?:запиши|сохрани|создай|добавь)\s+(?:заметку|в заметки)|заметка(?=:)|запомни|\/remember(?:@\w+)?)[\s:]+(.+)$/isu.exec(message);
   if (beginning) return beginning[1].trim();
   const ending = /^(.+?)[.!?,;:\n]+\s*запомни(?:\s+(?:это|цену|покупку))?[.!]?$/isu.exec(message);
   return ending?.[1].trim() ?? "";
@@ -261,7 +261,7 @@ export function everydayStore(db) {
         ORDER BY created_at DESC LIMIT 50`, owner, now - 7 * dayMs).all()).results;
     },
     async search(owner, input) {
-      const words = [...new Set(input.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
+      const words = [...new Set(input.toLowerCase().replaceAll("ё","е").match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
         .filter((word) => !["что", "как", "где", "это", "мне", "найди", "сколько", "покажи", "унас", "стоит", "стоил", "стоила", "стоили", "стоило", "цена", "цену", "купили", "заплатили"].includes(word))
         .map(searchWord).slice(0, 8);
       if (!words.length) return [];
@@ -269,7 +269,7 @@ export function everydayStore(db) {
         WHERE owner_id = ? AND state = 'saved' AND kind IN ('note','document','journal') AND title NOT IN (?, ?, ?, ?, ?, 'Учёт RobotCYB', 'Мониторинг RobotCYB', 'Протокол RobotCYB', 'Условия поставщика RobotCYB', 'Операции RobotCYB')
         ORDER BY created_at DESC LIMIT 100`, owner, momentTitle, profileTitle, weeklyTitle, followupSenderTitle, oracleTitle).all()).results;
       return rows.map((row) => {
-        const source = (row.title + "\n" + row.content).toLowerCase();
+        const source = (row.title + "\n" + row.content).toLowerCase().replaceAll("ё","е");
         const matches = words.map((word) => source.indexOf(word)).filter((index) => index >= 0);
         const first = Math.max(0, Math.min(...matches) - row.title.length - 200);
         return { row, first, score: matches.length };

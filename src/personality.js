@@ -282,6 +282,7 @@ export async function weeklyStatus(db, owner, now, zone, render) {
     "Для вымышленной истории использую до 7 сообщений личного ИИ-чата за неделю. Отключение удаляет подборку."];
   if (p.weekly) {
     const format = time => new Intl.DateTimeFormat("ru-RU", {timeZone:zone, dateStyle:"short", timeStyle:"short"}).format(time);
+    lines.push(p.memoryPaused?"Память на паузе. Истории приостановлены.":"Ближайшее время по расписанию — "+format(nextWeekly(now,zone))+".");
     lines.push("Сообщений за неделю — " + (await store.snippets(owner,now)).length);
     lines.push(p.weeklyAccepted ? "Telegram принял выпуск " + format(p.weeklyAccepted) : "Подтверждённых отправок с начала учёта пока нет.");
     if (p.weeklySkipped > (p.weeklyAccepted || 0)) lines.push("Пропуск " + format(p.weeklySkipped) + " — нет материала.");

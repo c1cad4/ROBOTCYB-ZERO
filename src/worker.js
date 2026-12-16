@@ -646,7 +646,10 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         ? "Не удалось загрузить голосовое из Telegram. Запиши или отправь его ещё раз."
         : "I could not download the voice message from Telegram. Please send it again.");
     }
-    const transcript = await whileTyping(api, message.chat.id, () => transcribeVoice(env.AI, buffer));
+    const transcript = await whileTyping(api, message.chat.id, () => transcribeVoice(env.AI, buffer)).catch(()=>{
+      console.warn("voice_transcription_failed");
+      return null;
+    });
     if (!transcript) return render(t === copy.ru
       ? "Не получилось разобрать речь. Попробуй короткую запись без фонового шума или отправь текст."
       : "I could not transcribe that audio. Try a short recording or send text.");
@@ -886,7 +889,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
           return render("Око Вероятности",[[{text:"👁 Открыть Око",web_app:{url:env.ORACLE_URL}}]]);
         }
         if (env.AI) await dialogs.ensureFirst(message.from.id, t.chatTitle, now);
-        return render(t.hello, [[button(t.tryStart, "help:try")]]);
+        if(profile.language==="zh") return render("我是 RobotCYB。可以聊天、记录任务或设置提醒。",[[button("试试","help:try")]]);
+        const greeting=profile.language==="en"?copy.en:copy.ru;
+        return render(greeting.hello, [[button(greeting.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
         return showHome(env.DB, dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
@@ -1034,7 +1039,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     return;
   }
 
-  const t = /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
+  const t = /[а-яё]/iu.test(message.text??message.caption??"") || /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
   if (!query && /^\/admin(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text ?? "")) {
     if (message.forward_origin || message.forward_date || String(user.id) !== env.ROBOTCYB_OWNER_ID) {
       return api("sendMessage", { chat_id: user.id, text: "Команда доступна владельцу." });
@@ -1203,6 +1208,8 @@ export default {
   },
   scheduled(event, env, ctx) {
     const now = event.scheduledTime;
+    const lag = Date.now()-now;
+    if(lag>60000 && lag<3600000) console.warn("scheduler_lag",{delay_ms:lag});
     const jobs = [];
     function track(name, task) {
       const start = Date.now();

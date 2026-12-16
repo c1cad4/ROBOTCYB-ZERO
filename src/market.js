@@ -100,8 +100,8 @@ export async function solanaPool(address) {
   return { pool, fetchedAt, stale };
 }
 
-async function dexPool(address, mint) {
-  const part = address ? "latest/dex/pairs/solana/" + address : "token-pairs/v1/solana/" + mint;
+async function dexPool(address, mint, alternate=false) {
+  const part = alternate ? "latest/dex/tokens/"+mint : address ? "latest/dex/pairs/solana/" + address : "token-pairs/v1/solana/" + mint;
   const { payload, fetchedAt, stale } = await data("https://api.dexscreener.com/" + part);
   const pairs = (Array.isArray(payload) ? payload : payload.pairs ?? []).filter((pair) =>
     pair.chainId === "solana" && solanaAddress.test(pair.pairAddress ?? "")
@@ -128,7 +128,12 @@ async function displayedPool(address, token) {
   try {
     return await (token ? projectPool(token) : solanaPool(address));
   } catch {
-    return dexPool(address ?? token.pool, token?.mint);
+    try { return await dexPool(address ?? token?.pool, token?.mint); }
+    catch(error){
+      if(!token?.mint) throw error;
+      console.warn("market_primary_sources_unavailable");
+      return dexPool(token.pool,token.mint,true);
+    }
   }
 }
 

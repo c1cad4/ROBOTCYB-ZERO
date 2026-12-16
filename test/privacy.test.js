@@ -2797,3 +2797,22 @@ test("invoice photo produces numeric XLSX and compares only private saved prices
   price="?";
   assert.match((await send()).text,/Проверь накладную/);
 });
+
+test("Russian note command saves after confirmation and finds ё as е",async t=>{
+  const f=fixture(t);
+  const [draft]=await f.sendMessage(11,"Запиши заметку: проверка Сосна 916, овёс 30 рублей за кг");
+  const save=draft.body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(save,/^saveitem/);
+  await f.click(11,save);
+  assert.match((await f.sendMessage(11,"По моим записям, сколько стоит овес Сосна 916?"))[0].body.text,/30 рублей/);
+  assert.doesNotMatch((await f.sendMessage(12,"/ask овес"))[0].body.text,/30 рублей/);
+});
+test("short post retains numeric facts and rejects fabricated numbers",async t=>{
+  const f=fixture(t);
+  f.env.AI={run:async()=>({response:"Уже продано 99 яиц"})};
+  for(const s of ["Пост: На ферме собрали 15 яиц. Напиши одну строку без рекламы.","Пост: Собрано 15 яиц."]){
+    const text=(await f.sendMessage(11,s))[0].body.text;
+    assert.match(text,/15 яиц/);
+    assert.doesNotMatch(text,/продано|99|Напиши/);
+  }
+});
