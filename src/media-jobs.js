@@ -69,11 +69,11 @@ export function mediaJobs(db) {
         WHERE owner_id = ? AND message_id = ? AND state = 'running' AND lease_until = ?`,
       state, job.owner_id, job.message_id, job.lease_until).run();
     },
-    retry(job, now) {
+    retry(job, now, retryAfter) {
       if (job.attempts >= maxAttempts) return this.finish(job, "failed");
       return q(`UPDATE media_jobs SET state = 'pending', ready_at = ?, lease_until = NULL
         WHERE owner_id = ? AND message_id = ? AND state = 'running' AND lease_until = ?`,
-      now + job.attempts * 60_000, job.owner_id, job.message_id, job.lease_until).run();
+      now + Math.max(job.attempts * 60_000, Number.isSafeInteger(retryAfter) && retryAfter <= 86400 ? retryAfter * 1000 : 0), job.owner_id, job.message_id, job.lease_until).run();
     },
     async sweep(now) {
       await db.batch([

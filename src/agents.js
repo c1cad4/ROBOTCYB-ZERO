@@ -36,8 +36,10 @@ async function read(db,owner,title,limit){
 }
 async function scan(db,owner,now,zone,types){
   const items=[], issues=[],buy=[];
-  const push=(id,text,button)=>items.push({id,text,button});
+  let rank;
+  const push=(id,text,button)=>items.push({id,text,button,rank:rank++});
   for(const type of types){
+    rank=0;
     try{
       if(type==="work"){
         const {results}=await db.prepare(`SELECT id,content,due_at FROM everyday_items WHERE owner_id=? AND kind='reminder'
@@ -45,6 +47,7 @@ async function scan(db,owner,now,zone,types){
         for(const row of results.slice(0,10))push(row.id,"Нет отметки об ответе · "+stamp(row.due_at,zone)+" · "+row.content.replace(/^.*Обещание собеседника: /u,"").slice(0,110),
           {text:"Подготовить сообщение",callback_data:"watchdraft:"+row.id});
         if(results.length>10)issues.push("Показаны первые 10 ожиданий. /waiting");
+        rank=0;
         const meetings=await read(db,owner,meetingTitle,100);
         if(meetings.length>100)issues.push("Проверены последние 100 протоколов.");
         const tasks=[];
@@ -56,13 +59,15 @@ async function scan(db,owner,now,zone,types){
             tasks.push({id:row.id,index,at:p.due,text:(blocked(m.parts,p)?"Ждёт предыдущего шага":p.due<=now?"Срок прошёл":"В ближайшие сутки")+" · "+stamp(p.due,zone)+" · "+m.name+" · "+p.text.slice(0,100)});
           }
         }
+        if(tasks.length>10)issues.push("Показаны ближайшие 10 задач проектов.");
         for(const p of tasks.sort((a,b)=>a.at-b.at).slice(0,10))push(p.id+":"+p.index,p.text,{text:"Открыть проект",callback_data:"sec:open:"+p.id});
       }
       if(type==="sales"){
         const {results}=await db.prepare(`SELECT id,content FROM everyday_items WHERE owner_id=? AND kind='note' AND title='Операции RobotCYB'
           AND state='saved' AND CASE WHEN json_valid(content) THEN json_extract(content,'$.type')='order' AND json_extract(content,'$.done') AND NOT json_extract(content,'$.paid') END
-          ORDER BY created_at LIMIT 10`).bind(owner).all();
-        for(const row of results){
+          ORDER BY created_at,id LIMIT 11`).bind(owner).all();
+        if(results.length>10)issues.push("Показаны первые 10 неоплаченных заказов.");
+        for(const row of results.slice(0,10)){
           const e=parse(row);
           push(row.id,"Заказ выдан, оплата не отмечена · "+e.customer+" · "+e.description.slice(0,60)+" · "+money(e.value),
             {text:"Проверить заказ",callback_data:"ops:open:"+row.id});
@@ -87,6 +92,7 @@ async function scan(db,owner,now,zone,types){
           if(g.balance<0)push(key,"Проверь учёт · "+key+" · остаток "+qty(g.balance)+". /stock");
           else if(g.balance<g.min)buy.push({key,...g});
         }
+        rank=0;
         for(const g of buy.slice(0,12))push(g.key,g.label+" · осталось "+qty(g.balance)+" "+g.unit+" · до минимума нужно "+qty(g.min-g.balance)+" "+g.unit,
           btn("Список закупки","buy"));
         if(buy.length>12)issues.push("Первые 12 позиций. Полный обзор — /stock.");
@@ -95,10 +101,12 @@ async function scan(db,owner,now,zone,types){
       if(type==="cash"){
         const budget=await budgetNotice(db,owner,now);
         if(/позже|слишком много|приостановлен/iu.test(budget))issues.push("Бюджет не удалось проверить. /budget");
-        else if(/перерасход|исчерпан|80%|превысят/iu.test(budget))push("cash",budget.trim().split("\n").filter(l=>!/В среднем/u.test(l)).join("\n")+"\n/budget");
+        else if(/перерасход|исчерпан|80%|превысят/iu.test(budget))push("cash",budget.trim().replace(/ В среднем[^\n]*/u,"")+"\n/budget");
       }
     }catch{ issues.push("Не удалось проверить раздел «"+names[type]+"»."); }
   }
+  // Interleave categories so large sections cannot monopolise the summary.
+  items.sort((a,b)=>a.rank-b.rank);
   return {items,issues,buy};
 }
 function report(items,issues,heading){
@@ -207,6 +215,8 @@ export async function agentAction(env,owner,action,now,render,generate){
   if(profile.memoryPaused)return render("Память на паузе. Настройки — /profile.",[home]);
   if(action==="sources")return sourceStatus(db,owner,render);
   if(action==="buy")return purchaseDraft(db,owner,now,zone,render);
+  const page=/^page:(scan|work|sales|stock|cash):(\d{1,4})$/u.exec(action);
+  if(page)action=page[1];
   if(action==="scan"||action==="ai"||all.includes(action)){
     const types=all.includes(action)?[action]:all;
     const {items,issues}=await scan(db,owner,now,zone,types);
@@ -226,7 +236,17 @@ export async function agentAction(env,owner,action,now,render,generate){
         heading="ИИ рекомендует начать с первых "+top.length+" · факты из записей";
       }catch{heading="ИИ не составил план. Показываю проверенные записи.";}
     }
-    const card=report(items,issues,heading);
+    const offset=Math.min(Number(page?.[2]??0),Math.max(0,Math.ceil(items.length/8)-1))*8;
+    const card=report(items.slice(offset,offset+8),issues,heading);
+    if(items.length>8){
+      if(action==="ai")card.buttons.push([btn("Все сигналы","scan")]);
+      else {
+        card.text+="\n\nСтраница "+(offset/8+1)+" из "+Math.ceil(items.length/8);
+        const link=n=>"page:"+action+":"+n;
+        card.buttons.push([...(offset?[btn("Назад",link(offset/8-1))]:[]),
+          ...(offset+8<items.length?[btn("Дальше",link(offset/8+1))]:[])]);
+      }
+    }
     return render(card.text,[...card.buttons,[btn("Поручения","work"),btn("Остатки","stock")],[btn("Заказы","sales"),btn("Бюджет","cash")],home]);
   }
   return configure(db,owner,now,zone,profile,action,render);

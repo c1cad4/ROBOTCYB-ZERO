@@ -298,10 +298,14 @@ export function everydayStore(db) {
       return q(`SELECT id, content, due_at FROM everyday_items
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved' AND due_at > ?`, owner, id, now).first();
     },
-    async due(now) {
+    async due(now, allowed) {
+      // Filter before LIMIT so former pilot owners cannot block active reminders.
+      const pilot=Array.isArray(allowed);
+      const filter=pilot?"AND owner_id IN (SELECT value FROM json_each(?))":"";
       return (await q(`SELECT id, owner_id, title, content, repeats_left, timezone FROM everyday_items WHERE kind = 'reminder'
         AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
-        ORDER BY due_at LIMIT 20`, now, now).all()).results;
+        ${filter} ORDER BY due_at,id LIMIT 20`, now, now,
+        ...(pilot?[JSON.stringify(allowed.filter(id=>/^[1-9]\d*$/u.test(id)))]:[])).all()).results;
     },
     async claim(id, now) {
       const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved' AND due_at <= ?

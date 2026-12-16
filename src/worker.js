@@ -1085,7 +1085,7 @@ async function deliverReminders(env, now) {
   const items = everydayStore(env.DB);
   const allowed = privateAccess(env);
   const send = telegram(env.TELEGRAM_BOT_TOKEN);
-  const due = await items.due(now);
+  const due = await items.due(now, allowed);
   await Promise.allSettled(due.map(async (item) => {
     if (!allowed.includes(String(item.owner_id)) || !await items.claim(item.id, now)) return;
     try {
@@ -1141,7 +1141,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
     const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
     if (result?.mediaFailed) outcome = "failed";
     await jobs.finish(job, outcome);
-  } catch {
+  } catch (error) {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {
       const ru = /^ru(?:-|$)/iu.test(JSON.parse(job.payload).from.language_code ?? "ru");
@@ -1151,7 +1151,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
           "I could not process the file. Try sending it again.",
       }).catch(() => {});
     }
-    await jobs.retry(job, clock());
+    await jobs.retry(job, clock(), error?.retryAfter);
   }
   console.info("media_job", {
     kind: job.kind, outcome, attempts: job.attempts,

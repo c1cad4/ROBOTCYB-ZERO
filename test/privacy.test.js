@@ -3213,3 +3213,46 @@ test("bounded agent batches drain 12 owners with isolated stock alerts",async t=
   assert.equal(new Set(f.calls.map(b=>b.chat_id)).size,12);
   for(const b of f.calls)assert.ok(b.text.includes("нужно "+b.chat_id+" кг"));
 });
+test("media respects Telegram retry_after without blocking other owners",async t=>{
+  const f=fixture(t), jobs=mediaJobs(f.env.DB);
+  const m=f.message(11,"",{voice:{file_id:"voice"}});
+  await jobs.enqueue(m,"voice",f.time);
+  const j=await jobs.claim(11,m.message_id,f.time);
+  await jobs.retry(j,f.time,180);
+  await jobs.enqueue(f.message(12,"",{document:{file_id:"file"}}),"document",f.time);
+  assert.deepEqual((await jobs.ready(f.time+179999)).map(r=>r.owner_id),[12]);
+  assert.ok(await jobs.claim(11,m.message_id,f.time+180000));
+});
+test("budget alert retains remaining money without a changing daily rate",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Бюджет на месяц 1000");
+  await f.send("Расход 850 корм");
+  const card=await f.send("Проверь мои дела");
+  assert.match(card.text,/Осталось — 150/);
+  assert.doesNotMatch(card.text,/В среднем/);
+});
+test("many shortages never hide an unpaid order, remaining alerts can be paged",async t=>{
+  const f=await agentsFixture(t);
+  for(let i=1;i<=12;i++)await f.send("Минимум "+i+" кг корм"+i);
+  const order=await f.send("Заказ Север: 30 яиц за 600");
+  await f.click(11,f.button(order,/Выдан/));
+  const card=await f.send("Проверь мои дела");
+  assert.match(card.text,/Север/);
+  const page=f.button(card,/Дальше/);
+  const next=(await f.click(11,page)).at(-1).body;
+  assert.equal(new Set((card.text+next.text).match(/корм\d+/gu)).size,12);
+  assert.doesNotMatch((await f.click(12,page)).at(-1).body.text,/корм|Север/);
+});
+test("former pilot owners cannot starve the next eligible reminder",async t=>{
+  const f=fixture(t),sent=[];
+  const insert=f.sqlite.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES (?,?,1,'reminder','Напоминание',?,'saved',?,?)");
+  for(let i=0;i<20;i++)insert.run("old"+i,200+i,"private",f.time-10000,f.time-1000);
+  insert.run("active",11,"насос",f.time-10000,f.time);
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{sent.push(JSON.parse(opts.body));return Response.json({ok:true});});
+  let pending;
+  worker.scheduled({cron:"* * * * *",scheduledTime:f.time},f.env,{waitUntil(task){pending=task;}});
+  await pending;
+  assert.deepEqual(sent.map(b=>b.chat_id),[11]);
+  assert.match(sent[0].text,/насос/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder' AND state='saved' AND lease_until IS NULL").get().n,20);
+});
