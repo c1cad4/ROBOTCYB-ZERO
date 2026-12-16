@@ -106,3 +106,35 @@ export async function books(topic){
     d.title.slice(0,190),[d.author_name?.[0]?.slice(0,80),Number.isInteger(d.first_publish_year)?d.first_publish_year:null].filter(Boolean).join(" · "),
     "https://openlibrary.org"+d.key].filter(Boolean).join("\n"));
 }
+
+// Called only for explicit, validated public catalogue searches.
+export async function alternateCatalogue(topic, isBook) {
+  const url = new URL(isBook ? "https://www.googleapis.com/books/v1/volumes"
+    : "https://www.ebi.ac.uk/europepmc/webservices/rest/search");
+  url.search = new URLSearchParams(isBook ? {q:topic,maxResults:"5",printType:"books"}
+    : {query:topic,format:"json",pageSize:"5"});
+  try {
+    const res = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(3500)});
+    if (res.ok) {
+      const body=await res.json();
+      const rows=isBook ? body.items : body.resultList?.result;
+      const results=[];
+      for(const row of Array.isArray(rows)?rows:[]){
+        const title=isBook ? row?.volumeInfo?.title : row?.title;
+        if(typeof title!=="string"||!title.trim()) continue;
+        const id=isBook ? row.id : row.pmid;
+        if(typeof id!=="string"||!(isBook?/^[\w-]{4,32}$/u:/^\d{1,10}$/u).test(id)) continue;
+        const link=isBook?"https://books.google.com/books?id="+id:"https://pubmed.ncbi.nlm.nih.gov/"+id+"/";
+        results.push(title.replace(/<[^>]*>/gu,"").slice(0,170)+"\n"+link);
+        if(results.length===3) break;
+      }
+      if(results.length) return [isBook?"Книги · Google Books":"Публикации · Europe PMC",...results].join("\n\n");
+    }
+  } catch { /* Continue with explicitly labelled offline suggestions. */ }
+  if(/^(?:пчеловодство|пасека|пч[её]лы|beekeeping|honey bees?)$/iu.test(topic)){
+    return "Не получил результаты поиска. Из сохранённой подборки по пчеловодству · на английском\n\n"+
+      (isBook?"Л. Лангстрот · Улей и медоносная пчела (историческое издание)\nhttps://www.gutenberg.org/ebooks/24583":
+        "Исследование рисков применения акарицидов против Varroa destructor\nhttps://pubmed.ncbi.nlm.nih.gov/42188183/");
+  }
+  return null;
+}

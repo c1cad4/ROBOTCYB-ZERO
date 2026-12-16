@@ -2,7 +2,7 @@ import { slides, word } from "./office.js";
 import { bounded } from "./deadline.js";
 import { reserveChat } from "./growth.js";
 import { personalityStore, whileTyping } from "./personality.js";
-import { books, papers, searchWikipedia } from "./research.js";
+import { alternateCatalogue, books, papers, searchWikipedia } from "./research.js";
 import { internetReply } from "./internet.js";
 import { marketReply } from "./market.js";
 
@@ -16,8 +16,8 @@ export const mediaGuide = [
   "«Разбери накладную» на фото или файле — Excel с суммами. Для сравнения сначала сохрани прайс в рублях, например «Овёс;кг;30».",
   "Студия · «Пост: …», «Сценарий: …», «Объявление: …», «Презентация: …». Текст можно забрать ответом /txt.",
   "Ответь на текст «В Word» или «В PowerPoint». Для новой презентации напиши «Сделай презентацию: тема».",
-  "Аудиофайл до 4 МБ · расшифровка без выполнения команд. /papers тема · поиск публикаций через Crossref. Только публичные темы.",
-  "Книги · /books тема — поиск в Open Library. Указывай только публичные темы.",
+  "Аудиофайл до 4 МБ · расшифровка без выполнения команд. /papers тема · поиск публикаций через Crossref и Europe PMC. Только публичные темы.",
+  "Книги · /books тема — поиск в Open Library и Google Books. Указывай только публичные темы.",
   "Поиск · /sources пчеловодство — тема уйдёт в Википедию и Google Новости. Указывай только публичные темы.",
   "Следи за новостями: пчеловодство — ежечасная проверка Google Новостей. Остановить — /watches.",
   "Рынок · /markets — оба проекта, BTC и SOL. /markets week — цены проектов за 7 дней. Лента · /feed."
@@ -145,6 +145,7 @@ export async function mediaStudio(message,text,env,now,render,api){
     const topic=library[1]?.trim();
     if(!topic||!/^[\p{L}\p{N} .,-]{2,80}$/u.test(topic)||/\d{6}|парол|секрет|токен доступа/iu.test(topic)) return render("Укажи публичную тему для Open Library. Например, /books пчеловодство");
     const docs=await books(topic).catch(()=>null);
+    if(!docs?.length){ const backup=await alternateCatalogue(topic,true); if(backup) return render(backup); }
     if(!docs?.length) return render(docs?"Книг по этой теме не нашёл.":"Open Library сейчас недоступна.",[[{text:"Искать книги",url:"https://openlibrary.org/search?q="+encodeURIComponent(topic)}]]);
     return render(["Книги · Open Library",...docs].join("\n\n"));
   }
@@ -153,6 +154,7 @@ export async function mediaStudio(message,text,env,now,render,api){
     const topic=article[1]?.trim();
     if(!topic||!/^[\p{L}\p{N} .,-]{2,80}$/u.test(topic)||/\d{6}|парол|секрет|токен доступа/iu.test(topic)) return render("Укажи публичную тему для Crossref. Пример — /papers пчеловодство");
     const docs=await papers(topic).catch(()=>null);
+    if(!docs?.length){ const backup=await alternateCatalogue(topic,false); if(backup) return render(backup); }
     if(!docs?.length) return render((docs?"Публикаций не нашёл.":"Crossref сейчас недоступен.")+"\nhttps://search.crossref.org/?q="+encodeURIComponent(topic));
     return render(["Публикации · Crossref",...docs].join("\n\n"));
   }

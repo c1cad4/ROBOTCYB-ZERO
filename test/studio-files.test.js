@@ -45,3 +45,27 @@ test("DEX rate limits pause alternate endpoints and both projects",async t=>{
   await marketReply("Наши токены",{});
   assert.equal(dex,first);
 });
+test("50 simultaneous requests share one successful market read per mint",async t=>{
+  const {marketReply}=await import("../src/market.js?burst");
+  let reads=0;
+  t.mock.method(globalThis,"fetch",async raw=>{
+    reads++;
+    await new Promise(resolve=>setTimeout(resolve,10));
+    const pool={attributes:{address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",reserve_in_usd:"55"},
+      relationships:{base_token:{data:{id:"solana_"+(String(raw).includes("/tokens/")?"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump":"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump")}}}};
+    return Response.json({data:String(raw).includes("/tokens/")?[pool]:pool});
+  });
+  const cards=await Promise.all(Array.from({length:50},()=>marketReply("Наши токены",{})));
+  assert.equal(reads,2);
+  assert.equal(new Set(cards).size,1);
+  assert.equal(cards[0].split("Ликвидность пула: 55").length,3);
+});
+test("backup book catalogue permits only volume IDs",async t=>{
+  const {alternateCatalogue}=await import("../src/research.js");
+  t.mock.method(globalThis,"fetch",async()=>Response.json({items:[
+    {id:"test123",volumeInfo:{title:"Test"}},
+    {id:"https://bad.example",volumeInfo:{title:"bad"}}]}));
+  const result=await alternateCatalogue("solar",true);
+  assert.match(result,/books.google.com\/books\?id=test123/);
+  assert.doesNotMatch(result,/bad/);
+});

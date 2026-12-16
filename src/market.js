@@ -90,9 +90,26 @@ async function marketSnapshot(key, headers) {
   }
 }
 
-function data(key, headers = {}) {
-  // A Worker request must own its network I/O; cache completed snapshots only.
-  return marketSnapshot(key, headers);
+// Keep request-owned I/O separate. Waiters read only completed JSON snapshots.
+const activeReads = new Map();
+async function data(key, headers = {}) {
+  const started = Date.now();
+  let interval = 25;
+  while (activeReads.get(key) > Date.now()) {
+    if (Date.now() - started >= 7000) throw Error("Market read busy");
+    await new Promise(resolve => setTimeout(resolve, interval));
+    interval = Math.min(interval * 2, 400);
+  }
+  const entry = cache.get(key);
+  if (entry?.snapshot && Date.now() - entry.snapshot.fetchedAt < freshMs) return entry.snapshot;
+  if (entry?.retryAt > Date.now()) return marketSnapshot(key, headers);
+  const deadline = Date.now() + 8000;
+  activeReads.set(key, deadline);
+  try {
+    return await marketSnapshot(key, headers);
+  } finally {
+    if (activeReads.get(key) === deadline) activeReads.delete(key);
+  }
 }
 
 export function poolAddress(source) {

@@ -2865,3 +2865,30 @@ test("reference price excludes stale quotes",async t=>{
   });
   assert.equal((await marketReply("Наши токены",{})).split("Справочная цена").length,2);
 });
+test("32 concurrent private catalogue replies keep their own topic and chat",async t=>{
+  const {env}=fixture(t);
+  env.PILOT_USER_IDS=Array.from({length:32},(_,i)=>i+100).join(",");
+  t.mock.method(globalThis,"fetch",async raw=>{
+    const url=new URL(raw);
+    if(url.hostname==="api.crossref.org") return new Response(null,{status:503});
+    assert.equal(url.hostname,"www.ebi.ac.uk");
+    const title=url.searchParams.get("query");
+    await new Promise(resolve=>setTimeout(resolve,Number(title.slice(-2))%7));
+    return Response.json({resultList:{result:[{title,pmid:"1234567"}]}});
+  });
+  await Promise.all(Array.from({length:32},async(_,i)=>{
+    const id=100+i, topic="test "+id, out=[];
+    await handleUpdate({message:{message_id:id,chat:{type:"private",id},from:{id,language_code:"ru"},text:"/papers "+topic}},env,
+      async(method,body)=>{if(method==="sendMessage")out.push(body)},Date.UTC(2026,11,11));
+    assert.equal(out.length,1);
+    assert.equal(out[0].chat_id,id);
+    assert.equal(out[0].text.split("\n\n")[1]?.split("\n")[0],topic);
+  }));
+});
+test("catalogue outages keep curated bee references separate from search",async t=>{
+  const {alternateCatalogue}=await import("../src/research.js");
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:429}));
+  assert.match(await alternateCatalogue("пчеловодство",true),/подборки.*\n+.*\nhttps:\/\/www.gutenberg/);
+  assert.match(await alternateCatalogue("beekeeping",false),/42188183/);
+  assert.equal(await alternateCatalogue("solar",false),null);
+});
