@@ -1,3 +1,4 @@
+import {styleChoice} from "./intent-pack.js";
 import {draftKind} from "./brief-actions.js";
 import { stockQuestion } from "./analytics.js";
 import {chatCompletion} from "./chat-provider.js";
@@ -568,6 +569,15 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const question = !message.forward_origin && (message.text ?? "").trim();
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
+  }
+  if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
+    const style=styleChoice(question);
+    if(style){
+      await personalityStore(env.DB).set(message.from.id,"style",style[0],now);
+      return render("Стиль общения — "+style[1]+".");
+    }
+    const recall=/^вспомни (?:про |о )?(.{2,120}?)[.!?]*$/iu.exec(question);
+    if(recall)return answerFromNotes(env,message.from.id,recall[1],render,now);
   }
   if(question && await compass(env.DB,message.from.id,question,now,render)!==false)return;
   if(question && await stockQuestion(env.DB,message.from.id,question,now,render,message.reply_to_message)!==false)return;

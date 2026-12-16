@@ -1,3 +1,4 @@
+import {multiList} from "./intent-pack.js";
 import { personalList } from "./life.js";
 import { actionable, blocked, changeMeeting, deadlines, meetingTitle as title, projectReport, stamp } from "./project-clock.js";
 import { personalityStore } from "./personality.js";
@@ -95,7 +96,7 @@ export async function secretary(db,message,text,now,render) {
     return render(lines.join("\n"),rows);
   }
   const match=/^(?:\/meeting|разбери (?:переговоры|переписку|договорённости)|проект[ \t]+([^:\n]{1,48}))(?:(?:[ \t]*:|\n)[ \t]*([\s\S]+))?$/iu.exec(text);
-  const personal=personalList(text);
+  const personal=personalList(text)??(!message.reply_to_message?multiList(text):null);
   if (!match && !personal) return false;
   const reply=message.reply_to_message;
   const source=(personal?.source || match?.[2] || (reply?.chat?.id===owner && (reply.text || reply.caption)) || "").trim();
@@ -110,7 +111,7 @@ export async function secretary(db,message,text,now,render) {
   if (problem) return render(problem);
   const row=await everydayStore(db).draft(owner,message.message_id,"note",title,JSON.stringify({version:1,name,zone,...(personal?{personalList:true,shopping:personal.shopping}:{}),key:name.toLowerCase(),parts}),now);
   if (row.title!==title || row.state!=="draft") return render("Проверь сохранённые протоколы в /projects.");
-  return preview(row,render);
+  return preview(row,render,personal?.multi && parts.some(p=>!p.due)?"Пункты без точного времени останутся в списке без уведомлений.":undefined);
 }
 
 export async function secretaryAction(db,owner,data,now,render) {

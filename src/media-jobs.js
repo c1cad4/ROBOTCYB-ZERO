@@ -110,7 +110,7 @@ export function voiceRequest(message) {
   const prior=message.reply_to_message;
   if(!message.forward_origin&&!message.forward_date&&!message.document&&!message.photo&&!message.voice&&
      prior?.chat?.id===message.from?.id&&message.chat?.id===message.from?.id&&imageDocument(prior?.document)&&
-     /^(?:что на|что изображено|что здесь|что тут|что это|кто это|кто на|какая порода|какого цвета|видно ли|есть ли|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
+     /^(?:посчитай предметы|проверь ценник|сделай мем|пост по фото|что на|что изображено|что здесь|что тут|что это|кто это|кто на|какая порода|какого цвета|видно ли|есть ли|опиши|сколько|какой|какая|какие|покажи|прочитай|улучши|измени|переведи|разбери|таблица|распознай)(?:\s|$|[?!])/iu.test(message.text?.trim()??"")){
     const {reply_to_message,text,...rest}=message;
     return {...rest,document:prior.document,caption:text.trim()};
   }
