@@ -1,3 +1,4 @@
+import {council} from "./council.js";
 import {socialCommand,groupTone} from "./social.js";
 import {agreements} from "./brief-actions.js";
 import { chatCompletion } from "./chat-provider.js";
@@ -39,6 +40,7 @@ export async function sharedChat(update, env, api, allowed, now=Date.now()) {
   const mention = (message.entities ?? message.caption_entities ?? []).find((entity) =>
     entity.type === "mention" && (message.text ?? message.caption ?? "").slice(entity.offset, entity.offset + entity.length).toLowerCase() === "@" + username.toLowerCase());
   const sender = guest ? (message.guest_bot_caller_user ?? message.from) : message.from;
+  if (!guest && group && await council(message,env,api,username,allowed,now))return;
   if (sender?.is_bot || !allowed.includes(String(sender?.id))) return;
   if (!guest && !group) return;
   if (!guest && group && await socialCommand(message,env,api,username,now)) return;

@@ -1,3 +1,4 @@
+import {expireCouncils} from "./council.js";
 import {deliverSocial} from "./social.js";
 import {seven} from "./seven.js";
 import {six} from "./six.js";
@@ -196,6 +197,7 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
+    if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && method==='getChatAdministrators')return data.result;
     if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
@@ -1291,6 +1293,7 @@ export default {
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
+      track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
       track("agents",deliverAgents(env.DB,now,api,access));
       track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));
