@@ -1,3 +1,4 @@
+import {seven} from "./seven.js";
 import {six} from "./six.js";
 import {reader} from "./reader.js";
 import {projectMemory} from "./project-memory.js";
@@ -589,6 +590,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   }
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
     if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
+    if(await seven(env.DB,message.from.id,question,now,render)!==false)return;
     if(await six(env.DB,message.from.id,question,now,render)!==false)return;
     const style=styleChoice(question);
     if(style){
