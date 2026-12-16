@@ -1,3 +1,4 @@
+import { family, familyMessage } from "./family.js";
 import { manager, managerAction } from "./manager.js";
 import { invoiceRequest, invoicePrompt, invoice } from "./invoice.js";
 import { mediaStudio, mediaGuide, writeDraft } from "./media-studio.js";
@@ -273,6 +274,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   // Never dereference a missing message, leak data into inline messages or throw 503.
   if (!query.message?.chat || !Number.isSafeInteger(query.message?.message_id)) return;
   const render = makeView(api, query.message.chat.id, query.message.message_id);
+  if(query.data?.startsWith("fam:"))return family(env.DB,query.from.id,query.data.slice(4),now,render,query.message.message_id);
   if(query.data?.startsWith("mgr:") && query.message.chat.type==="private" && query.message.chat.id===query.from.id) return managerAction(env.DB,query.from.id,query.data,now,render);
   if (/^(?:people:(?:due|\d{1,3})|(?:contact|unterm):[a-f0-9-]{36})$/u.test(query.data)) return contactAction(env.DB,query.from.id,query.data,now,render);
   if(query.data==="studio:guide") return render(mediaGuide);
@@ -570,6 +572,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
+  if (question && await familyMessage(env.DB,message,question,now,render)!==false) return;
   if (question && await manager(env.DB,message,question,now,render,api)!==false) return;
   if (question && await mediaStudio(message,question,env,now,render,api)!==false) return;
   if (question && await scheduleRequest(env.DB,message.from.id,question,now,render)!==false) return;

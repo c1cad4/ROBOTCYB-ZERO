@@ -2986,3 +2986,65 @@ test("manager menu and contact directory respect chat ownership",async t=>{
   assert.doesNotMatch((await f.sendMessage(11,"Мои клиенты"))[0].body.text,/Вера/);
   assert.doesNotMatch((await f.sendMessage(12,"/crm"))[0].body.text,/Вера|Дима/);
 });
+
+async function familyFixture(t){
+  const f=fixture(t);
+  const send=async(id,s)=>(await f.sendMessage(id,s)).at(-1).body;
+  const click=async(id,s)=>(await f.click(id,s)).at(-1).body;
+  const action=(card,name)=>card.reply_markup.inline_keyboard.flat().find(b=>b.text.includes(name)).callback_data;
+  const card=await send(11,"Общий список: купить овёс; проверить насос");
+  const link="/start "+card.text.split("start=")[1].split("\n")[0];
+  const open=action(card,"Обновить");
+  const guest=await send(12,link);
+  assert.doesNotMatch(guest.text,/овёс/);
+  const join=action(guest,"Запросить");
+  assert.doesNotMatch((await click(12,join)).text,/овёс/);
+  const pending=await click(11,open);
+  const allow=action(pending,"Разрешить");
+  assert.doesNotMatch((await click(12,allow)).text,/овёс/);
+  const approved=await click(11,allow);
+  return {f,send,click,action,approved,open,link,join,allow};
+}
+test("shared family tasks require owner approval and reject stale grants",async t=>{
+  const {send,click,action,approved,open,link,join,allow}=await familyFixture(t);
+  const guest=await click(12,open);
+  assert.match(guest.text,/овёс/);
+  const done=action(guest,"Готово №1");
+  await click(12,done);
+  await click(12,done);
+  const updated=await click(11,open);
+  assert.match(updated.text,/1 из 2/);
+  await click(11,action(updated,"Вернуть"));
+  assert.match((await click(12,open)).text,/0 из 2/);
+  await click(11,action(approved,"Закрыть доступ"));
+  await click(12,join);
+  await click(11,allow);
+  for(const s of [open,done])assert.doesNotMatch((await click(12,s)).text,/овёс/);
+  assert.doesNotMatch((await send(12,link)).text,/овёс/);
+  assert.match((await click(11,open)).text,/0 из 2/);
+});
+test("guest deletion unlinks family membership without deleting owner list",async t=>{
+  const {send,click,action,open,f}=await familyFixture(t);
+  const wipe=await send(12,"/delete_data");
+  await click(12,action(wipe,"Подтвердить"));
+  assert.doesNotMatch((await click(12,open)).text,/овёс/);
+  assert.match((await click(11,open)).text,/овёс/);
+  assert.doesNotMatch(f.sqlite.prepare("SELECT content FROM everyday_items WHERE title='Общий список RobotCYB'").get().content,/member/);
+});
+test("owner deletion removes guest pointer and old invitation cannot reopen",async t=>{
+  const {send,click,action,link,open,f}=await familyFixture(t);
+  await click(11,action(await send(11,"/delete_data"),"Подтвердить"));
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Заявка на список RobotCYB'").get().n,0);
+  assert.doesNotMatch((await send(12,link)).text,/овёс|Запросить/);
+  assert.doesNotMatch((await click(12,open)).text,/овёс/);
+});
+test("family links expire after one day, forwarded lists do not create a share",async t=>{
+  const f=fixture(t);
+  const text="Общий список: пункт один; пункт два";
+  await f.sendMessage(11,text,{forward_origin:{type:"hidden_user"}});
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Общий список RobotCYB'").get().n,0);
+  const [created]=await f.sendMessage(11,text);
+  const link="/start "+created.body.text.split("start=")[1].split("\n")[0];
+  const [expired]=await f.sendMessage(12,link,{},f.time+86400000);
+  assert.match(expired.body.text,/устарело/);
+});

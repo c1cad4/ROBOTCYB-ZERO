@@ -79,6 +79,12 @@ export function caseStore(db) {
       const result = await db.batch([
         statement(`SELECT 1 AS busy WHERE EXISTS (${authorized}) AND EXISTS (${processing})`,
           ownerId, token, now, ownerId, now),
+        statement(`UPDATE everyday_items SET content=json_remove(content,'$.member')
+          WHERE title='Общий список RobotCYB' AND kind='note' AND CASE WHEN json_valid(content) THEN json_extract(content,'$.member') END=?
+          AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,ownerId,ownerId,token,now,ownerId,now),
+        statement(`DELETE FROM everyday_items WHERE title='Заявка на список RobotCYB' AND kind='note'
+          AND content IN (SELECT id FROM everyday_items WHERE owner_id=? AND title='Общий список RobotCYB')
+          AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,ownerId,ownerId,token,now,ownerId,now),
         ...["cases", "dialog_turns", "dialogs", "everyday_items", "reminder_settings", "media_jobs", "external_subscriptions"].map((table) => statement(
           `DELETE FROM ${table} WHERE owner_id = ?
            AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
