@@ -3048,3 +3048,168 @@ test("family links expire after one day, forwarded lists do not create a share",
   const [expired]=await f.sendMessage(12,link,{},f.time+86400000);
   assert.match(expired.body.text,/устарело/);
 });
+
+async function agentsFixture(t){
+  const f=fixture(t);
+  const {deliverAgents}=await import("../src/agents.js");
+  const calls=[];
+  const send=async (text,id=11)=>(await f.sendMessage(id,text)).at(-1).body;
+  const tick=(when,api=async(method,body)=>calls.push(body),allow=["11","12"])=>deliverAgents(f.env.DB,when,api,allow);
+  const row=()=>f.sqlite.prepare("SELECT * FROM everyday_items WHERE message_id=-1 AND owner_id=11").get();
+  const button=(card,match)=>card.reply_markup.inline_keyboard.flat().find(b=>match.test(b.text)).callback_data;
+  return {...f,send,tick,row,button,calls};
+}
+test("agents require opt-in and deliver only changed signals despite overlapping ticks",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Приход 5 кг корм");
+  await f.send("Минимум 10 кг корм");
+  await f.send("Минимум 90 кг секрет",12);
+  await f.tick(f.time);
+  assert.equal(f.calls.length,0);
+  assert.match((await f.send("Автоконтроль в 23:00")).text,/тихих/);
+  assert.equal(f.row(),undefined);
+  await f.send("Автоконтроль в 10:30");
+  const at=f.time+1800000;
+  assert.equal(f.row().due_at,at);
+  await Promise.all([f.tick(at),f.tick(at)]);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0].chat_id,11);
+  assert.match(f.calls[0].text,/нужно 5 кг/);
+  assert.doesNotMatch(f.calls[0].text,/секрет/);
+  await f.tick(at+86400000);
+  assert.equal(f.calls.length,1);
+  await f.send("Списать 1 кг корм");
+  await f.tick(at+2*86400000);
+  assert.equal(f.calls.length,2);
+  assert.match(f.calls[1].text,/нужно 6 кг/);
+  await f.send("Отключи автоконтроль");
+  assert.equal(f.row(),undefined);
+});
+test("agent settings are scoped, disabling stock suppresses it, old buttons expire",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Минимум 20 кг пшеница");
+  const panel=await f.send("Автоконтроль в 11:00");
+  const setting=f.button(panel,/Запасы/);
+  await f.click(12,setting);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE message_id=-1").get().n,1);
+  await f.click(11,setting);
+  await f.click(11,setting);
+  assert.ok(!JSON.parse(f.row().content).types.includes("stock"));
+  await f.tick(f.time+3600000);
+  assert.equal(f.calls.length,0);
+  assert.match((await f.send("Подготовь заявку на закупку")).text,/Черновик · не отправлен[\s\S]*20 кг/);
+});
+test("agent AI selects existing facts only, never takes an action",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Минимум 10 кг овёс");
+  await f.send("Бюджет на месяц 1000");
+  await f.send("Расход 900 доставка");
+  f.env.AI={run:async()=>({response:"[2,1]"})};
+  const plan=await f.send("План с ИИ");
+  assert.match(plan.text,/ИИ рекомендует[\s\S]*Бюджет[\s\S]*овёс/);
+  f.env.AI={run:async()=>({response:"Заказ отправлен"})};
+  const fallback=await f.send("План с ИИ");
+  assert.match(fallback.text,/не составил план/);
+  assert.doesNotMatch(fallback.text,/Заказ отправлен/);
+  assert.equal(f.row(),undefined);
+});
+test("agent monitoring sees late promises and unpaid fulfilled orders only while open",async t=>{
+  const f=await agentsFixture(t);
+  const card=await f.send("Заказ Север: 30 яиц за 600");
+  await f.click(11,f.button(card,/Выдан/));
+  const pending=await f.send("/watch сегодня в 10:02 пришлю цену на комбикорм");
+  const save=f.button(pending,/контроль/);
+  await f.click(11,save);
+  const scan=async()=> (await f.sendMessage(11,"Проверь мои дела",{},f.time+180000)).at(-1).body;
+  const before=await scan();
+  assert.match(before.text,/комбикорм/);
+  assert.match(before.text,/Север/);
+  await f.click(11,f.button(card,/Оплачен/));
+  await f.click(11,save.replace("watchsave:","watchclose:"));
+  assert.doesNotMatch((await scan()).text,/комбикорм|Север/);
+});
+test("agents back off on Telegram limit, pause with memory and respect deletion",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Минимум 5 кг овёс");
+  await f.send("Автоконтроль в 11:00");
+  const at=f.row().due_at;
+  await f.tick(at,async()=>{throw Object.assign(Error(),{retryAfter:600});});
+  assert.equal(f.row().due_at,at+600000);
+  await f.tick(at+300000);
+  assert.equal(f.calls.length,0);
+  const {personalityStore}=await import("../src/personality.js");
+  await personalityStore(f.env.DB).set(11,"memoryPaused",true,f.time);
+  await f.tick(at+600000);
+  assert.equal(f.calls.length,0);
+  const erase=await f.send("/delete_data");
+  await f.click(11,f.button(erase,/Подтвердить/));
+  assert.equal(f.row(),undefined);
+});
+test("public GitHub watches share a read and isolate cancellation",async t=>{
+  const f=fixture(t),{checkWatches}=await import("../src/watch.js");
+  let reads=0;
+  t.mock.method(globalThis,"fetch",async()=>Response.json([{sha:(++reads<=2?"a":"b").repeat(40)}]));
+  for(const id of [11,12])await f.sendMessage(id,"Следи за репозиторием https://github.com/cyberia-to/cyber");
+  const calls=[];
+  await checkWatches(f.env.DB,f.time+3600000,async(_,body)=>calls.push(body),["11","12"]);
+  assert.equal(reads,3);
+  assert.deepEqual(calls.map(x=>x.chat_id).sort(),[11,12]);
+  await f.click(11,calls.find(x=>x.chat_id===11).reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT owner_id FROM everyday_items WHERE title='Мониторинг RobotCYB'").get().owner_id,12);
+});
+test("Monday procurement opt-in is separate and uses current shortages only",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Минимум 30 кг комбикорм");
+  await f.send("Приход 10 кг комбикорм");
+  const panel=await f.send("Автоконтроль в 11:00");
+  await f.click(11,f.button(panel,/понедельникам/));
+  const at=f.time+3600000;
+  for(let i=0;i<5;i++)await f.tick(at+i*86400000);
+  assert.equal(f.calls.length,2);
+  assert.match(f.calls[1].text,/Закупка на неделю[\s\S]*комбикорм — 20 кг/);
+  assert.equal(f.calls[1].chat_id,11);
+  await f.send("Приход 20 кг комбикорм");
+  await f.tick(at+10*86400000);
+  assert.equal(f.calls.length,2);
+});
+test("agent schedule follows local timezone, pause survives a stale click",async t=>{
+  const f=await agentsFixture(t);
+  const panel=await f.send("Автоконтроль в 11:00");
+  await f.send("Часовой пояс Москва");
+  assert.equal(f.row().due_at,f.time+8*3600000);
+  const pause=f.button(panel,/Пауза/);
+  await f.click(11,pause);
+  await f.click(11,pause);
+  assert.equal(f.row().due_at,f.time+32*3600000);
+});
+test("agent and regular reminder coexist in a scheduled minute",async t=>{
+  const f=await agentsFixture(t);
+  await f.send("Минимум 10 кг корм");
+  await f.send("Автоконтроль в 11:00");
+  await f.send("Напомни сегодня в 11:00 проверить насос");
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{calls.push(JSON.parse(opts.body));return Response.json({ok:true});});
+  const time=f.row().due_at;
+  for(let i=0;i<2;i++){
+    let pending;
+    worker.scheduled({cron:"* * * * *",scheduledTime:time},f.env,{waitUntil(task){pending=task;}});
+    await pending;
+  }
+  assert.equal(calls.filter(b=>b.text?.includes("насос")).length,1);
+  assert.equal(calls.filter(b=>b.text?.includes("нужно 10 кг")).length,1);
+});
+test("bounded agent batches drain 12 owners with isolated stock alerts",async t=>{
+  const f=await agentsFixture(t);
+  const ids=Array.from({length:12},(_,i)=>i+100);
+  f.env.PILOT_USER_IDS=ids.join(",");
+  for(const id of ids){
+    await f.send("Минимум "+id+" кг корм",id);
+    await f.send("Автоконтроль в 11:00",id);
+  }
+  for(let i=0;i<3;i++){
+    await f.tick(f.time+3600000+i*60000,undefined,ids.map(String));
+    assert.equal(f.calls.length,4*(i+1));
+  }
+  assert.equal(new Set(f.calls.map(b=>b.chat_id)).size,12);
+  for(const b of f.calls)assert.ok(b.text.includes("нужно "+b.chat_id+" кг"));
+});

@@ -99,35 +99,47 @@ export async function stopWatch(db, owner, id, render) {
 export async function checkWatches(db, now, api, access) {
   const rows = (await db.prepare(`SELECT id,owner_id,content FROM everyday_items WHERE kind='note' AND title=?
     AND state='saved' AND due_at <= ? ORDER BY due_at LIMIT 6`).bind(title,now).all()).results;
+  const reads=new Map();
+  function once(key,fetcher){
+    if(!reads.has(key))reads.set(key,fetcher());
+    return reads.get(key);
+  }
   await Promise.allSettled(rows.map(async row => {
     const claim = await db.prepare("UPDATE everyday_items SET due_at=? WHERE id=? AND due_at<=?")
       .bind(now+3600000,row.id,now).run();
     if (!claim.meta.changes || !access.includes(String(row.owner_id))) return;
     const saved = JSON.parse(row.content);
+    const commit=async data=>db.prepare("UPDATE everyday_items SET content=? WHERE owner_id=? AND id=? AND title=? AND state='saved' AND due_at=?")
+      .bind(JSON.stringify({...data,checked:now,failures:0}),row.owner_id,row.id,title,now+3600000).run();
     try {
       if(saved.topic && publicTopic.test(saved.topic)){
-        const items=await headlines(saved.topic);
+        const items=await once("news:"+saved.topic,()=>headlines(saved.topic));
         const seen=new Set(saved.seen);
         const fresh=items.filter(([name])=>{
           if(seen.has(name)) return false;
           seen.add(name);
           return true;
         }).slice(0,2);
-        if(!fresh.length) return;
+        if(!fresh.length) return await commit(saved);
         if(!await db.prepare("SELECT id FROM everyday_items WHERE id=? AND owner_id=? AND state='saved' AND title=?").bind(row.id,row.owner_id,title).first()) return;
         await api("sendMessage",{chat_id:row.owner_id,text:saved.url+" · Google Новости\n\n"+fresh.map(x=>x.join("\n")).join("\n\n"),reply_markup:{inline_keyboard:[[stop(row.id)]]}});
         saved.seen=[...saved.seen,...fresh.map(([name])=>name)].slice(-30);
-        await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=?").bind(JSON.stringify(saved),row.id,row.owner_id).run();
+        await commit(saved);
         return;
       }
       const item = target(saved.url);
-      const current = await snapshot(item);
-      if (current === saved.last) return;
+      const current = await once(item.url,()=>snapshot(item));
+      if (current === saved.last) return await commit(saved);
       if (!await db.prepare("SELECT id FROM everyday_items WHERE id=?").bind(row.id).first()) return;
       const text = item.repo ? "Новый коммит · " + item.repo + "\nhttps://github.com/" + item.repo + "/commit/" + current
         : "Цена изменилась: " + saved.last + " → " + current + " ₽\n" + item.url;
       await api("sendMessage", { chat_id: row.owner_id, text, reply_markup: { inline_keyboard: [[stop(row.id)]] } });
-      await db.prepare("UPDATE everyday_items SET content=? WHERE id=?").bind(JSON.stringify({...item,last:current}),row.id).run();
-    } catch { console.warn("watch_check_failed"); }
+      await commit({...item,last:current});
+    } catch {
+      const failures=Math.min(10,(saved.failures??0)+1);
+      await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND owner_id=? AND title=? AND state='saved' AND due_at=?")
+        .bind(JSON.stringify({...saved,failures}),now+Math.min(12,2**(failures-1))*3600000,row.id,row.owner_id,title,now+3600000).run();
+      console.warn("watch_check_failed");
+    }
   }));
 }

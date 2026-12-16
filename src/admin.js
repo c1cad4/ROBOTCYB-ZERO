@@ -3,7 +3,7 @@ import { profileTitle } from "./personality.js";
 
 export async function ownerReport(db, now) {
   const cutoff = now - 300_000;
-  const [media, reminders, eye, weekly, growth] = await db.batch([
+  const [media, reminders, eye, weekly, growth, agents] = await db.batch([
     db.prepare(`SELECT count(*) AS total,
       count(*) FILTER (WHERE state = 'failed') AS failed,
       count(*) FILTER (WHERE state IN ('pending','running')) AS active,
@@ -27,6 +27,11 @@ export async function ownerReport(db, now) {
       count(*) FILTER (WHERE json_extract(content,'$.proInterest')=1) AS interested
       FROM everyday_items WHERE kind='note' AND title=? AND message_id=0`)
       .bind(Math.floor(now / 86400000),Math.floor(now / 86400000),profileTitle),
+    db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE due_at<=?) AS late,
+      count(*) FILTER (WHERE json_extract(content,'$.sent')>=?) AS delivered,
+      count(*) FILTER (WHERE json_extract(content,'$.status') IN ('доставка не подтверждена','неполная проверка','частично','лимит Telegram')) AS issues
+      FROM everyday_items WHERE message_id=-1 AND kind='note' AND title='Автоконтроль RobotCYB' AND state='saved'`).bind(cutoff,now-86400000),
   ]).then(results => results.map(result => result.results[0]));
   return [
     "🟢 RobotCYB · Состояние системы",
@@ -39,6 +44,7 @@ export async function ownerReport(db, now) {
     "Медиа за сутки — " + media.total + " заданий, ошибок " + media.failed,
     "В очереди и работе за сутки — " + media.active + ", истёк срок обработки у " + media.expired,
     "Напоминаний в расписании — " + reminders.pending,
+    "Автоконтроль · включён у "+agents.total+", получили за сутки "+agents.delivered+", сбоев или неполных проверок "+agents.issues+", задержек более 5 мин "+agents.late,
     "Подписок на воскресную историю — " + weekly.subscribers,
     "",
     "👁 Око · игроки с записями — " + eye.players,
