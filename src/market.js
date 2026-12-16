@@ -5,6 +5,7 @@ const tokens = {
 export const solanaAddress = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/u;
 const gecko = "https://api.geckoterminal.com/api/v2/networks/solana";
 const cache = new Map();
+let dexRetryAt=0;
 const usd = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "USD", maximumSignificantDigits: 8 });
 export const marketNumber = (value) => typeof value === "number" || (typeof value === "string" && value.trim())
   ? (Number.isFinite(Number(value)) ? Number(value) : null) : null;
@@ -39,9 +40,14 @@ async function marketSnapshot(key, headers) {
   const last = old?.snapshot;
   if (last && now - last.fetchedAt < freshMs) return last;
   const stale = last && now - last.fetchedAt < staleMs ? { ...last, stale: true } : null;
+  const isDex=new URL(key).hostname==="api.dexscreener.com";
+  if(isDex && dexRetryAt>now){
+    if(stale) return stale;
+    throw Object.assign(Error("DEX rate limit"),{status:429});
+  }
   if (old?.retryAt > now) {
     if (stale) return stale;
-    throw new Error("Market API cooldown");
+    throw Object.assign(new Error("Market API cooldown"),{status:old.status});
   }
 
   async function remember(entry) {
@@ -60,8 +66,9 @@ async function marketSnapshot(key, headers) {
       console.warn("market_upstream_http", { provider: new URL(key).hostname, status: response.status });
       const after = response.headers.get("retry-after");
       const seconds = after && /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
-      const delay = response.status === 429 ? Math.min(900_000, Math.max(60_000, seconds || 0)) : 15_000;
-      await remember({ snapshot: last ?? null, retryAt: Date.now() + delay });
+      const delay = response.status === 429 ? Math.max(60_000, seconds || 0) : 15_000;
+      if(isDex && response.status===429) dexRetryAt=Math.max(dexRetryAt,Date.now()+delay);
+      await remember({ snapshot: last ?? null, status:response.status, retryAt: Date.now() + delay });
       const error = new Error("Market API unavailable");
       error.status = response.status;
       throw error;
@@ -250,7 +257,8 @@ export async function marketReply(source, env) {
       try {
         return poolCard(await displayedPool(undefined, token), token);
       } catch (error) {
-        const reason=Number.isInteger(error?.status)?"DEX Screener · HTTP "+error.status:
+        const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
+          Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
           error?.message==="Market API cooldown"?"Повторный запрос отложен.":
           error?.message==="No matching Solana pool at DEX Screener"?"Источник не вернул подходящий пул.":"Нет проверенного ответа от источника.";
         const link=token.pool ? "https://www.geckoterminal.com/ru/solana/pools/"+token.pool :

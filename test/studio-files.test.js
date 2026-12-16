@@ -29,3 +29,19 @@ test("exact public topic can use article introduction when both APIs fail",async
   t.mock.method(globalThis,"fetch",async url=>String(url).includes("/wiki/")?new Response('<div class="mw-parser-output"><p><b>Пчеловодство</b> — отрасль сельского хозяйства, разведение пчёл.</p></div>',{headers:{"content-type":"text/html"}}):new Response(null,{status:503}));
   assert.match((await searchWikipedia("пчеловодство","ru"))[0].summary,/разведение пчёл/);
 });
+
+test("DEX rate limits pause alternate endpoints and both projects",async t=>{
+  const {marketReply}=await import("../src/market.js?rate-test");
+  let dex=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(new URL(url).hostname==="api.dexscreener.com")dex++;
+    return new Response(null,{status:429,headers:{"retry-after":"600"}});
+  });
+  const result=await marketReply("Наши токены",{});
+  assert.match(result,/ограничил запросы/);
+  assert.doesNotMatch(result,/HTTP 429/);
+  const first=dex;
+  assert.ok(first>0&&first<=2);
+  await marketReply("Наши токены",{});
+  assert.equal(dex,first);
+});

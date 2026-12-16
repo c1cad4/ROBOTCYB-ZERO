@@ -2752,10 +2752,11 @@ test("visual check falls back to multimodal chat when other models are unavailab
 test("failed search shows encoded manual links without inventing results",async t=>{
   const f=fixture(t);
   t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:503}));
-  const text=(await f.sendMessage(11,"/sources пчеловодство"))[0].body.text;
+  const {text,reply_markup}= (await f.sendMessage(11,"/sources пчеловодство"))[0].body;
+  const links=reply_markup.inline_keyboard.flat().map(b=>b.url).join(" ");
   assert.match(text,/прямые ссылки/);
-  assert.ok(text.includes("search="+encodeURIComponent("пчеловодство")));
-  assert.ok(text.includes("&q="+encodeURIComponent("пчеловодство")));
+  assert.ok(links.includes("search="+encodeURIComponent("пчеловодство")));
+  assert.ok(links.includes("&q="+encodeURIComponent("пчеловодство")));
 });
 
 test("office reply exports stay in one private chat, no extra AI call",async t=>{

@@ -156,9 +156,12 @@ export async function mediaStudio(message,text,env,now,render,api){
     const wikiSearch="Открыть поиск в Википедии\nhttps://ru.wikipedia.org/w/index.php?search="+encoded;
     const newsSearch="Открыть поиск новостей\nhttps://news.google.com/search?hl=ru&gl=RU&ceid=RU:ru&q="+encoded;
     const items=wiki?.slice(0,2).map(x=>x.title+(x.summary?"\n"+x.summary.slice(0,220):"")+"\n"+x.url)??[];
-    const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")).slice(0,2);
+    const headlines=(news??"").split("\n\n").filter(x=>x.includes("https://news.google.com/")&&x.length<=1200).slice(0,2);
     if(!items.length && !headlines.length)
-      return render(["Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска. Для научных работ — /papers тема (Crossref).",wikiSearch,newsSearch].join("\n\n"));
+      return render("Не получил материалы по теме «"+topic+"». Вот прямые ссылки для поиска. Для поиска по своим записям напиши «По моим записям, "+topic+"».",[
+        [{text:"Википедия",url:wikiSearch.split("\n")[1]},{text:"Новости",url:newsSearch.split("\n")[1]}],
+        [{text:"Научные публикации",url:"https://search.crossref.org/?q="+encoded}]
+      ]);
     return render(["Материалы для проверки · "+topic,"Википедия",...(items.length?items:[wikiSearch]),"Google Новости",...(headlines.length?headlines:[newsSearch]),"Заголовки требуют проверки по оригиналам."].join("\n\n"));
   }
   if(/^(?:\/markets week|наши токены за неделю)[?!]*$/iu.test(text)){
