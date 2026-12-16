@@ -69,3 +69,24 @@ test("backup book catalogue permits only volume IDs",async t=>{
   assert.match(result,/books.google.com\/books\?id=test123/);
   assert.doesNotMatch(result,/bad/);
 });
+test("catalogue redirects stay on origin and logs omit queries",async t=>{
+  const {papers}=await import("../src/research.js?redirect");
+  const log=t.mock.method(console,"warn",()=>{});
+  const requests=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    requests.push(url.hostname);
+    assert.equal(options.redirect,"manual");
+    return Response.redirect(requests.length===1?"https://api.crossref.org/new":"https://other.invalid/private");
+  });
+  await assert.rejects(papers("private"));
+  assert.deepEqual(requests,["api.crossref.org","api.crossref.org"]);
+  assert.deepEqual(log.mock.calls[0].arguments,["catalogue_http",{provider:"api.crossref.org",status:302}]);
+});
+test("catalogue pauses after 429 and keeps other hosts independent",async t=>{
+  const {papers,alternateCatalogue}=await import("../src/research.js?retry");
+  const calls=t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:429}));
+  await assert.rejects(papers("x"));
+  await assert.rejects(papers("y"));
+  await alternateCatalogue("solar",false);
+  assert.equal(calls.mock.callCount(),2);
+});

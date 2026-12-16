@@ -10,7 +10,7 @@ async function searchIndex(query, language) {
     srprop: "snippet",
     srsearch: query.slice(0, 256),
   });
-  const response = await fetch(url, {
+  const response = await publicRead(url, {
     headers: { "User-Agent": "RobotCYB-ZERO/1.0 (https://robotcyb.ai/) mediawiki-research" },
     redirect: "error",
     signal: AbortSignal.timeout(4_000),
@@ -35,7 +35,7 @@ async function searchBoth(query,language){
   const url=new URL("/w/rest.php/v1/search/page",origin);
   url.searchParams.set("q",query.slice(0,256));
   url.searchParams.set("limit","4");
-  const response=await fetch(url,{headers:{"User-Agent":"RobotCYB-ZERO/1.0 (https://robotcyb.ai/) mediawiki-research"},redirect:"error",signal:AbortSignal.timeout(2500)});
+  const response=await publicRead(url,{headers:{"User-Agent":"RobotCYB-ZERO/1.0 (https://robotcyb.ai/) mediawiki-research"},redirect:"error",signal:AbortSignal.timeout(2500)});
   if(!response.ok) throw Error("Wikipedia search unavailable");
   const {pages}=await response.json();
   if(!Array.isArray(pages)) throw Error("Unexpected Wikipedia response");
@@ -51,14 +51,14 @@ export async function searchWikipedia(query,language){
   const title=query[0].toUpperCase()+query.slice(1);
   const url="https://"+(language==="ru"?"ru":"en")+".wikipedia.org/wiki/"+encodeURIComponent(title.replaceAll(" ","_"));
   const summaryURL=url.replace("/wiki/","/api/rest_v1/page/summary/");
-  const summaryResponse=await fetch(summaryURL,{redirect:"error",signal:AbortSignal.timeout(2000)}).catch(()=>null);
+  const summaryResponse=await publicRead(summaryURL,{redirect:"error",signal:AbortSignal.timeout(2000)}).catch(()=>null);
   if(summaryResponse?.ok && summaryResponse.headers.get("content-type")?.includes("json")){
     const entry=await summaryResponse.json().catch(()=>null);
     if(entry?.title?.toLowerCase()===title.toLowerCase()&&typeof entry.extract==="string"&&entry.extract.trim())
       return [{title,url,summary:entry.extract.slice(0,400)}];
   }
   console.warn("search_api_fallback");
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(3000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"}});
+  const response=await publicRead(url,{redirect:"error",signal:AbortSignal.timeout(3000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"}});
   if(!response.ok||!response.headers.get("content-type")?.includes("text/html")) return [];
   const reader=response.body.getReader(),decoder=new TextDecoder();
   let html="";
@@ -81,7 +81,7 @@ export async function searchWikipedia(query,language){
 export async function papers(topic){
   const url=new URL("https://api.crossref.org/works");
   url.search=new URLSearchParams({"query.title":topic,rows:"4",select:"title,DOI,issued"});
-  const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(4500)});
+  const response=await publicRead(url,{redirect:"error",signal:AbortSignal.timeout(4500)});
   if(!response.ok) throw Error("HTTP "+response.status);
   const items=(await response.json())?.message?.items;
   if(!Array.isArray(items)) return [];
@@ -97,7 +97,7 @@ export async function books(topic){
   libraryNext=now+1100;
   const url=new URL("https://openlibrary.org/search.json");
   url.search=new URLSearchParams({q:topic,fields:"key,title,author_name,first_publish_year",limit:"5"});
-  const res=await fetch(url,{headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"},redirect:"error",signal:AbortSignal.timeout(6000)});
+  const res=await publicRead(url,{headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)"},redirect:"error",signal:AbortSignal.timeout(6000)});
   if(res.status===429) libraryNext=Date.now()+Math.max(60000,(Number(res.headers.get("retry-after"))||0)*1000);
   if(!res.ok) return null;
   const {docs}=await res.json();
@@ -114,7 +114,7 @@ export async function alternateCatalogue(topic, isBook) {
   url.search = new URLSearchParams(isBook ? {q:topic,maxResults:"5",printType:"books"}
     : {query:topic,format:"json",pageSize:"5"});
   try {
-    const res = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(3500)});
+    const res = await publicRead(url,{redirect:"error",signal:AbortSignal.timeout(3500)});
     if (res.ok) {
       const body=await res.json();
       const rows=isBook ? body.items : body.resultList?.result;
@@ -137,4 +137,41 @@ export async function alternateCatalogue(topic, isBook) {
         "Исследование рисков применения акарицидов против Varroa destructor\nhttps://pubmed.ncbi.nlm.nih.gov/42188183/");
   }
   return null;
+}
+
+// Log a fixed host and outcome only. Never include request URLs, terms or response bodies.
+const blockedUntil = new Map();
+async function publicRead(input, options) {
+  let target = new URL(input);
+  const provider = target.hostname;
+  if (blockedUntil.get(provider) > Date.now()) throw Error("Catalogue cooldown");
+  const opts = {...options,redirect:"manual",headers:{
+    "User-Agent":"RobotCYB/1.0 (https://robotcyb.ai/)",...options.headers
+  }};
+  let status = 0;
+  try {
+    for(let i=0;i<2;i++) {
+      const result = await fetch(target,opts);
+      status = result.status;
+      if(result.ok) return result;
+      if(status===429){
+        const retry=result.headers.get("retry-after");
+        const ms=retry && /^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();
+        blockedUntil.set(provider,Date.now()+Math.max(60000,ms||0));
+      }
+      const location=result.headers.get("location");
+      if(i===0 && location && [301,302,303,307,308].includes(status)){
+        const next=new URL(location,target);
+        if(next.origin===target.origin && !next.username && !next.password){
+          target=next;
+          continue;
+        }
+      }
+      console.warn("catalogue_http",{provider,status});
+      return result;
+    }
+  } catch {
+    console.warn("catalogue_error",{provider,status,timeout:options.signal.aborted});
+    throw Error("Catalogue unavailable");
+  }
 }
