@@ -131,3 +131,20 @@ test("weekly costs do not replace a daily agent or follow a forwarded instructio
   assert.deepEqual(JSON.parse(read().content).types,JSON.parse(before.content).types);
   assert.equal(JSON.parse(read().content).costs,false);
 });
+
+test("Monday purchases and expense toggles stay independent and stale clicks do nothing",async t=>{
+  const f=fixture(t);
+  const card=(await f.sendMessage(11,"Автоконтроль в 10:30")).at(-1).body;
+  const action=(b,r)=>b.reply_markup.inline_keyboard.flat().find(x=>r.test(x.text)).callback_data;
+  const read=()=>JSON.parse(f.sqlite.prepare("SELECT content FROM everyday_items WHERE message_id=-1 AND owner_id=11").get().content);
+  const cost=action(card,/Расходы за неделю/);
+  const next=(await f.click(11,cost)).at(-1).body;
+  await f.click(11,cost);
+  assert.equal(read().costs,true);
+  assert.ok(!read().weekly);
+  const last=(await f.click(11,action(next,/Закупка по понедельникам/))).at(-1).body;
+  assert.equal(read().weekly,true);
+  await f.click(11,action(last,/Расходы за неделю/));
+  assert.equal(read().costs,false);
+  assert.equal(read().weekly,true);
+});

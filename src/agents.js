@@ -166,7 +166,7 @@ async function dashboard(db,owner,now,render){
   buttons.push([btn("Мой ориентир","compass"),btn("Если → то","rules")]);
   if(cfg?.on){
     for(const pair of [["work","sales"],["stock","cash"]])buttons.push(pair.map(k=>btn((cfg.types.includes(k)?"✓ ":"+ ")+names[k],"set:"+k+":"+cfg.rev)));
-    buttons.push([btn(cfg.costs?"✓ Расходы по понедельникам":"+ Расходы по понедельникам","costtoggle:"+cfg.rev),btn("Журнал","log")]);
+    buttons.push([btn(cfg.costs?"✓ Расходы за неделю · Пн":"+ Расходы за неделю · Пн","costtoggle:"+cfg.rev),btn("Журнал","log")]);
     if(cfg.types.includes("stock"))buttons.push([btn(cfg.weekly?"✓ Закупка по понедельникам":"+ Закупка по понедельникам","weekly:"+cfg.rev)]);
     if(cfg.weekly)lines.push("В понедельник при нехватке добавлю черновик закупки, даже если остаток не менялся.");
     buttons.push([btn("Пауза на сутки","pause:"+cfg.rev),btn("Отключить","off:"+cfg.rev)]);
