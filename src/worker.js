@@ -1,3 +1,4 @@
+import {projectMemory} from "./project-memory.js";
 import {styleChoice} from "./intent-pack.js";
 import {draftKind} from "./brief-actions.js";
 import { stockQuestion } from "./analytics.js";
@@ -571,6 +572,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
+    if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
     const style=styleChoice(question);
     if(style){
       await personalityStore(env.DB).set(message.from.id,"style",style[0],now);
@@ -1181,7 +1183,13 @@ async function drainMedia(env, now) {
   const jobs = mediaJobs(env.DB);
   await jobs.sweep(now);
   const ready = await jobs.ready(now);
-  await Promise.allSettled(ready.map((job) => processMedia(env, jobs, job.owner_id, job.message_id)));
+  // Preserve order within a user's retry batch while serving other users concurrently.
+  const lanes=new Map();
+  for(const job of ready){
+    const run=()=>processMedia(env,jobs,job.owner_id,job.message_id);
+    lanes.set(job.owner_id,(lanes.get(job.owner_id)??Promise.resolve()).then(run,run));
+  }
+  await Promise.allSettled(lanes.values());
 }
 
 async function acceptMedia(env, queued, ctx, now) {

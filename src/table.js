@@ -10,13 +10,18 @@ export async function sendTable(raw,chat,api,render,request="") {
         r.some(c=>typeof c!=="string"||c.length>300))) {
     return render("Не удалось уверенно извлечь таблицу. Пришли крупный фрагмент с заголовками и строками.");
   }
+  const uncertain=[];
+  rows.forEach((row,i)=>row.forEach((value,j)=>{
+    if(!value.trim()||value.includes("?"))uncertain.push(String.fromCharCode(65+j)+(i+1));
+  }));
+  const review=uncertain.length?" Проверь ячейки "+uncertain.slice(0,12).join(", ")+(uncertain.length>12?" и ещё "+(uncertain.length-12):"")+".":"";
   const cell=s=>{
     const v=s.replace(/[\x00-\x1f]/gu," ");
     return '"'+(/^[\s\u200b]*[=+@-]/u.test(v)?"'":"")+v.replaceAll('"','""')+'"';
   };
   const csv="\uFEFF"+rows.map(r=>r.map(cell).join(";")).join("\r\n");
   return api("sendDocument",{chat_id:chat,document:/(?:excel|xlsx|эксель)[.!]?$/iu.test(request)?spreadsheet(rows):new Blob([csv],{type:"text/csv;charset=utf-8"}),
-    caption:"Распознано строк с заголовком — "+rows.length+", столбцов — "+rows[0].length+". Сверь с оригиналом, особенно суммы. Знак ? означает неразборчивое значение. В учёт ничего не добавлено."});
+    caption:"Распознано строк с заголовком — "+rows.length+", столбцов — "+rows[0].length+". Сверь с оригиналом, особенно суммы. Знак ? означает неразборчивое значение. В учёт ничего не добавлено."+review});
 }
 
 export function csvRows(text){
