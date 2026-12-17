@@ -1,3 +1,4 @@
+import {pro as officeReply} from "./pro.js";
 import {radar} from "./radar.js";
 import {discover,expireDirectory} from "./directory.js";
 import {expireCouncils} from "./council.js";
@@ -607,6 +608,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
     if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
     if(pilotAllowlist(env).includes(String(message.from.id))&&await discover(env.DB,api,question,now,render)!==false)return;
+    if(await officeReply(env.DB,message.from.id,question,now,render,api)!==false)return;
     if(await seven(env.DB,message.from.id,question,now,render)!==false)return;
     if(await six(env.DB,message.from.id,question,now,render)!==false)return;
     const style=styleChoice(question);
