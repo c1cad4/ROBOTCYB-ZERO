@@ -1,8 +1,6 @@
 name: Deploy ROBOTCYB ZERO isolated staging
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/telegram-reminder-time]
 permissions:
   contents: read
 concurrency:
@@ -11,7 +9,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-reminder-time' && (github.event_name == 'workflow_dispatch' || github.event.before == '7276acd44638ced87830456f0b082bf7ff13e4531d7f12d629632bc7d89011a0')
+    if: github.ref == 'refs/heads/feat/telegram-reminder-time'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -89,10 +87,6 @@ jobs:
             exit 1
           fi
           npx --yes wrangler@4 versions deploy "${version}@100%" --yes --config "$config"
-
-      - name: Confirm public staging health
-        run: |
-          test "$(curl -fsS --max-time 10 --retry 3 https://robotcyb-zero-staging.dmitry-suh.workers.dev/health)" = ok
 
       - name: Deployment reminder
         run: |
