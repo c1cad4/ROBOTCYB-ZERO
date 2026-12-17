@@ -161,3 +161,39 @@ test("social stop during generation cancels pending post",async t=>{
  assert.equal(f.posts.length,2);
  assert.match(f.posts.at(-1).text,/отключена/);
 });
+test("agent releases: Sunday, fresh official link, single delivery and no stale replay",async t=>{
+ const f=group(t),h=3600000;
+ const start=Date.UTC(2026,11,19,21);
+ await f.cmd("/social новости ии",{},start);
+ let age=h;
+ t.mock.method(globalThis,"fetch",async url=>Response.json({
+   id:age===h?101:102,tag_name:"v1",published_at:new Date(start-age).toISOString(),
+   html_url:"https://github.com/openai/openai-agents-python/releases/tag/v1"
+ }));
+ await Promise.all([f.tick(start+h),f.tick(start+h)]);
+ assert.equal(f.posts.length,2);
+ assert.match(f.posts[1].text,/openai-agents-python\/releases\/tag\/v1/);
+ assert.equal(f.posts[1].message_thread_id,42);
+ await f.tick(start+6*h);
+ age=80*h;
+ await f.tick(start+12*h);
+ assert.equal(f.posts.length,2);
+});
+test("Telegram diagnostics are private to owner and hide webhook URL",async t=>{
+ const f=fixture(t),calls=[];
+ f.env.ROBOTCYB_OWNER_ID="11";
+ const run=id=>handleUpdate({message:f.message(id,"/admin telegram")},f.env,async(method,b)=>{
+   calls.push(method);
+   if(method==="getMe")return {id:123,can_communicate_with_bots:true};
+   if(method==="getWebhookInfo")return {url:"https://private.example",allowed_updates:["message"]};
+   if(method==="getChat")return {id:-55,type:"supergroup"};
+   if(method==="getChatMember")return {status:"member"};
+   return b;
+ });
+ await run(12);
+ assert.deepEqual(calls,["sendMessage"]);
+ const out=await run(11);
+ assert.match(out.text,/Связь ботов · да/);
+ assert.doesNotMatch(out.text,/private.example/);
+ assert.equal(out.protect_content,true);
+});

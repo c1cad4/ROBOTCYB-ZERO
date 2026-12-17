@@ -202,7 +202,7 @@ function telegram(token) {
     });
     const data = await response.json();
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
-    if(data.ok && (method==='getChat'||method==='getChatMember'))return data.result;
+    if(data.ok && (method==='getMe'||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
     if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
@@ -1138,6 +1138,25 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   if (!query && /^\/admin(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text ?? "")) {
     if (message.forward_origin || message.forward_date || String(user.id) !== env.ROBOTCYB_OWNER_ID) {
       return api("sendMessage", { chat_id: user.id, text: "Команда доступна владельцу." });
+    }
+    if (/^\/admin(?:@robotcyb_bot)?\s+telegram\s*$/iu.test(message.text)) {
+      const [me,hook,group]=await Promise.all([
+        api("getMe",{}),api("getWebhookInfo",{}),api("getChat",{chat_id:"@robot_cyb"})
+      ].map(task=>task.catch(()=>null)));
+      const member=me?.id&&group?.id?await api("getChatMember",{chat_id:group.id,user_id:me.id}).catch(()=>null):null;
+      const flag=v=>v===true?"да":v===false?"нет":"неизвестно";
+      const text=[
+        "Telegram · "+(me?.username||"нет ответа"),
+        "Вход в группы · "+flag(me?.can_join_groups),
+        "Чтение всех сообщений · "+flag(me?.can_read_all_group_messages),
+        "Связь ботов · "+flag(me?.can_communicate_with_bots),
+        "Inline · "+flag(me?.supports_inline_queries),
+        "Гостевые запросы · "+flag(me?.supports_guest_queries),
+        "@robot_cyb · "+(group?.type||"неизвестно")+" · "+(member?.status||"статус неизвестен"),
+        "Webhook · "+flag(hook?Boolean(hook.url):undefined)+" · очередь "+(hook?.pending_update_count??"?"),
+        "События · "+(hook?.allowed_updates?.join(", ")||"список не указан")
+      ].join("\n");
+      return api("sendMessage",{chat_id:user.id,text,protect_content:true});
     }
     const text = await ownerReport(env.DB, now).catch(() => {
       console.warn("owner_report_failed");

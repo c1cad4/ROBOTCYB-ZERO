@@ -1,8 +1,9 @@
+import {agentNews} from "./agent-news.js";
 import {validStyle,promptFor,recordPrompt,recordResponse,tone} from "./social-voice.js";
 // Group-only settings: no transcript, member list or private profile.
 const title="RobotCYB · Сообщество 1";
 const hour=3600000;
-const modes={"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
+const modes={"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
 const topics={
  "идеи":["Какую задачу вы давно хотите автоматизировать?","Какой совет вы проверили на практике и передумали?","Что можно улучшить в нашем сообществе за один день?","Какой проект вы бы начали с нулевым бюджетом?","Какая мелочь экономит вам час в неделю?","Чему вы научились у человека из другой профессии?","Какой вопрос вы хотели бы задать всей группе?","Каким результатом недели хочется поделиться?"],
  "ферма":["Что первым делом проверяете утром в хозяйстве?","Как вы считаете запас корма до следующей поставки?","Какой датчик на ферме оказался действительно полезным?","Что бы вы автоматизировали при нехватке электричества?","Как сравниваете цену мешков разного веса?","Какую ошибку в начале сезона можно предотвратить зимой?","Что из самодельного служит дольше покупного?","Какие записи помогают вам планировать закупки?"],
@@ -48,11 +49,11 @@ export async function socialCommand(m,env,api,name,now){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(chat,title).run();
     await say("Инициатива отключена. Настройки группы удалены.");return true;
   }
-  if(!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
+  if((mode==="новости"&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
     const row=await db.prepare("SELECT content FROM everyday_items WHERE "+scope).bind(chat,title).first();
     const c=row&&JSON.parse(row.content);
     await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(!c.user?" · пауза до повторной настройки":c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
-      "\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Любая тема из трёх подходит к любому режиму. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
+      "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
     return true;
   }
   const data={mode,topic,style,thread,user,index:0,silent:0};
@@ -70,13 +71,15 @@ export async function deliverSocial(db,now,api,allowed,ai){
     if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
     if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
     if(!await move(next))continue;
-    const prompt=await promptFor(c,topics[c.topic],ai);
+    const prompt=c.mode==="новости"?await agentNews(c,now):await promptFor(c,topics[c.topic],ai);
+    if(!prompt)continue;
     const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
     if(!current)continue;
     const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
     try{
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
-      recordPrompt(c,prompt);
+      if(prompt.id)c.seen=[...(c.seen||[]),prompt.id].slice(-30);
+      else recordPrompt(c,prompt);
       c.index++;c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
     }catch{console.warn("social_post_failed");}
