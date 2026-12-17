@@ -282,3 +282,15 @@ test("receipt conversion after model outage is read-only even with embedded comm
   assert.equal(reply.reply_markup?.inline_keyboard?.flat().some(x=>x.callback_data.startsWith("saveitem:"))??false,false);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
+test("text receipt requires a unique total and a matching item before confirmation",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"docs/r.pdf"}}):new Response("pdf"));
+  const file={document:{file_id:"abc",file_name:"r.pdf"},caption:"Разбери чек"};
+  for(const [suffix,ok] of [["1400,00 руб.",true],["1500 руб.",false],["1400 руб.\nИТОГО 200 руб.",false],["1400 USD",false]]){
+    f.env.AI={toMarkdown:async()=>({data:"Корм для кур 35 кг\n1 шт. x 1400,00 руб.\nИТОГО "+suffix})};
+    const reply=(await f.sendMessage(11,"",file)).at(-1).body;
+    assert.equal(reply.text.includes("Проверь покупку"),ok);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});

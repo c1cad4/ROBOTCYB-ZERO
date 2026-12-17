@@ -136,25 +136,26 @@ async function inspectPhoto(message, env, ru) {
       ],max_tokens:350}],
       ["@cf/moondream/moondream3.1-9B-A2B",{task:"query",image,question:prompt+" "+question,reasoning:false,max_tokens:300}]
     ];
+    let timedOut=false;
     for (const [model,input] of attempts) {
       try {
         const response=await bounded(env.AI.run(model,input),model.includes("gemma")?12000:5500);
         const value=[response?.choices?.[0]?.message?.content,response?.response,response?.answer]
           .find(x=>typeof x==="string"&&x.trim());
         if(value) return receiptResult(value.trim().slice(0,3200));
-      } catch { console.warn("receipt_provider_failed",{model}); }
+      } catch (error) { timedOut ||= error?.message==="Inference timeout"; console.warn("receipt_provider_failed",{model,timedOut}); }
     }
     // Independent conversion path. Converted text cannot create a purchase.
     if (env.AI.toMarkdown) {
       const ext=source.mime==="image/png"?"png":"jpg";
       const file={name:"receipt."+ext,blob:new Blob([source.bytes],{type:source.mime})};
-      const backup=await bounded(env.AI.toMarkdown(file,{conversionOptions:{output:{format:"text"}}}),5000);
+      const backup=await bounded(env.AI.toMarkdown(file,{conversionOptions:{output:{format:"text"}}}),5000).catch(()=>null);
       const text=backup?.data;
       if(backup?.format!=="error" && typeof text==="string" && /[0-9]/u.test(text) && /итог|total|руб|₽|rubles/iu.test(text)){
         return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);
       }
     }
-    throw new Error("Receipt reading unavailable");
+    throw Object.assign(new Error("Receipt reading unavailable"),{stage:timedOut?"timeout":"vision"});
   }
   const answer = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
     messages: [
@@ -307,7 +308,8 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
     } catch (error) {
       console.warn("image_inspection_failed", { stage: error?.stage ?? "vision", code: Number.isSafeInteger(error?.code) ? error.code : undefined });
       if (/(?:чек|покупк|расход)/iu.test(instruction)) {
-        await render("Не смог прочитать чек. Ничего не сохранил. Пришли крупный снимок товара и итога или напиши товар и сумму вручную.");
+        const reason=error?.stage==="timeout"?"Модель не успела разобрать чек.":error?.stage?.startsWith("telegram_")?"Не удалось скачать фото из Telegram.":"Не смог прочитать чек.";
+        await render(reason+" Ничего не сохранил. Пришли PDF с текстом и подписью «Разбери чек» или напиши товар и сумму вручную.");
         return "failed";
       }
       await render(ru ? "Не удалось разобрать фото. Попробуй отправить его ещё раз." : "I could not process the photo. Please try again.");

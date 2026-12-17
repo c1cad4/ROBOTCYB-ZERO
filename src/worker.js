@@ -687,7 +687,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if(question && !message.photo?.length && !message.document && !message.voice &&
     /^(?:(?:сколько|что|кто|какой|какая|какие|где)\s+.{0,100}на (?:этом |этой )?(?:фото|снимке|картинке)|(?:опиши|улучши|разбери|обработай) (?:это )?(?:фото|снимок|картинку)[.!?]*$)/iu.test(question))
     return render("К этому вопросу не прикреплено фото. Нажми «Ответить» на нужном снимке и повтори вопрос. Или пришли JPEG или PNG до 2 МБ с подписью.");
-  const image = await handleImages(message, env, api, render, t === copy.ru, async (candidate, text) => {
+  const offerReceipt = async (candidate, text) => {
     const purchase = parsePurchase(candidate);
     if (!purchase) return false;
     const item = await everydayStore(env.DB).draft(
@@ -700,7 +700,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       ]);
     }
     return true;
-  });
+  };
+  const image = await handleImages(message, env, api, render, t === copy.ru, offerReceipt);
   if (image) return image === "failed" ? { mediaFailed: true } : undefined;
   const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
   if (song) {
@@ -764,6 +765,22 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       const docx=/word|ворд|docx/iu.test(action);
       return api("sendDocument",{chat_id:message.from.id,document:docx?word(content):new Blob([content],{type:"text/plain;charset=utf-8"}),
         caption:"Извлечённый текст. Проверь числа и порядок строк по оригиналу."});
+    }
+    if (/^(?:разбери|проверь|прочитай) чек[.!]?$/iu.test(action)) {
+      const lines=content.split(/\r?\n/).map(x=>x.trim().replace(/^[#*\s]+|[*\s]+$/gu,"")).filter(Boolean);
+      const totals=lines.filter(x=>/^(?:итого|к оплате)(?:\s|:)/iu.test(x));
+      const total=/^(?:итого|к оплате)[:\s]+([\d \u00a0\u202f]+(?:[.,]\d{1,2})?)\s*(?:руб\.?|₽|rub)$/iu.exec(totals[0]??"");
+      if(!total || totals.length!==1) return render("Не нашёл однозначный итог в рублях. Ничего не сохранил. Попробуй «Найди в документе ИТОГО».");
+      const prices=lines.filter(x=>/^1\s*(?:шт\.?)?\s*[xх×*]\s*/iu.test(x));
+      const line=prices[0],item=lines[lines.indexOf(line)-1];
+      const unit=line?.replace(/^1\s*(?:шт\.?)?\s*[xх×*]\s*/iu,"");
+      const amount=parsePurchase("товар за "+total[1].trim());
+      const summary="В документе · "+totals[0];
+      if(amount && item && item.length<=90 && /[а-яё]/iu.test(item) && !/[<>@:/]/u.test(item)
+        && prices.length===1 && lines.indexOf(line)+1===lines.indexOf(totals[0])
+        && parsePurchase("товар за "+unit)?.total===amount.total
+        && await offerReceipt(item+" за "+total[1].trim(),summary)) return;
+      return render(summary+"\nПроверь состав покупки. Ничего не сохранил.");
     }
     const lookup=/^найди в документе[ :]+(.{1,100})$/iu.exec(action);
     if(lookup){
