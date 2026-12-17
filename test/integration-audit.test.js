@@ -200,3 +200,35 @@ test("rc reminder correction preserves quoted note and task",async t=>{
   assert.match(result.text,/12:47/);
   assert.match(result.text,/комбикорм/iu);
 });
+
+test("rc13 Russian menu and memory follow user settings across Telegram clients",async t=>{
+  const f=fixture(t);
+  const from={id:11,language_code:"en"};
+  for(const [cmd,re] of [["/memory",/Здесь появятся/],["/status",/RobotCYB работает/]]){
+    assert.match((await f.sendMessage(11,cmd,{from})).at(-1).body.text,re);
+  }
+  await f.click(11,"hub:en");
+  assert.match((await f.sendMessage(11,"/status")).at(-1).body.text,/is running/);
+  assert.match((await f.sendMessage(12,"/status")).at(-1).body.text,/работает/);
+});
+test("rc13 relative reminder never precedes requested delay and matches cron minute",async t=>{
+  const f=fixture(t);
+  const response=await f.sendMessage(11,"Напомни через 2 минуты проверить насос",{},f.time+25000);
+  assert.match(response.at(-1).body.text,/10:03/);
+  const {due_at}=f.sqlite.prepare("SELECT due_at FROM everyday_items WHERE kind='reminder' AND state='saved'").get();
+  assert.equal(due_at,f.time+180000);
+});
+test("rc13 partial mint price does not leak to other project or pool quantities",async t=>{
+  const {marketReply}=await import("../src/market.js?rc13");
+  let reads=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(!String(url).includes("/token_price/"))return new Response(null,{status:429});
+    reads++;
+    return Response.json({data:{attributes:{token_prices:{"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump":"0.001"}}}});
+  });
+  const result=await marketReply("Наши токены",{});
+  assert.equal(reads,1);
+  assert.match(result.split("CicadaFarm")[0],/Справочная цена/);
+  assert.doesNotMatch(result.split("CicadaFarm")[1],/Справочная цена/);
+  assert.doesNotMatch(result,/Ликвидность пула:/);
+});

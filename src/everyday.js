@@ -53,7 +53,7 @@ export function parseReminder(input, now, zone = userTimezone) {
       : [...trailingDelay.slice(2), trailingDelay[1]];
     const minutes = short ? (short.toLowerCase() === "час" ? 60 : 30)
       : Number(count) * (/^час/iu.test(unit) ? 60 : 1);
-    return minutes > 0 ? { due: now + minutes * 60_000, task: task.trim() } : null;
+    return minutes > 0 ? { due: Math.ceil(now / 60_000) * 60_000 + minutes * 60_000, task: task.trim() } : null;
   }
   const first = prefix.exec(input);
   const last = first ? null : suffix.exec(input);

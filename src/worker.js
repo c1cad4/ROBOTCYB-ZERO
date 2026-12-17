@@ -107,7 +107,7 @@ const copy = {
     aiUsage: "Напишите команду и текст в одном сообщении. Пример: ",
     aiExample: "Что нужно сделать в первую очередь?",
     aiUnavailable: "Модель временно недоступна. Попробуйте позже.",
-    status: "ROBOTCYB ZERO работает. Поручения доступны через /tasks.",
+    status: "RobotCYB работает. Поручения доступны через /tasks.",
     aiOn: " ИИ-помощник подключён. Команды: /chat, /research, /create.",
     aiOff: " ИИ-помощник пока отключён.",
     notReady: "Эта функция ещё не доступна в пилоте ROBOTCYB ZERO.",
@@ -162,7 +162,7 @@ const copy = {
     aiUsage: "Send the command and your text in one message. Example: ",
     aiExample: "What should I do first?",
     aiUnavailable: "The model is temporarily unavailable. Try again later.",
-    status: "ROBOTCYB ZERO is running. Use /tasks to view your assignments.",
+    status: "RobotCYB is running. Use /tasks to view your assignments.",
     aiOn: " AI is connected. Commands: /chat, /research, /create.",
     aiOff: " AI is currently disabled.",
     notReady: "This feature is not available in the ROBOTCYB ZERO pilot yet.",
@@ -1138,8 +1138,14 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
   const store = caseStore(env.DB);
   const dialogs = dialogStore(env.DB);
-  if (query) return fromCallback(query, store, dialogs, api, t, now, env);
-  return fromMessage(message, store, dialogs, api, t, now, env);
+  // Commands have no natural-language signal. Match /start and the saved menu choice.
+  let ui=t;
+  if (query || /^\/(?:memory|cases|tasks|status|dialogs|menu|settings|knowledge|language|modes|character|terminal|eyes|waiting|orders|invite|pro|feedback|support)(?:@\w+)?\s*$/iu.test(message.text ?? "")) {
+    const language=(await personalityStore(env.DB).read(user.id)).language;
+    ui=language==="en" ? copy.en : language==="zh" ? t : copy.ru;
+  }
+  if (query) return fromCallback(query, store, dialogs, api, ui, now, env);
+  return fromMessage(message, store, dialogs, api, ui, now, env);
 }
 
 async function deliverReminders(env, now) {

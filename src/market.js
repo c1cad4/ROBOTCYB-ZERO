@@ -287,7 +287,7 @@ export async function marketReply(source, env) {
           error?.message==="No matching Solana pool at DEX Screener"?"Источник не вернул подходящий пул.":"Нет проверенного ответа от источника.";
         const link=token.pool ? "https://www.geckoterminal.com/ru/solana/pools/"+token.pool :
           "https://www.geckoterminal.com/ru/solana/tokens/"+token.mint;
-        return token.name + " · Solana\nДанные пула сейчас недоступны.\n"+reason+(await mintQuote(token).catch(()=>""))+"\nАдрес выпуска: " + token.mint +
+        return token.name + " · Solana\nДанные пула сейчас недоступны.\n"+reason+(await indicativeQuote(token))+"\nАдрес выпуска: " + token.mint +
           "\nПроверить вручную\n"+link+"\nhttps://explorer.solana.com/address/"+token.mint;
       }
     }));
@@ -306,4 +306,16 @@ async function mintQuote(token){
   if(stale||!Number.isSafeInteger(stamp)||stamp>Date.now()+60000||Date.now()-stamp>1800000||
     !(marketNumber(quote.price)>0)||!(marketNumber(quote.confidence)>=0.7)) return "";
   return "\nСправочная цена токена вне пула · "+money(quote.price)+"\nDefiLlama · "+new Date(stamp).toISOString().slice(0,16).replace("T"," ")+" UTC";
+}
+
+async function indicativeQuote(token){
+  // Price per mint only. No pool reserves, volume, alerts or implied liquidity.
+  const ids=Object.values(tokens).map(t=>t.mint).join(",");
+  try {
+    const {payload,fetchedAt,stale}=await data("https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/"+ids);
+    const price=marketNumber(payload?.data?.attributes?.token_prices?.[token.mint]);
+    if(price>0 && !stale && Date.now()-fetchedAt<=freshMs)
+      return "\nСправочная цена токена вне пула · "+money(price)+"\nGeckoTerminal · получено "+new Date(fetchedAt).toISOString().slice(0,16).replace("T"," ")+" UTC";
+  } catch { /* Continue with independent mint reference. */ }
+  return mintQuote(token).catch(()=>"");
 }
