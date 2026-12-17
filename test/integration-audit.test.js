@@ -256,3 +256,19 @@ test("audio through webhook respects language, transcript-only intent and duplic
   }
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
 });
+test("receipt tries alternate vision output without posting an expense",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async name=>{
+    if(name.includes("gemma")) throw Error("offline");
+    return {choices:[{message:{content:"Итого 1400 ₽\nПОКУПКА: 35 кг корма за 1400"}}]};
+  }};
+  const photo={photo:[{file_id:"abc"}],caption:"Разбери чек"};
+  const reply=(await f.sendMessage(11,"",photo)).at(-1).body;
+  assert.match(reply.text,/Проверь покупку.*1\s400/);
+  assert.match(reply.text,/40.*кг/);
+  f.env.AI={run:async()=>({})};
+  assert.match((await f.sendMessage(11,"",photo)).at(-1).body.text,/Не смог прочитать чек/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});
