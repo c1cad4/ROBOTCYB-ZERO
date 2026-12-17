@@ -129,7 +129,7 @@ test("audit group commands bypass AI, public private access does not open groups
  f.env.AI={run:async()=>{count++;return {response:"wrong"}}};
  for(const cmd of ["/balance","/office","КП для Иван","Исправь цель: Тест","Отчёт руководителя"]){
   const result=await f.group(11,"@robotcyb_bot "+cmd,{entities:[{type:"mention",offset:0,length:13}]});
-  assert.match(result,/личный чат/);
+  assert.equal(result,"Для личных записей, напоминаний и подписок открой чат со мной.");
  }
  assert.equal(count,0);
  assert.equal(await f.group(333,"/team дела"),undefined);
