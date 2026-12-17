@@ -161,3 +161,42 @@ test("audit public Oracle session failure does not imply pilot restriction",asyn
  assert.equal(response.status,403);
  assert.match((await response.json()).error,/сеанс Telegram/);
 });
+import {getImageRequest} from "../src/images.js";
+import {correctCommand} from "../src/natural.js";
+
+test("rc media queue and prompt agree on polite requests, questions and forwards",t=>{
+  const f=fixture(t);
+  for(const verb of ["нарисуй","нарисуи","наресуй","нарисуйй"]){
+    const message=f.message(11,"Циб, "+verb+" мне, пожалуйста, французского бульдога");
+    assert.equal(getImageRequest(message),"французского бульдога");
+    assert.equal(mediaUpdate({message},["11"])?.kind,"document");
+    for(const flag of [{forward_date:123},{forward_origin:{type:"user"}}])
+      assert.equal(mediaUpdate({message:{...message,...flag}},["11"]),null);
+  }
+  assert.equal(getImageRequest(f.message(11,"Французский бульдог?")),null);
+});
+test("rc onboarding, tools round trip and help without AI",async t=>{
+  const f=fixture(t);
+  const keys=b=>b.reply_markup.inline_keyboard.flat().map(k=>k.callback_data);
+  assert.ok(keys((await f.sendMessage(11,"/start")).at(-1).body).includes("help:try"));
+  const demo=(await f.click(11,"help:try")).at(-1).body;
+  assert.match(demo.text,/33,75/);
+  for(const k of ["help:time","help:media"]){
+    assert.ok(keys(demo).includes(k));
+    assert.ok(keys((await f.click(11,k)).at(-1).body).includes("home"));
+  }
+  assert.equal(f.sqlite.prepare("select count(*) n from cases").get().n,0);
+  assert.ok(keys((await f.sendMessage(11,"Циб, что ты умеешь?")).at(-1).body).includes("hub:tools"));
+  const tools=(await f.click(11,"hub:tools")).at(-1).body;
+  assert.equal(tools.reply_markup.inline_keyboard.length,5);
+  assert.ok(keys(tools).includes("hub:more"));
+  assert.ok(keys((await f.click(11,"hub:more")).at(-1).body).includes("hub:tools"));
+});
+test("rc reminder correction preserves quoted note and task",async t=>{
+  const f=fixture(t);
+  const input="Циб, пожалуйста, напомнги мне сегодя в 12 - 47 купить комбикорм";
+  assert.equal(correctCommand("Запиши "+input),"Запиши "+input);
+  const result=(await f.sendMessage(11,input)).at(-1).body;
+  assert.match(result.text,/12:47/);
+  assert.match(result.text,/комбикорм/iu);
+});

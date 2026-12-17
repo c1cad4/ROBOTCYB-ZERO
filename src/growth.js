@@ -45,10 +45,23 @@ export async function hub(action, db, owner, render, now, language) {
     return render(titles[action], [[button(labels[action][14],"home")]]);
   }
   if (action === "language") return render("Язык меню · Menu language · 菜单语言", [...languages,back]);
+  if(lang==="ru" && action==="tools") return render(titles.ru,[
+    [button("Мои дела","mgr:main"),button("Медиастудия","studio:guide")],
+    [button(l[5],"help:ideas"),button(l[6],"help:research")],
+    [button(l[4],"mode:list"),button("Записи","list")],
+    [button(l[7],"help:knowledge"),button(l[8],"cyb:modes")],
+    [button("Ещё","hub:more"),...back],
+  ]);
+  if(action==="more") return render("Другие инструменты",[
+    [button("Обзор дня","mind:review"),button("Планирование","mind:guide")],
+    [button("Личные дела","life:0"),button("Агенты","auto:menu")],
+    [button(l[10],"hub:business"),button(l[9],"personal:show")],
+    [button(l[11],"hub:invite"),button(l[12],"hub:feedback")],
+    [button(l[13],"hub:language"),button("PRO","hub:pro")],
+    [button("К инструментам","hub:tools")],
+  ]);
   if (action === "tools") return render(titles[lang], [
-    ...(lang==="ru"?[[button("Обзор дня","mind:review"),button("Планирование","mind:guide")],[button("Медиастудия","studio:guide")]]:[]),
     [button(({ru:"Личные дела",en:"Personal lists",zh:"个人事务"})[lang],"life:0")],
-    ...(lang==="ru"?[[button("Мои дела","mgr:main"),button("Агенты","auto:menu")]]:[]),
     [button(l[4],"mode:list"),button(l[5],"help:ideas")],
     [button(l[6],"help:research"),button(l[7],"help:knowledge")],
     [button(l[8],"cyb:modes"),button(l[9],"personal:show")],

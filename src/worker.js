@@ -321,7 +321,16 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   if (query.data?.startsWith("cyb:")) return cybCallback(query.data, query.from.id, env.DB, render, now);
   switch (query.data) {
     case "help:try":
-      return render(t.tryExample);
+      {
+        const lang=(await personalityStore(env.DB).read(query.from.id)).language ?? (t===copy.ru?"ru":"en");
+        if(lang==="zh") return render("示例 · 40 公斤小麦共 1350 卢布，每公斤 33.75 卢布。示例未保存。请发送自己的购物记录。",[homeRow]);
+        if(lang==="en") return render("Example · 40 kg of wheat for ₽1,350 costs ₽33.75/kg. Nothing saved. Send your own purchase.",[homeRow]);
+        return render("Пример · 40 кг пшеницы за 1 350 ₽\n1 350 ÷ 40 = 33,75 ₽/кг\n\nПример не сохранён. Напиши или надиктуй свою покупку. Перед сохранением покажу черновик.",[[button("Напоминание","help:time"),button("Фото и голос","help:media")],homeRow]);
+      }
+    case "help:time":
+      return render("Скажи «Через 20 минут напомни выключить насос». Я покажу время напоминания.",[homeRow]);
+    case "help:media":
+      return render("Пришли фото с подписью «Что на снимке?» или надиктуй покупку с ценой и весом.",[homeRow]);
     case "home":
       return showHome(env.DB, dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
     case "help:ideas":
@@ -488,7 +497,7 @@ async function answerWithAI(command, prompt, env, render, t, listButton, history
   try {
     const result = await chatCompletion(env.AI, {
       messages: [
-        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. Match their brevity and humor. If they seem upset, be gentle and avoid assuming their feelings. Use relevant previous context to continue unfinished topics. Ask one clarifying question when multiple projects fit. Give one practical next step when requested. Never claim to remember facts absent from context. " + aiInstructions[command] + (command==="/chat" && /(?:запутался|запуталась|не понимаю|не получается|не работает)/iu.test(prompt) ? " Пользователь столкнулся с трудностью. Начни с одного конкретного действия и способа проверить результат. Избегай иронии." : "") + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
+        { role: "system", content: "You are RobotCYB. Write the name exactly as RobotCYB. Introduce yourself as «Я RobotCYB» only when directly asked who you are. If asked about the project, explain its purpose and practical uses instead of defining its name. For comparisons cover each side and state the core difference. Respond naturally in the user's language. Match their brevity and humor. If they seem upset, be gentle and avoid assuming their feelings. Use relevant previous context to continue unfinished topics. Ask one clarifying question when multiple projects fit. Give one practical next step when requested. Never claim to remember facts absent from context. Do not report a reminder, saved record, generated image or sent message as completed without a confirmed tool result. " + aiInstructions[command] + (command==="/chat" && /(?:запутался|запуталась|не понимаю|не получается|не работает)/iu.test(prompt) ? " Пользователь столкнулся с трудностью. Начни с одного конкретного действия и способа проверить результат. Избегай иронии." : "") + (profile ? "\n" + stylePrompt(profile) : "") + projectContext(history.map((turn) => turn.prompt).concat(prompt).join("\n")) },
         ...(command === "/chat" && profile ? memoryContext(profile) : []),
         ...history.flatMap((turn) => [
           { role: "user", content: turn.prompt },
@@ -583,6 +592,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
   if(question && !message.forward_date && message.chat.type==="private"){
+    if(!message.reply_to_message && /^(?:(?:циб|роботциб|robotcyb)[,\s]+)?(?:что (?:ты )?умеешь|покажи меню|как тобой пользоваться)[?!.]*$/iu.test(question))
+      return showHome(env.DB,dialogs,message.from.id,render,t,Boolean(env.AI),env.ORACLE_URL);
     if(question==="/save"){
       const p=message.reply_to_message;
       if(!p?.from?.is_bot||p.chat?.id!==message.from.id||p.forward_origin||p.forward_date||!p.text?.includes("Запрос · ")||!p.text.includes("https://"))return render("Ответь командой /save на результат поиска со ссылками.");

@@ -6,17 +6,17 @@ import { telegramFile } from "./everyday.js";
 const maxPhoto = 2_000_000;
 const maxOutput = 8_000_000;
 const imageWords = "картинку|изображение|фото(?:графию)?|иллюстрацию|постер|аватар(?:ку)?|обложку";
-const draw = "(?:нарисуй|нарисовать|draw|generate\\s+an?\\s+image)";
+const draw = "(?:нарисуй|нарисуи|наресуй|нарисуйй|нариcуй|нарисовать|draw|generate\\s+an?\\s+image)";
 const createImage = "(?:сгенерируй|сгенерировать|создай|создать|сделай|сделать|делай|рисуй)\\s+(?:" + imageWords + ")";
-const requestPrefix = "(?:(?:@?robotcyb(?:_bot)?|робот\\s*циб|робот\\s*сиб|пожалуйста|давай|(?:ты\\s+)?можешь|можно|мне нужен|мне нужна)[\\s,:—-]+)*";
+const requestPrefix = "(?:(?:циб|@?robotcyb(?:_bot)?|робот\\s*циб|робот\\s*сиб|пожалуйста|давай|(?:ты\\s+)?можешь|можно|мне нужен|мне нужна)[\\s,:—-]+)*";
 export const imagePrompt = new RegExp("^" + requestPrefix + "(?:/image(?:@\\w+)?|" + draw + "|" + createImage + ")(?:[\\s,:—-]+([\\s\\S]+)|[.!?]*$)", "iu");
-const frenchBulldog = /^(?:французский бульдог|французского бульдога)[.!?]*$/iu;
+const frenchBulldog = /^(?:французский бульдог|французского бульдога)[.!]*$/iu;
 
 export function getImageRequest(message) {
-  if (message.forward_origin) return null;
+  if (message.forward_origin || message.forward_date) return null;
   const text = (message.text ?? "").trim();
   const explicit = imagePrompt.exec(text);
-  if (explicit) return explicit[1] ?? "";
+  if (explicit) return (explicit[1] ?? "").replace(/^(?:(?:мне|пожалуйста)[,\s]+){1,2}/iu,"");
   if (frenchBulldog.test(text)) return text;
 
   const previous = message.reply_to_message;
