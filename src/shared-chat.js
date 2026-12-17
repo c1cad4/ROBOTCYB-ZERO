@@ -1,3 +1,4 @@
+import {team} from "./team.js";
 import {directoryGroup} from "./directory.js";
 import {council} from "./council.js";
 import {socialCommand,groupTone} from "./social.js";
@@ -44,6 +45,7 @@ export async function sharedChat(update, env, api, allowed, now=Date.now()) {
   if (!guest && group && await council(message,env,api,username,allowed,now))return;
   if (sender?.is_bot || !allowed.includes(String(sender?.id))) return;
   if (!guest && !group) return;
+  if (!guest && group && await team(message,env.DB,api,username,allowed,now))return;
   if (!guest && group && await directoryGroup(message,env.DB,api,username,now))return;
   if (!guest && group && await socialCommand(message,env,api,username,now)) return;
   if (!guest && message.new_chat_members?.some((member) => member.is_bot && member.username?.toLowerCase() === username.toLowerCase())) {
