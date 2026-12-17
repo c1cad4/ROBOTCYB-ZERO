@@ -1,6 +1,8 @@
 name: Deploy ROBOTCYB ZERO isolated staging
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/telegram-reminder-time]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +11,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-reminder-time'
+    if: github.ref == 'refs/heads/feat/telegram-reminder-time' && (github.event_name == 'workflow_dispatch' || github.event.before == '484b46b2c31c0259b118ae7ed2e68e51499899562a9c707888e838b8f4702093')
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -90,6 +92,15 @@ jobs:
             exit 1
           fi
           npx --yes wrangler@4 versions deploy "${version}@100%" --yes --config "$config"
+
+      - name: Confirm public staging health
+        run: |
+          set -eo pipefail
+          base=https://robotcyb-zero-staging.dmitry-suh.workers.dev
+          test "$(curl -fsS --max-time 10 --retry 3 "$base/health")" = ok
+          for p in /reader /terminal /oracle /oracle/avatar /oracle/release.css; do curl -fsS --max-time 15 "$base$p" -o /dev/null; done
+          for p in /terminal/game.js /oracle/release.js; do curl -fsS --max-time 15 "$base$p" | node --check --input-type=module; done
+          for p in /oracle/api /telegram; do test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' "$base$p")" = 403; done
 
       - name: Deployment reminder
         run: |

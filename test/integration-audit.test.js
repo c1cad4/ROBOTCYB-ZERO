@@ -294,3 +294,21 @@ test("text receipt requires a unique total and a matching item before confirmati
   }
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
 });
+test("late primary receipt response remains valid during fallback",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const real=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,ms===11000?5:ms,...args));
+  let release,calls=0;
+  f.env.AI={run:async()=>{
+    calls++;
+    if(calls===1)return new Promise(resolve=>{release=resolve});
+    release({response:"Итого 1400 ₽\nПОКУПКА: корм за 1400"});
+    return new Promise(()=>{});
+  }};
+  const results=await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"});
+  assert.equal(calls,2);
+  assert.equal(results.length,1);
+  assert.match(results[0].body.text,/Проверь покупку/);
+});

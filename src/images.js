@@ -136,22 +136,35 @@ async function inspectPhoto(message, env, ru) {
       ],max_tokens:350}],
       ["@cf/moondream/moondream3.1-9B-A2B",{task:"query",image,question:prompt+" "+question,reasoning:false,max_tokens:300}]
     ];
-    let timedOut=false;
+    const pending=new Set();
     for (const [model,input] of attempts) {
-      try {
-        const response=await bounded(env.AI.run(model,input),model.includes("gemma")?12000:5500);
+      // Keep late results in this request, without starting all models at once.
+      const request=Promise.resolve().then(()=>env.AI.run(model,input)).then(response=>{
         const value=[response?.choices?.[0]?.message?.content,response?.response,response?.answer]
           .find(x=>typeof x==="string"&&x.trim());
-        if(value) return receiptResult(value.trim().slice(0,3200));
-      } catch (error) { timedOut ||= error?.message==="Inference timeout"; console.warn("receipt_provider_failed",{model,timedOut}); }
+        if (!value) throw Error("No text");
+        return value.trim().slice(0,3200);
+      });
+      pending.add(request);
+      request.catch(()=>{pending.delete(request);console.warn("receipt_provider_failed",{model});});
+      const result=await bounded(Promise.any([...pending]),model.includes("gemma")?11000:5000).catch(()=>null);
+      if(result) return receiptResult(result);
     }
+    const timedOut=pending.size>0;
     // Independent conversion path. Converted text cannot create a purchase.
     if (env.AI.toMarkdown) {
       const ext=source.mime==="image/png"?"png":"jpg";
       const file={name:"receipt."+ext,blob:new Blob([source.bytes],{type:source.mime})};
-      const backup=await bounded(env.AI.toMarkdown(file,{conversionOptions:{output:{format:"text"}}}),5000).catch(()=>null);
-      const text=backup?.data;
-      if(backup?.format!=="error" && typeof text==="string" && /[0-9]/u.test(text) && /итог|total|руб|₽|rubles/iu.test(text)){
+      const conversion=Promise.resolve().then(()=>env.AI.toMarkdown(file,{conversionOptions:{output:{format:"text"}}}))
+        .then(data=>{
+          if(data?.format==="error"||typeof data?.data!=="string"||!/[0-9]/u.test(data.data)||!/итог|total|руб|₽|rubles/iu.test(data.data))throw Error("No receipt text");
+          return {data};
+        });
+      const late=Promise.any([...pending]).then(value=>({value}));
+      const winner=await bounded(Promise.any([conversion,late]),5000).catch(()=>null);
+      if(winner?.value) return receiptResult(winner.value);
+      const text=winner?.data?.data;
+      if(text){
         return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);
       }
     }
