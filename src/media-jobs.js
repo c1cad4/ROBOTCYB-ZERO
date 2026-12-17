@@ -124,6 +124,7 @@ export function voiceRequest(message) {
 }
 
 export function mediaUpdate(update, allowlist) {
+  if(update?.message?.from?.is_bot)return null;
   const message = update?.message && voiceRequest(update.message);
   const owner = message?.from?.id;
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(message.message_id) ||

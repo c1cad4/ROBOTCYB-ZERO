@@ -1,6 +1,8 @@
 name: Deploy ROBOTCYB ZERO isolated staging
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/telegram-reminder-time]
 permissions:
   contents: read
 concurrency:
@@ -9,7 +11,7 @@ concurrency:
 
 jobs:
   staging:
-    if: github.ref == 'refs/heads/feat/telegram-reminder-time'
+    if: github.ref == 'refs/heads/feat/telegram-reminder-time' && (github.event_name == 'workflow_dispatch' || github.event.before == '6c74ea87aeb4106789f55093b2d79de4efddb8ba41e940148c62d06a67a4d2e4')
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -87,6 +89,45 @@ jobs:
             exit 1
           fi
           npx --yes wrangler@4 versions deploy "${version}@100%" --yes --config "$config"
+
+      - name: Confirm public staging health
+        run: |
+          test "$(curl -fsS --max-time 10 --retry 3 https://robotcyb-zero-staging.dmitry-suh.workers.dev/health)" = ok
+
+      - name: Public staging integration probes
+        run: |
+          set -euo pipefail
+          base=https://robotcyb-zero-staging.dmitry-suh.workers.dev
+          for path in /health /reader /terminal /terminal/game.js /oracle /oracle/avatar /oracle/release.js /oracle/release.css; do
+            code=$(curl -sS --max-time 12 --retry 2 -o /dev/null -w '%{http_code}' "$base$path")
+            echo "probe $path $code"
+            test "$code" = 200
+          done
+          for path in /oracle/api /telegram; do
+            code=$(curl -sS --max-time 12 -H 'Content-Type: application/json' -d '{}' -o /dev/null -w '%{http_code}' "$base$path")
+            echo "probe $path $code"
+            test "$code" = 403
+          done
+      - name: Public upstream availability from runner
+        run: |
+          node --input-type=module <<'JS'
+          const sources={
+            meteo:["https://api.open-meteo.com/v1/forecast?latitude=44.7&longitude=136.3&current=temperature_2m",x=>Number.isFinite(x.current?.temperature_2m)],
+            github:["https://api.github.com/repos/cloudflare/workers-sdk/commits?per_page=1",x=>!!x[0]?.sha],
+            wiki:["https://ru.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=1&srsearch=Telegram",x=>x.query?.search?.length>0],
+            gecko:["https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd",x=>Number.isFinite(x.bitcoin?.usd)],
+            pool:["https://api.geckoterminal.com/api/v2/networks/solana/pools/5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",x=>!!x.data?.attributes],
+            crossref:["https://api.crossref.org/works?query.title=beekeeping&rows=1",x=>x.message?.items?.length>0],
+            news:["https://news.google.com/rss/search?q=beekeeping&hl=ru&gl=RU&ceid=RU:ru",x=>x.includes("<item>")]
+          };
+          await Promise.all(Object.entries(sources).map(async ([name,[url,validate]])=>{
+            try{
+              const res=await fetch(url,{signal:AbortSignal.timeout(10000),redirect:"error",headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai)"}});
+              const ok=res.ok&&validate(name==="news"?await res.text():await res.json());
+              console.log("upstream",name,res.status,ok?"valid":"unavailable");
+            }catch{console.log("upstream",name,"unavailable");}
+          }));
+          JS
 
       - name: Deployment reminder
         run: |

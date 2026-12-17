@@ -51,7 +51,7 @@ export async function socialCommand(m,env,api,name,now){
   if(!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
     const row=await db.prepare("SELECT content FROM everyday_items WHERE "+scope).bind(chat,title).first();
     const c=row&&JSON.parse(row.content);
-    await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
+    await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(!c.user?" · пауза до повторной настройки":c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
       "\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Любая тема из трёх подходит к любому режиму. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
     return true;
   }

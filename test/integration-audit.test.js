@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import worker, { handleUpdate } from "../src/worker.js";
+import { deliverWeekly, personalityStore } from "../src/personality.js";
+import { mediaJobs } from "../src/media-jobs.js";
+import { telegramFile } from "../src/everyday.js";
+import { deletionRequestLifetimeMs } from "../src/cases.js";
+
+function fixture(t) {
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql", "0007_subscriptions.sql"]) {
+    sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+  }
+  const apiCalls = [];
+  const env = {
+    PILOT_USER_IDS: "11,12",
+    TELEGRAM_BOT_TOKEN: "test-token",
+    TELEGRAM_WEBHOOK_SECRET: "test-secret",
+    DB: {
+      prepare(sql) {
+        const statement = sqlite.prepare(sql);
+        return {
+          bind(...args) {
+            return {
+              readOnly: /^SELECT /u.test(sql.trim()),
+              first: async () => statement.get(...args),
+              all: async () => ({ results: statement.all(...args) }),
+              run: async () => ({ meta: statement.run(...args) }),
+            };
+          },
+        };
+      },
+      async batch(statements) {
+        sqlite.exec("BEGIN");
+        try {
+          const result = [];
+          for (const statement of statements) result.push(await (statement.readOnly ? statement.all() : statement.run()));
+          sqlite.exec("COMMIT");
+          return result;
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      },
+    },
+  };
+  const time = Date.UTC(2026, 11, 11);
+  let nextMessageId = 100;
+  const message = (id, text, extras = {}) => ({
+    message_id: nextMessageId++,
+    chat: { id, type: "private" },
+    from: { id, language_code: "ru" },
+    text, ...extras,
+  });
+  async function sendMessage(id, text, extras = {}, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({ message: message(id, text, extras) }, env,
+      async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls.filter(({ method }) => method !== "sendChatAction");
+  }
+  async function click(id, data, now = time) {
+    apiCalls.length = 0;
+    await handleUpdate({
+      callback_query: {
+        id: "cb",
+        from: { id, language_code: "ru" },
+        message: { chat: { id, type: "private" }, message_id: 999 },
+        data,
+      },
+    }, env, async (method, body) => apiCalls.push({ method, body }), now);
+    return apiCalls;
+  }
+  return { sqlite, env, time, message, sendMessage, click };
+}
+
+
+import {mediaUpdate} from "../src/media-jobs.js";
+function audit(t){
+ const f=fixture(t),calls=[];
+ f.env.PUBLIC_PRIVATE_ACCESS="true";
+ const api=async(method,body)=>{
+   if(method==="getChatAdministrators")return [{user:{id:11},status:"creator"}];
+   calls.push({method,body});
+   return {message_id:calls.length};
+ };
+ const group=async(id,text,extras={})=>{
+   const n=calls.length;
+   await handleUpdate({message:f.message(id,text,{chat:{id:-777,type:"supergroup"},from:{id,first_name:"Actor"+id},...extras})},f.env,api,f.time);
+   return calls[n]?.body.text;
+ };
+ const ask=async(id,text,extras={})=>(await f.sendMessage(id,text,extras)).at(-1)?.body;
+ return {...f,group,ask};
+}
+test("audit private deletion severs team links, stops initiative and preserves peers",async t=>{
+ const f=audit(t);
+ await f.group(11,"/team создать Общая");
+ await f.group(11,"/team задача Собрать рамки");
+ await f.group(11,"/team взять 1");
+ await f.group(12,"/team задача Полить");
+ await f.group(12,"/team взять 2");
+ await f.group(11,"/social активно ферма");
+ await f.group(11,"/council добавить",{reply_to_message:{chat:{id:-777},from:{is_bot:true,id:91,username:"peer_bot"}}});
+ await f.group(11,"/council вопрос Как проверить расход?");
+ await f.ask(11,"Исправь цель: ЛичнаяТайна");
+ await f.ask(12,"Исправь цель: ДругаяТайна");
+ const file=JSON.parse(await (await f.ask(11,"/export_data")).document.text());
+ assert.match(JSON.stringify(file),/ЛичнаяТайна/);
+ assert.doesNotMatch(JSON.stringify(file),/ДругаяТайна|Собрать рамки/);
+ const token=(await f.ask(11,"/delete_data")).reply_markup.inline_keyboard[0][0].callback_data;
+ await f.click(12,token);
+ assert.match(await f.group(12,"/team дела"),/Actor11/);
+ await f.click(11,token);
+ const view=await f.group(12,"/team дела");
+ assert.match(view,/Собрать рамки/);assert.match(view,/Actor12/);assert.doesNotMatch(view,/Actor11/);
+ const rows=f.sqlite.prepare("SELECT message_id,content,due_at FROM everyday_items WHERE owner_id=-777").all();
+ assert.equal(rows.length,3);
+ assert.ok(rows.every(r=>r.due_at===null));
+ assert.doesNotMatch(JSON.stringify(rows),/"author":11|Actor11|проверить расход/);
+ assert.equal(JSON.parse(rows.find(r=>r.message_id===-9).content).round,undefined);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE owner_id=11").get().n,0);
+ assert.equal((await personalityStore(f.env.DB).read(12)).personal.goal,"ДругаяТайна");
+});
+test("audit group commands bypass AI, public private access does not open groups or bot DMs",async t=>{
+ const f=audit(t);
+ let count=0;
+ f.env.AI={run:async()=>{count++;return {response:"wrong"}}};
+ for(const cmd of ["/balance","/office","КП для Иван","Исправь цель: Тест","Отчёт руководителя"]){
+  const result=await f.group(11,"@robotcyb_bot "+cmd,{entities:[{type:"mention",offset:0,length:13}]});
+  assert.match(result,/личный чат/);
+ }
+ assert.equal(count,0);
+ assert.equal(await f.group(333,"/team дела"),undefined);
+ const message=f.message(555,"/start",{from:{id:555,is_bot:true}});
+ assert.equal(mediaUpdate({message:{...message,voice:{file_id:"test"}}},["555"]),null);
+ assert.equal(await f.ask(555,"/start",{from:message.from}),undefined);
+ assert.match((await f.ask(333,"/start")).text,/RobotCYB/);
+});
+test("audit cross-stack purchase, order, cost, export, trial and account separation",async t=>{
+ const f=audit(t);
+ await f.ask(11,"Заказ Север: 50 яиц за 1000");
+ const offer=await f.ask(11,"КП для Север");
+ assert.match(await offer.document.text(),/50 яиц/);
+ assert.match((await f.ask(11,"План выпуска яиц остаток 20")).text,/произвести · 30/);
+ assert.match((await f.ask(12,"План выпуска яиц остаток 20")).text,/произвести · 0/);
+ await f.click(11,"eco:apply:business");
+ assert.match((await f.ask(11,"/balance")).text,/из 200/);
+ assert.doesNotMatch((await f.ask(12,"/balance")).text,/Бизнес/);
+ const before=await f.ask(11,"Отчёт руководителя");
+ assert.match(before.text,/Разница по кассе, ₽ · 0/);
+ const purchase=await f.ask(11,"Купил 40 кг пшеница за 1350 у Ивана, запиши");
+ assert.match(purchase.text,/Записал/);
+ assert.match((await f.ask(11,"Сравни поставщиков пшеница")).text,/33,75/);
+ assert.match((await f.ask(11,"Сводка по теме пшеница")).text,/Ивана/);
+});
+test("audit public Oracle session failure does not imply pilot restriction",async t=>{
+ const f=audit(t);
+ const response=await worker.fetch(new Request("https://robotcyb-zero-staging.dmitry-suh.workers.dev/oracle/api",{method:"POST",body:"{}"}),f.env);
+ assert.equal(response.status,403);
+ assert.match((await response.json()).error,/сеанс Telegram/);
+});

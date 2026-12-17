@@ -306,7 +306,7 @@ export async function oracleApi(request,env,allowed,now) {
   let body;
   try { body=JSON.parse(raw); } catch { return json({error:"Некорректный запрос."},400); }
   const owner=await oracleOwner(body?.initData,env.TELEGRAM_BOT_TOKEN,now,env.PUBLIC_PRIVATE_ACCESS === "true");
-  if (!owner || !allowed.includes(String(owner))) return json({error:"Открой приложение из лички с RobotCYB. Око пока доступно участникам пилота."},403);
+  if (!owner || !allowed.includes(String(owner))) return json({error:env.PUBLIC_PRIVATE_ACCESS==="true"?"Не удалось подтвердить сеанс Telegram. Закрой Око и открой его заново из чата с RobotCYB.":"Открой приложение из лички с RobotCYB. Око пока доступно участникам пилота."},403);
   const db=store(env.DB);
   if (body.action === "list") {
     const [entries, completed] = await Promise.all([db.list(owner),db.countCompleted(owner)]);

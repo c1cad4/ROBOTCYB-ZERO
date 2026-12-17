@@ -96,7 +96,7 @@ const copy = {
     blocked: "ROBOTCYB ZERO пока работает в закрытом пилотном режиме. Политика: https://robotcyb.ai/privacy/",
     exportReady: "Экспорт отправлен файлом в этот личный чат Telegram. Учтите, что Telegram хранит отправленные сообщения.",
     exportTooLarge: "Экспорт слишком большой для безопасной автоматической отправки. Обратитесь к оператору для ручного экспорта.",
-    deleting: "Вы хотите безвозвратно удалить все диалоги, черновики, дела, записи и напоминания ROBOTCYB ZERO из активной базы? Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
+    deleting: "Вы хотите безвозвратно удалить все диалоги, черновики, дела, записи и напоминания ROBOTCYB ZERO из активной базы? Тексты общих досок останутся в группе без привязки к вашему профилю. Инициатива, включённая вами, остановится. Сообщения в Telegram и резервные копии сторонних сервисов не удалятся.",
     erase: "Подтвердить удаление всех данных",
     erased: "Удаление данных ROBOTCYB ZERO выполнено. Удалено записей: ",
     eraseBusy: "Файл ещё обрабатывается. Повтори подтверждение удаления через минуту.",
@@ -151,7 +151,7 @@ const copy = {
     blocked: "ROBOTCYB ZERO is currently an invite-only pilot. Privacy policy: https://robotcyb.ai/privacy/",
     exportReady: "Your export was sent as a file in this Telegram private chat. Telegram retains messages on its own platform.",
     exportTooLarge: "The export is too large for safe automatic delivery. Contact the operator for an assisted export.",
-    deleting: "Permanently delete all your ROBOTCYB ZERO conversations, drafts, saved cases, notes and reminders from the active database? Telegram chat messages and third-party backups will not be deleted.",
+    deleting: "Permanently delete all your ROBOTCYB ZERO conversations, drafts, saved cases, notes and reminders from the active database? Shared board text remains without your profile link. Group prompts you enabled will stop. Telegram chat messages and third-party backups will not be deleted.",
     erase: "Confirm deletion of all my data",
     erased: "ROBOTCYB ZERO data erasure completed. Deleted cases: ",
     eraseBusy: "A file is still processing. Confirm deletion again in a minute.",
@@ -1089,6 +1089,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
 }
 
 export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now()) {
+  if (update?.message?.chat?.type==="private" && update.message.from?.is_bot) return;
   if (update?.inline_query) return inlineDemo(update.inline_query, api);
   const query = update?.callback_query;
   const message = query ? query.message : update?.message;

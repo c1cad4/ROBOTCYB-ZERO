@@ -85,6 +85,26 @@ export function caseStore(db) {
         statement(`DELETE FROM everyday_items WHERE title='Заявка на список RobotCYB' AND kind='note'
           AND content IN (SELECT id FROM everyday_items WHERE owner_id=? AND title='Общий список RobotCYB')
           AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,ownerId,ownerId,token,now,ownerId,now),
+        // Remove the account's references from shared state in the same authorized transaction.
+        statement(`UPDATE everyday_items SET content=json_set(content,'$.items',json((
+          SELECT json_group_array(json(CASE
+            WHEN json_extract(value,'$.author')=? AND json_extract(value,'$.owner.id')=? THEN json_remove(value,'$.author','$.owner')
+            WHEN json_extract(value,'$.author')=? THEN json_remove(value,'$.author')
+            WHEN json_extract(value,'$.owner.id')=? THEN json_remove(value,'$.owner')
+            ELSE value END)) FROM json_each(everyday_items.content,'$.items'))))
+          WHERE owner_id<0 AND kind='note' AND message_id<=-10000000000 AND title='RobotCYB · Общая доска 1'
+          AND EXISTS (${authorized}) AND NOT EXISTS (${processing})
+          AND EXISTS (SELECT 1 FROM json_each(everyday_items.content,'$.items')
+            WHERE json_extract(value,'$.author')=? OR json_extract(value,'$.owner.id')=?)`,
+          ownerId,ownerId,ownerId,ownerId,ownerId,token,now,ownerId,now,ownerId,ownerId),
+        statement(`UPDATE everyday_items SET content=json_remove(content,'$.round'),due_at=NULL
+          WHERE owner_id<0 AND kind='note' AND message_id=-9 AND title='RobotCYB · Совет 1'
+          AND json_extract(content,'$.round.owner')=? AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
+          ownerId,ownerId,token,now,ownerId,now),
+        statement(`UPDATE everyday_items SET content=json_remove(content,'$.user','$.last'),due_at=NULL
+          WHERE owner_id<0 AND kind='note' AND message_id=-8 AND title='RobotCYB · Сообщество 1'
+          AND json_extract(content,'$.user')=? AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
+          ownerId,ownerId,token,now,ownerId,now),
         ...["cases", "dialog_turns", "dialogs", "everyday_items", "reminder_settings", "media_jobs", "external_subscriptions"].map((table) => statement(
           `DELETE FROM ${table} WHERE owner_id = ?
            AND EXISTS (${authorized}) AND NOT EXISTS (${processing})`,
