@@ -149,10 +149,21 @@ async function dexPool(address, mint, alternate=false) {
   } };
 }
 
+// Exact-pool fallback for the two project cards only. Never feed this to subscriptions.
+const knownPools = [tokens.robotcyb.pool, "4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii"];
+async function batchPool(token) {
+  const snapshot = await data(gecko+"/pools/multi/"+knownPools.join(","));
+  const expected = token.pool ?? knownPools[1];
+  const pool = snapshot.payload.data?.find(row => row?.attributes?.address === expected &&
+    row.id === "solana_"+expected && tokenSide(row,token.mint) &&
+    marketNumber(row.attributes.reserve_in_usd)>0);
+  return pool ? {...snapshot,pool,source:"GeckoTerminal"} : null;
+}
+
 async function displayedPool(address, token) {
   try {
     return await (token ? projectPool(token) : solanaPool(address));
-  } catch {
+  } catch (primary) {
     try { return await dexPool(address ?? token?.pool, token?.mint); }
     catch(error){
       if(!token?.mint) throw error;
@@ -168,6 +179,10 @@ async function displayedPool(address, token) {
           pools.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
           if(pools.length) return {...snap,pool:pools[0],source:"CoinGecko Onchain"};
         } catch { /* Report the public DEX source failure below. */ }
+        if (primary?.status !== 429) {
+          const batch=await batchPool(token).catch(()=>null);
+          if(batch) return batch;
+        }
         throw last;
       }
     }

@@ -140,3 +140,23 @@ test("Solana RPC 429 pauses reads and never creates empty prices",async t=>{
   assert.deepEqual(await reserveCards(),[]);
   assert.equal(mock.mock.callCount(),1);
 });
+
+test("project batch validates network, pool and mint before using a fallback",async t=>{
+  const {marketReply}=await import("../src/market.js?batch13");
+  const a="5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+  const b="4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii";
+  const mint="8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump";
+  let hits=0;
+  t.mock.method(globalThis,"fetch",async raw=>{
+    if(!String(raw).includes("/pools/multi/"))return new Response(null,{status:503});
+    hits++;
+    const row=(address,n,network="solana")=>({id:network+"_"+address,attributes:{address,reserve_in_usd:n},
+      relationships:{base_token:{data:{id:"solana_"+mint}}}});
+    return Response.json({data:[row(a,999,"eth"),row(a,123),row(b,888)]});
+  });
+  const result=await marketReply("Наши токены",{});
+  assert.equal(hits,1);
+  assert.match(result,/Ликвидность пула: 123/);
+  assert.doesNotMatch(result,/Ликвидность пула: (?:999|888)/);
+  assert.match(result,/CicadaFarm · Solana\nДанные пула сейчас недоступны/);
+});
