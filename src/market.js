@@ -176,7 +176,7 @@ async function displayedPool(address, token) {
 
 async function coinbaseCard(ids) {
   const quotes = await Promise.allSettled(ids.map(async (id) => {
-    const symbol = id === "bitcoin" ? "BTC" : "SOL";
+    const symbol = id === "bitcoin" ? "BTC" : id === "ethereum" ? "ETH" : "SOL";
     const { payload, fetchedAt, stale } = await data("https://api.exchange.coinbase.com/products/" + symbol + "-USD/stats");
     const last = marketNumber(payload.last);
     const open = marketNumber(payload.open);
@@ -188,7 +188,7 @@ async function coinbaseCard(ids) {
   }));
   if (quotes.every((result) => result.status === "rejected")) throw new Error("Coinbase unavailable");
   return ["Coinbase Exchange", ...quotes.map((result, index) => result.status === "fulfilled" ? result.value
-    : (ids[index] === "bitcoin" ? "BTC" : "SOL") + " — данные недоступны")].join("\n");
+    : (ids[index] === "bitcoin" ? "BTC" : ids[index] === "ethereum" ? "ETH" : "SOL") + " — данные недоступны")].join("\n");
 }
 
 function tokenSide(pool, mint) {
@@ -223,6 +223,8 @@ export function poolCard({ pool, fetchedAt, stale, source = "GeckoTerminal" }, t
     "Ликвидность пула: " + money(a.reserve_in_usd),
     "Объём пула за 24 ч: " + money(a.volume_usd?.h24),
   ];
+  const volume=marketNumber(a.volume_usd?.h24),reserve=marketNumber(a.reserve_in_usd);
+  if(volume!==null&&volume>=0&&reserve!==null&&reserve>0)lines.push("Объём за сутки / ликвидность · "+(volume/reserve).toFixed(2)+"×");
   if (side === "base") lines.push("Изменение цены за 24 ч: " + pct(a.price_change_percentage?.h24), "FDV: " + money(a.fdv_usd), "Рыночная капитализация: " + money(a.market_cap_usd));
   lines.push("Источник: " + source + " · " + new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ") + " UTC",
     "https://www.geckoterminal.com/ru/solana/pools/" + a.address);
@@ -250,14 +252,14 @@ export async function marketReply(source, env) {
   const address = poolAddress(source);
   const both = /^(?:покажи\s+)?наши\s+токены[.!?\s]*$/iu.test(source);
   const project = /^(?:покажи\s+токен\s+|что\s+с\s+ликвидностью\s+)(robotcyb|cicadafarm|цикад[аы]\s*ферм[аы])[.!?\s]*$/iu.exec(source);
-  const coins = /^(?:покажи\s+|цена\s+)(btc|sol)(?:\s+и\s+(btc|sol))?(?:\s+за\s+сутки)?[.!?]*$/iu.exec(source);
+  const coins = /^(?:покажи\s+|цена\s+)(btc|sol|eth)(?:\s+и\s+(btc|sol|eth))?(?:\s+за\s+сутки)?[.!?]*$/iu.exec(source);
   const weekly = /^что изменилось по (robotcyb|cicadafarm|цикад[ае]\s*ферм[ае]) за неделю[.!?]*$/iu.exec(source);
   if (!address && !both && !project && !coins && !weekly) return null;
   try {
     if (weekly) return await weeklyCard(tokens[weekly[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]);
     if (address) return poolCard(await displayedPool(address));
     if (coins) {
-      const ids = [...new Set(coins.slice(1).filter(Boolean).map((coin) => coin.toLowerCase() === "btc" ? "bitcoin" : "solana"))];
+      const ids = [...new Set(coins.slice(1).filter(Boolean).map((coin) => coin.toLowerCase() === "btc" ? "bitcoin" : coin.toLowerCase() === "eth" ? "ethereum" : "solana"))];
       const url = "https://api.coingecko.com/api/v3/simple/price?ids=" + ids.sort().join(",") + "&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true";
       const headers = env.COINGECKO_DEMO_API_KEY ? { "x-cg-demo-api-key": env.COINGECKO_DEMO_API_KEY } : {};
       const quote = await data(url, headers).catch(() => null);
@@ -267,7 +269,7 @@ export async function marketReply(source, env) {
         const coin = payload[id];
         const stamp = Number.isSafeInteger(coin?.last_updated_at) && coin.last_updated_at > 0
           ? " · " + new Date(coin.last_updated_at * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "";
-        return (id === "bitcoin" ? "BTC" : "SOL") + " — " + money(coin?.usd) + " · 24 ч: " + pct(coin?.usd_24h_change) + stamp;
+        return (id === "bitcoin" ? "BTC" : id === "ethereum" ? "ETH" : "SOL") + " — " + money(coin?.usd) + " · 24 ч: " + pct(coin?.usd_24h_change) + stamp;
       }), ...ids.map((id) => "https://www.coingecko.com/en/coins/" + id)].join("\n");
     }
     const selected = both ? Object.values(tokens) : [tokens[project[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]];

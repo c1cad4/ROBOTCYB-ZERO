@@ -1,3 +1,4 @@
+import {radar} from "./radar.js";
 import {discover,expireDirectory} from "./directory.js";
 import {expireCouncils} from "./council.js";
 import {deliverSocial} from "./social.js";
@@ -578,6 +579,14 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if (message.forward_date && !message.forward_origin) message = {...message, forward_origin:{type:"legacy"}};
   if (message.text && !message.forward_origin && !message.forward_date) message={...message,text:correctCommand(message.text.trim())};
   const question = !message.forward_origin && (message.text ?? "").trim();
+  if(question && !message.forward_date && message.chat.type==="private"){
+    if(question==="/save"){
+      const p=message.reply_to_message;
+      if(!p?.from?.is_bot||p.chat?.id!==message.from.id||p.forward_origin||p.forward_date||!p.text?.includes("Запрос · ")||!p.text.includes("https://"))return render("Ответь командой /save на результат поиска со ссылками.");
+      return proposeItem(env,message,render,{kind:"note",title:"Источники RobotCYB",content:p.text},now);
+    }
+    if(!message.reply_to_message&&await radar(question,now,render)!==false)return;
+  }
   if (question && /^(?:\/weekly|статус воскресной рассылки)[?!.]*$/iu.test(question)) {
     return weeklyStatus(env.DB, message.from.id, now, await everydayStore(env.DB).timezone(message.from.id), render);
   }

@@ -1,3 +1,4 @@
+import {location,pageURL,pageData,temperature,triggered} from "./radar.js";
 import { internetReply } from "./internet.js";
 const title = "Мониторинг RobotCYB";
 const shops = new Set(["www.dns-shop.ru", "www.mvideo.ru", "www.ozon.ru"]);
@@ -55,10 +56,12 @@ async function snapshot(item) {
 export async function watchRequest(db, owner, messageId, text, now, render) {
   const match = /^следи за (ценой|репозиторием) (https:\/\/\S{1,400})(?: ниже (\d{1,9}(?:[.,]\d{1,2})?)\s*(?:₽|руб\.?)?)?$/iu.exec(text);
   const news=/^следи за новостями[: ]+(.+)$/iu.exec(text);
-  if (!match && !news && text !== "/watches") return false;
+  const climate=/^следи за температурой (.{2,55}) (ниже|выше) ([+-]?\d{1,2}(?:[.,]\d)?)\s*(?:°[CС]?)?$/iu.exec(text);
+  const page=/^следи за страницей (https:\/\/\S+)$/iu.exec(text);
+  if (!match && !news && !climate && !page && text !== "/watches") return false;
   const rows = (await db.prepare(`SELECT id,content FROM everyday_items WHERE owner_id = ? AND title = ?
     AND kind = 'note' AND state = 'saved'`).bind(owner,title).all()).results;
-  if (!match && !news) {
+  if (!match && !news && !climate && !page) {
     if (!rows.length) return render("Нет наблюдений. Напиши «Следи за репозиторием https://github.com/cyberia-to/cyber» или «Следи за ценой» со ссылкой на товар DNS, М.Видео или Ozon.");
     for (const row of rows) {
       const w=JSON.parse(row.content);
@@ -67,7 +70,15 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
     return true;
   }
   let item;
-  if(news){
+  if(climate){
+    const direction=climate[2].toLowerCase(),limit=Number(climate[3].replace(",","."));
+    try{
+      const place=await location(climate[1].trim());
+      item={place,direction,limit,url:"Погода · "+place.label+" · "+direction+" "+limit+" °C"};
+    }catch{return render("Не удалось найти город. Пример — «Следи за температурой Пластун ниже -15».");}
+  }else if(page){
+    try{item={page:true,url:pageURL(page[1])};}catch{return render("Адрес не поддерживается. Пример — «Следи за страницей https://robotcyb.ai/».");}
+  }else if(news){
     const topic=news[1].trim().toLowerCase();
     if(!publicTopic.test(topic)||/\d{6}|секрет|парол/iu.test(topic)) return render("Укажи публичную тему до 70 символов без личных данных. Запрос отправляется в Google Новости.");
     item={topic,url:"Новости · "+topic};
@@ -83,9 +94,11 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
   if (rows.length >= 5) return render("Лимит — пять наблюдений. Управление — /watches.");
   try {
     if(item.topic) item.seen=(await headlines(item.topic)).map(([name])=>name);
+    else if(item.page)item.last=(await pageData(item.url)).hash;
+    else if(item.place)item.last=await temperature(item.place);
     else item.last=await snapshot(item);
   }
-  catch { return render(item.topic?"Нет доступных заголовков. Наблюдение не создано.":"Не удалось подтвердить цену в рублях или последний коммит. Наблюдение не создано."); }
+  catch { return render(item.place||item.page?"Источник недоступен. Наблюдение не создано.":item.topic?"Нет доступных заголовков. Наблюдение не создано.":"Не удалось подтвердить цену в рублях или последний коммит. Наблюдение не создано."); }
   const id = crypto.randomUUID();
   const result = await db.prepare(`INSERT OR IGNORE INTO everyday_items
     (id,owner_id,message_id,kind,title,content,state,created_at,due_at)
@@ -93,6 +106,8 @@ export async function watchRequest(db, owner, messageId, text, now, render) {
     WHERE owner_id=? AND kind='note' AND title=? AND state='saved' AND json_extract(content,'$.url')=?)`)
     .bind(id,owner,messageId,title,JSON.stringify(item),now,now+3600000,owner,title,item.url).run();
   if (!result.meta.changes) return render("Проверь список наблюдений — /watches.");
+  if(item.page)return render("Сравниваю текст страницы раз в час. Сообщу об изменении. /watches",[[stop(id)]]);
+  if(item.place)return render(item.url+" · сейчас "+item.last+" °C. Проверяю Open-Meteo раз в час. Оповещу при новом пересечении порога. /watches",[[stop(id)]]);
   if(item.topic) return render("Google Новости · "+item.topic+"\nРаз в час сравниваю три верхних заголовка. Пришлю до двух новых за проверку. Управление — /watches.",[[stop(id)]]);
   if(item.below)return render("Сейчас "+item.last+" ₽. "+(item.last<item.below?"Цена уже ниже порога. ":"")+"Проверяю раз в час. Напишу при переходе ниже "+item.below+" ₽.",[[stop(id)]]);
   return render("Проверяю раз в час. Сейчас " + (item.repo ? item.last.slice(0,8) : item.last + " ₽"), [[stop(id)]]);
@@ -134,6 +149,16 @@ export async function checkWatches(db, now, api, access) {
         saved.seen=[...saved.seen,...fresh.map(([name])=>name)].slice(-30);
         await commit(saved);
         return;
+      }
+      if(saved.page||saved.place){
+        const value=saved.page?await once("page:"+saved.url,()=>pageData(saved.url).then(p=>p.hash)):
+          await once("weather:"+saved.place.lat+","+saved.place.lon,()=>temperature(saved.place));
+        const notify=saved.page?value!==saved.last:!triggered(saved,saved.last)&&triggered(saved,value);
+        if(notify&&await db.prepare("SELECT id FROM everyday_items WHERE id=? AND owner_id=? AND state='saved' AND due_at=?").bind(row.id,row.owner_id,now+3600000).first()){
+          const text=saved.page?"Изменился текст страницы · "+saved.url:saved.url+"\n"+saved.last+" → "+value+" °C · https://open-meteo.com/";
+          await api("sendMessage",{chat_id:row.owner_id,text,reply_markup:{inline_keyboard:[[stop(row.id)]]}});
+        }
+        return await commit({...saved,last:value});
       }
       const item = target(saved.url);
       const current = await once(item.url,()=>snapshot(item));
