@@ -56,7 +56,7 @@ import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
 import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
-import { mediaJobs, mediaUpdate } from "./media-jobs.js";
+import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
 import { everydayStore, matchPurchase, matchReminders, normalizeTimezone, noteText, parsePurchase, parseReminder, pricePerKg, purchaseInput, purchaseQuery, purchaseSummary, purchaseTitle, purchaseTotal, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
@@ -1140,6 +1140,7 @@ async function deliverReminders(env, now) {
     const due=await items.due(now,allowed);
     if(!due.length)return;
     const results=await Promise.allSettled(due.map(deliver));
+    if(due.length===20||throttled)console.info("reminder_batch",{size:due.length,wave,throttled,elapsed_ms:Date.now()-started});
     if(results.some(r=>r.status==="rejected"))throw Error("Reminder claim or deferral failed");
     if(wave || due.length<20 || throttled || Date.now()-started>15000)return;
     // Keep the extra batch separate from the initial burst.
@@ -1196,11 +1197,11 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
     if (["sendMessage", "sendPhoto", "sendDocument"].includes(method) && firstResponse === null) firstResponse = clock() - job.created_at;
   };
 
-  let outcome = "done";
+  let outcome = "done",processed=false;
   try {
     const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
     if (result?.mediaFailed) outcome = "failed";
-    await jobs.finish(job, outcome);
+    processed=true;
   } catch (error) {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {
@@ -1213,6 +1214,7 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
     }
     await jobs.retry(job, clock(), error?.retryAfter);
   }
+  if(processed)await commitMedia(jobs,job,outcome);
   console.info("media_job", {
     kind: job.kind, outcome, attempts: job.attempts,
     waiting_ms: started - job.created_at, processing_ms: clock() - started,
@@ -1224,14 +1226,20 @@ async function drainMedia(env, now) {
   const jobs = mediaJobs(env.DB);
   await jobs.sweep(now);
   const ready = await jobs.ready(now);
+  if(ready.length===4 && typeof jobs.pressure==="function"){
+    const p=await jobs.pressure(now).catch(()=>null);
+    if(p)console.info("media_pressure",{active:p.active,running:p.running,oldest_ms:p.oldest==null?0:Math.max(0,now-p.oldest)});
+  }
   // Preserve order within a user's retry batch while serving other users concurrently.
   if(ready.length)console.info(JSON.stringify({event:"media_retry_batch",size:ready.length,oldest_ready_ms:Math.max(0,...ready.map(row=>now-row.ready_at)),owners:new Set(ready.map(row=>row.owner_id)).size}));
   const lanes=new Map();
+  let failed=0;
   for(const job of ready){
-    const run=()=>processMedia(env,jobs,job.owner_id,job.message_id);
+    const run=()=>processMedia(env,jobs,job.owner_id,job.message_id).catch(()=>{failed++;});
     lanes.set(job.owner_id,(lanes.get(job.owner_id)??Promise.resolve()).then(run,run));
   }
   await Promise.allSettled(lanes.values());
+  if(failed)console.warn("media_lane_failed",{failed});
 }
 
 async function acceptMedia(env, queued, ctx, now) {

@@ -44,9 +44,9 @@ export function mediaJobs(db) {
       const { meta } = await q(`INSERT INTO media_jobs
         (owner_id, message_id, kind, payload, created_at, ready_at, state)
         SELECT ?, ?, ?, ?, ?, ?, 'pending'
-        WHERE (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND state IN ('pending','running')) < 3
-          AND (SELECT COUNT(*) FROM media_jobs WHERE owner_id = ? AND created_at >= ?) < 12
-          AND (SELECT COUNT(*) FROM media_jobs WHERE state IN ('pending','running')) < 100
+        WHERE NOT EXISTS (SELECT 1 FROM media_jobs WHERE owner_id = ? AND state IN ('pending','running') LIMIT 1 OFFSET 2)
+          AND NOT EXISTS (SELECT 1 FROM media_jobs WHERE owner_id = ? AND created_at >= ? LIMIT 1 OFFSET 11)
+          AND NOT EXISTS (SELECT 1 FROM media_jobs WHERE state IN ('pending','running') LIMIT 1 OFFSET 99)
         ON CONFLICT(owner_id, message_id) DO NOTHING`,
       owner, id, kind, payload, now, now, owner, owner, now - repeatWindow).run();
       if (meta.changes) return "queued";
@@ -59,6 +59,9 @@ export function mediaJobs(db) {
           AND (state = 'pending' OR (state = 'running' AND lease_until <= ?))
         RETURNING owner_id, message_id, kind, payload, created_at, attempts, lease_until`,
       now + leaseMs, owner, id, maxAttempts, now, now).first();
+    },
+    async pressure(now) {
+      return q("SELECT COUNT(*) AS active, coalesce(sum(CASE WHEN state='running' THEN 1 ELSE 0 END),0) AS running, min(CASE WHEN state='pending' AND ready_at<=? THEN ready_at END) AS oldest FROM media_jobs WHERE state IN ('pending','running')",now).first();
     },
     async ready(now) {
       return (await q(`SELECT owner_id, message_id, ready_at FROM (
@@ -138,4 +141,13 @@ export function mediaUpdate(update, allowlist) {
   const kind = message.voice?.file_id ? "voice" : message.document?.file_id ? "document" : null;
   if (!kind || typeof message[kind].file_id !== "string" || message[kind].file_id.length > 512) return null;
   return { message, kind };
+}
+
+export async function commitMedia(jobs,job,outcome){
+  // Retry the lease-guarded DB write, never the Telegram call, on a transient commit failure.
+  try{return await jobs.finish(job,outcome);}
+  catch{
+    console.warn("media_commit_retry");
+    return jobs.finish(job,outcome);
+  }
 }
