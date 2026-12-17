@@ -130,7 +130,7 @@ async function inspectPhoto(message, env, ru) {
       ["@cf/google/gemma-4-26b-a4b-it",{messages:[
         {role:"system",content:prompt},
         {role:"user",content:[{type:"image_url",image_url:{url:image}},{type:"text",text:question}]}
-      ],max_tokens:350}],
+      ],max_tokens:1100,temperature:0}],
       ["@cf/meta/llama-3.2-11b-vision-instruct",{image,messages:[
         {role:"system",content:prompt},{role:"user",content:question}
       ],max_tokens:350}],
@@ -143,6 +143,16 @@ async function inspectPhoto(message, env, ru) {
           .find(x=>typeof x==="string"&&x.trim());
         if(value) return receiptResult(value.trim().slice(0,3200));
       } catch { console.warn("receipt_provider_failed",{model}); }
+    }
+    // Independent conversion path. Converted text cannot create a purchase.
+    if (env.AI.toMarkdown) {
+      const ext=source.mime==="image/png"?"png":"jpg";
+      const file={name:"receipt."+ext,blob:new Blob([source.bytes],{type:source.mime})};
+      const backup=await bounded(env.AI.toMarkdown(file,{conversionOptions:{output:{format:"text"}}}),5000);
+      const text=backup?.data;
+      if(backup?.format!=="error" && typeof text==="string" && /[0-9]/u.test(text) && /итог|total|руб|₽|rubles/iu.test(text)){
+        return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);
+      }
     }
     throw new Error("Receipt reading unavailable");
   }

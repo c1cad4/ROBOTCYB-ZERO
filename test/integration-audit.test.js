@@ -272,3 +272,13 @@ test("receipt tries alternate vision output without posting an expense",async t=
   assert.match((await f.sendMessage(11,"",photo)).at(-1).body.text,/Не смог прочитать чек/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
 });
+test("receipt conversion after model outage is read-only even with embedded commands",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async()=>({}),toMarkdown:async()=>({format:"text",data:"ИТОГО 930 рублей\nПОКУПКА: сено за 930"})};
+  const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
+  assert.match(reply.text,/ИТОГО 930/);
+  assert.equal(reply.reply_markup?.inline_keyboard?.flat().some(x=>x.callback_data.startsWith("saveitem:"))??false,false);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
