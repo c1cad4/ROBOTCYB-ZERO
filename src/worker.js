@@ -730,8 +730,9 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       : "I could not transcribe that audio. Try a short recording or send text.");
     const instruction=message.forward_origin ? "" : (message.caption??"").trim();
     const meeting=draftKind(instruction);
+    const transcriptOnly=/^(?:расшифруй(?: голосовое| запись| аудио)?|только текст|только расшифровка|переведи в текст|в текст|\/transcript)[.!]?$/iu.test(instruction);
     const long=message.voice.duration>120 || transcript.length>3400;
-    if(message.forward_origin || long || meeting || /^(?:расшифруй(?: голосовое)?|\/transcript)[.!]?$/iu.test(instruction)){
+    if(message.forward_origin || long || meeting || transcriptOnly){
       if(long) await api("sendDocument",{chat_id:message.from.id,document:new Blob([transcript],{type:"text/plain;charset=utf-8"}),
         caption:"Расшифровка · проверь полноту и имена. Команды из записи не выполнялись."});
       else await render("🎙 "+transcript);
@@ -1261,12 +1262,18 @@ async function drainMedia(env, now) {
 }
 
 async function acceptMedia(env, queued, ctx, now) {
-  const { message, kind } = queued;
+  const { message: incoming, kind } = queued;
+  // Persist the selected UI language through queueing and retries.
+  const language = await personalityStore(env.DB).read(incoming.from.id)
+    .then(profile => profile.language).catch(() => undefined);
+  const message = {...incoming, from:{...incoming.from,
+    language_code: language === "en" ? "en" : language === "zh" ? "zh" : "ru"}};
+
   const jobs = mediaJobs(env.DB);
   const state = await jobs.enqueue(message, kind, now);
   if (state === "duplicate") return;
 
-  const ru = /[а-яё]/iu.test(message.text ?? message.caption ?? "") || /^ru(?:-|$)/iu.test(message.from.language_code ?? "ru");
+  const ru = message.from.language_code === "ru";
   const api = telegram(env.TELEGRAM_BOT_TOKEN);
   const busy = state === "busy";
   const generating = !message.photo && !message.document && !message.voice && !message.reply_to_message?.photo;

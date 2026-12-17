@@ -232,3 +232,27 @@ test("rc13 partial mint price does not leak to other project or pool quantities"
   assert.doesNotMatch(result.split("CicadaFarm")[1],/Справочная цена/);
   assert.doesNotMatch(result,/Ликвидность пула:/);
 });
+
+test("audio through webhook respects language, transcript-only intent and duplicate delivery",async t=>{
+  const f=fixture(t),sent=[];
+  f.env.AI={run:async()=>({text:"Напомни через 5 минут купить яблоки"})};
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"voice/test.ogg"}});
+    if(url.endsWith(".ogg"))return new Response("audio");
+    if(url.endsWith("/sendMessage"))sent.push(JSON.parse(options.body).text);
+    return Response.json({ok:true,result:{message_id:77}});
+  });
+  for(const [kind,id,caption] of [["voice",11,"Только текст"],["audio",12,""]]){
+    if(id===12)await f.click(12,"hub:en");
+    const message=f.message(id,"",{from:{id,language_code:id===11?"en":"ru"},caption,[kind]:{file_id:"abc",duration:3}});
+    sent.length=0;
+    for(let i=0;i<2;i++){
+      const req=new Request("https://worker.test/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":f.env.TELEGRAM_WEBHOOK_SECRET},body:JSON.stringify({message})});
+      assert.equal((await worker.fetch(req,f.env)).status,200);
+    }
+    assert.equal(sent.length,2);
+    assert.match(sent[0],id===11?/Файл получил/:/File received/);
+    assert.match(sent[1],/^🎙 Напомни/);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
+});
