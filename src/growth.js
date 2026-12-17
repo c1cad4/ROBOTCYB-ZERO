@@ -84,7 +84,7 @@ export async function hub(action, db, owner, render, now, language) {
   }
   if(action==="pro"){
     const selected=choices[p.proChoice];
-    return render(["RobotCYB PRO · изучаем спрос. Платежи отключены.",
+    return render(["RobotCYB PRO · изучаем спрос. Платежи отключены.\nПример тарифов — /plans · Баланс — /balance.",
       "Что тебе пригодится больше всего? Сохраняю один выбор в твоём профиле. Это не подписка.",
       selected?"Твой выбор · "+selected:p.proInterest?"Интерес отмечен.":"Можно пропустить."].join("\n\n"),
       [...Object.entries(choices).map(([k,v])=>[button((p.proChoice===k?"✓ ":"")+v,"hub:vote:"+k)]),
@@ -100,16 +100,21 @@ export async function hub(action, db, owner, render, now, language) {
 export async function reserveChat(db, owner, now) {
   const minute = Math.floor(now / 60000);
   const day = Math.floor(now / 86400000);
-  const start = JSON.stringify({usage:{minute,day,burst:1,total:1}});
+  const start = JSON.stringify({usage:{minute,day,burst:1,total:1,firstDay:day,days:1,requests:1,d2:0,d7:0}});
   const result = await db.prepare(`INSERT INTO everyday_items
     (id,owner_id,message_id,kind,title,content,state,created_at)
     VALUES (?,?,0,'note',?,?,'saved',?)
     ON CONFLICT(owner_id,message_id,kind) DO UPDATE SET content=json_set(content,
+      '$.usage.firstDay',coalesce(json_extract(content,'$.usage.firstDay'),?),
+      '$.usage.days',CASE WHEN json_extract(content,'$.usage.firstDay') IS NULL THEN 1 ELSE json_extract(content,'$.usage.days')+(json_extract(content,'$.usage.day') IS NOT ?) END,
+      '$.usage.requests',coalesce(json_extract(content,'$.usage.requests'),0)+1,
+      '$.usage.d2',CASE WHEN json_extract(content,'$.usage.firstDay')+2=? THEN 1 ELSE coalesce(json_extract(content,'$.usage.d2'),0) END,
+      '$.usage.d7',CASE WHEN json_extract(content,'$.usage.firstDay')+7=? THEN 1 ELSE coalesce(json_extract(content,'$.usage.d7'),0) END,
       '$.usage.minute', ?, '$.usage.day', ?,
       '$.usage.burst', CASE WHEN json_extract(content,'$.usage.minute')=? THEN json_extract(content,'$.usage.burst')+1 ELSE 1 END,
       '$.usage.total', CASE WHEN json_extract(content,'$.usage.day')=? THEN json_extract(content,'$.usage.total')+1 ELSE 1 END)
     WHERE title=excluded.title AND (json_extract(content,'$.usage.minute') IS NOT ? OR json_extract(content,'$.usage.burst')<12)
       AND (json_extract(content,'$.usage.day') IS NOT ? OR json_extract(content,'$.usage.total')<200)`)
-    .bind(crypto.randomUUID(),owner,profileTitle,start,now,minute,day,minute,day,minute,day).run();
+    .bind(crypto.randomUUID(),owner,profileTitle,start,now,day,day,day,day,minute,day,minute,day,minute,day).run();
   return Boolean(result.meta.changes);
 }

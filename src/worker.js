@@ -1,3 +1,4 @@
+import {economy,economyText} from "./economy.js";
 import {pro as officeReply} from "./pro.js";
 import {radar} from "./radar.js";
 import {discover,expireDirectory} from "./directory.js";
@@ -313,6 +314,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
   }
   if (/^watchurl:[a-f0-9-]{36}$/u.test(query.data)) return stopWatch(env.DB, query.from.id, query.data.slice(9), render);
   if (/^undoentry:[a-f0-9-]{36}$/u.test(query.data)) return undoEntry(env.DB, query.from.id, query.data.slice(10), render);
+  if(query.data?.startsWith("eco:"))return economy(env.DB,query.from.id,query.data.slice(4),now,render);
   if (query.data?.startsWith("hub:")) return hub(query.data.slice(4), env.DB, query.from.id, render, now, t === copy.ru ? "ru" : "en");
   if (query.data === "eye:journal") return oracleJournal(env,query.from.id,render);
   if (query.data?.startsWith("eye:")) return oracleCallback(query.data,env,query.from.id,now,render);
@@ -608,6 +610,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
     if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
     if(pilotAllowlist(env).includes(String(message.from.id))&&await discover(env.DB,api,question,now,render)!==false)return;
+    if(await economyText(env.DB,message.from.id,question,now,render)!==false)return;
     if(await officeReply(env.DB,message.from.id,question,now,render,api)!==false)return;
     if(await seven(env.DB,message.from.id,question,now,render)!==false)return;
     if(await six(env.DB,message.from.id,question,now,render)!==false)return;
