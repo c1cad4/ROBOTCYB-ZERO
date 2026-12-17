@@ -1,3 +1,4 @@
+import {discover,expireDirectory} from "./directory.js";
 import {expireCouncils} from "./council.js";
 import {deliverSocial} from "./social.js";
 import {seven} from "./seven.js";
@@ -198,6 +199,7 @@ function telegram(token) {
     });
     const data = await response.json();
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
+    if(data.ok && (method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
     if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
@@ -595,6 +597,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   }
   if(question && !message.forward_date && !message.reply_to_message && message.chat.type==="private"){
     if(await projectMemory(env.DB,message.from.id,question,now,render)!==false)return;
+    if(pilotAllowlist(env).includes(String(message.from.id))&&await discover(env.DB,api,question,now,render)!==false)return;
     if(await seven(env.DB,message.from.id,question,now,render)!==false)return;
     if(await six(env.DB,message.from.id,question,now,render)!==false)return;
     const style=styleChoice(question);
@@ -1299,6 +1302,7 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
+        if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
         track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
