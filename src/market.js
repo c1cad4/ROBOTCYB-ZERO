@@ -1,3 +1,4 @@
+import samples from "./market-sample.js";
 import { reserveCards, reserveText } from "./solana-reserves.js";
 const tokens = {
   robotcyb: { name: "RobotCYB", mint: "8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump", pool: "5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ" },
@@ -296,6 +297,8 @@ export async function marketReply(source, env) {
         chain ??= reserveCards();
         const row=(await chain).find(r=>r.mint===token.mint);
         if(row) return reserveText(row,token);
+        const sample=sampleCard(samples,token);
+        if(sample) return sample;
         const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
           Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
           error?.message==="Market API cooldown"?"Повторный запрос отложен.":
@@ -333,4 +336,32 @@ async function indicativeQuote(token){
       return "\nСправочная цена токена вне пула · "+money(price)+"\nGeckoTerminal · получено "+new Date(fetchedAt).toISOString().slice(0,16).replace("T"," ")+" UTC";
   } catch { /* Continue with independent mint reference. */ }
   return mintQuote(token).catch(()=>"");
+}
+
+// No chat data, third-party labels or dynamic URLs in the deployment artifact.
+export async function collectPublicPools(){
+  return (await Promise.all(Object.values(tokens).map(async token=>{
+    try {
+      const {pool,fetchedAt,source="GeckoTerminal",stale}=await displayedPool(undefined,token);
+      const side=tokenSide(pool,token.mint),a=pool.attributes;
+      if(stale||!side||!solanaAddress.test(a.address)||token.pool&&token.pool!==a.address)return;
+      const price=marketNumber(a[side+"_token_price_usd"]);
+      const reserve=marketNumber(a.reserve_in_usd),volume=marketNumber(a.volume_usd?.h24);
+      if(!(price>0&&reserve>0))return;
+      return {mint:token.mint,address:a.address,source,fetchedAt,price,reserve,volume};
+    } catch { return; }
+  }))).filter(Boolean);
+}
+export function sampleCard(rows,token,now=Date.now()){
+  const row=rows.find(r=>r.mint===token.mint);
+  if(!row||!solanaAddress.test(row.address)||token.pool&&token.pool!==row.address||
+     !Number.isSafeInteger(row.fetchedAt)||row.fetchedAt>now||now-row.fetchedAt>=86400000||
+     !(row.price>0&&row.reserve>0))return null;
+  return [token.name+" · Solana · архивный снимок",
+    "Текущие данные недоступны. Цифры на момент снимка.",
+    row.source+" · "+new Date(row.fetchedAt).toISOString().slice(0,16).replace("T"," ")+" UTC",
+    "Цена в пуле на тот момент: "+money(row.price),
+    "Ликвидность: "+money(row.reserve),
+    "Объём за предшествующие 24 ч: "+money(row.volume),
+    "https://www.geckoterminal.com/ru/solana/pools/"+row.address].join("\n");
 }

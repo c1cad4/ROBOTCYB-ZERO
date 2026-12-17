@@ -160,3 +160,13 @@ test("project batch validates network, pool and mint before using a fallback",as
   assert.doesNotMatch(result,/Ликвидность пула: (?:999|888)/);
   assert.match(result,/CicadaFarm · Solana\nДанные пула сейчас недоступны/);
 });
+test("archived pool expires, rejects future time, foreign mint and wrong pool",async()=>{
+  const {sampleCard}=await import("../src/market.js");
+  const pool="5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+  const token={mint:"A",name:"Test",pool};
+  const row={mint:"A",address:pool,fetchedAt:123,price:1,reserve:2,volume:null,source:"Test"};
+  assert.match(sampleCard([row],token,124),/архивный снимок.*\n.*\n.*UTC/);
+  for(const time of [122,86400123])assert.equal(sampleCard([row],token,time),null);
+  for(const patch of [{mint:"B"},{address:"1".repeat(32)},{price:0}])
+    assert.equal(sampleCard([{...row,...patch}],token,124),null);
+});
