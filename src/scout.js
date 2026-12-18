@@ -1,0 +1,33 @@
+import {chatCompletion} from "./chat-provider.js";
+import {react} from "./reactions.js";
+const key="scout-offset-v1";
+export function scoutQuestion(m,main,pilots){
+  if(!m?.from||m.sender_chat||m.forward_origin||m.via_bot||m.chat?.username?.toLowerCase()!=="robotcyb"||
+     m.chat.type!=="supergroup"||m.message_thread_id!==2670||!m.is_topic_message)return;
+  const q=/^\/ask@robotcyb_scout_bot\s+(.{5,350})$/iu.exec(m.text||"")?.[1];
+  if(m.from.is_bot)return String(m.from.id)===main?q:undefined;
+  if(pilots.includes(String(m.from.id)))return q;
+}
+export async function scoutTick(env,api,pilots,now){
+  const db=env.DB;
+  const me=await api("getMe",{});
+  if(me?.username?.toLowerCase()!=="robotcyb_scout_bot")throw Error("Scout identity");
+  const row=await db.prepare("SELECT content FROM everyday_items WHERE id=?").bind(key).first();
+  const updates=await api("getUpdates",{offset:Number(row?.content||0),limit:50,timeout:0,allowed_updates:["message"]});
+  for(const u of updates){
+    const m=u.message;
+    const question=scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
+    const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),now).run();
+    if(!claim.meta.changes||!question||Math.abs(now-m.date*1000)>240000)continue;
+    let text="SCOUT · Не удалось получить ответ модели. Выводов нет.";
+    try{
+      const a=await chatCompletion(env.AI,{messages:[
+        {role:"system",content:"Ты SCOUT, исследователь группы RobotCYB. Ответь по-русски до 400 знаков. Предложи конкретный эксперимент, метрику и критерий успеха. Не выдумывай факты, ссылки или выполненные проверки. Не пиши команды и упоминания."},
+        {role:"user",content:question}],max_tokens:240});
+      if(a.response?.trim()&&!/[@/]|https?:/i.test(a.response))text="SCOUT · "+a.response.trim().slice(0,480);
+    }catch{console.warn("scout_model_failed")}
+    await api("sendMessage",{chat_id:m.chat.id,message_thread_id:m.message_thread_id,reply_parameters:{message_id:m.message_id},text});
+    await react(m,api);
+    break;
+  }
+}

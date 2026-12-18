@@ -1,3 +1,4 @@
+import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
 import {pro as officeReply} from "./pro.js";
@@ -203,7 +204,7 @@ function telegram(token) {
     });
     const data = await response.json();
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
-    if(data.ok && (method==='getMe'||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
+    if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
     if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
@@ -1381,6 +1382,7 @@ export default {
     }
     const minute = event.cron === "* * * * *";
     if (minute) {
+      if(env.SCOUT_BOT_TOKEN)track("scout",scoutTick(env,telegram(env.SCOUT_BOT_TOKEN),pilotAllowlist(env),now));
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
