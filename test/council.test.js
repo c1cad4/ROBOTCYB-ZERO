@@ -166,3 +166,9 @@ test("Scout only replies once to coordinator in designated topic",async t=>{
  assert.equal(sent[0].reply_parameters.message_id,7);
  assert.match(sent[0].text,/Сравнить/);
 });
+test("Scout health records only stage and numeric Telegram code",async t=>{
+ const f=fixture(t);
+ await assert.rejects(scoutTick(f.env,async()=>{throw Object.assign(Error("private"),{telegramCode:401})},[],f.time));
+ const row=await f.env.DB.prepare("SELECT content FROM everyday_items WHERE id='scout-health-v1'").bind().first();
+ assert.equal(row.content,"getMe-401");
+});

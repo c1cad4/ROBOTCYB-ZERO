@@ -10,15 +10,23 @@ export function scoutQuestion(m,main,pilots){
 }
 export async function scoutTick(env,api,pilots,now){
   const db=env.DB;
+  let stage="getMe", outcome="idle";
+  try {
   const me=await api("getMe",{});
   if(me?.username?.toLowerCase()!=="robotcyb_scout_bot")throw Error("Scout identity");
+  stage="offset";
   const row=await db.prepare("SELECT content FROM everyday_items WHERE id=?").bind(key).first();
+  stage="getUpdates";
   const updates=await api("getUpdates",{offset:Number(row?.content||0),limit:50,timeout:0,allowed_updates:["message"]});
   for(const u of updates){
     const m=u.message;
     const question=scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
+    stage="claim";
     const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),now).run();
-    if(!claim.meta.changes||!question||Math.abs(now-m.date*1000)>240000)continue;
+    if(!claim.meta.changes)continue;
+    if(!question){outcome="filtered";continue}
+    if(Math.abs(now-m.date*1000)>240000){outcome="expired";continue}
+    stage="model";
     let text="SCOUT · Не удалось получить ответ модели. Выводов нет.";
     try{
       const a=await chatCompletion(env.AI,{messages:[
@@ -26,8 +34,22 @@ export async function scoutTick(env,api,pilots,now){
         {role:"user",content:question}],max_tokens:240});
       if(a.response?.trim()&&!/[@/]|https?:/i.test(a.response))text="SCOUT · "+a.response.trim().slice(0,480);
     }catch{console.warn("scout_model_failed")}
+    stage="sendMessage";
     await api("sendMessage",{chat_id:m.chat.id,message_thread_id:m.message_thread_id,reply_parameters:{message_id:m.message_id},text});
+    outcome="sent";
+    stage="reaction";
     await react(m,api);
     break;
+  }
+  } catch(error) {
+    outcome=stage+"-"+(Number.isInteger(error?.telegramCode)?error.telegramCode:"failed");
+    throw error;
+  } finally {
+    await db.prepare(`INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at)
+      VALUES('scout-health-v1',0,-102,'note','SCOUT',?,'sent',?)
+      ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at
+      WHERE excluded.created_at>=everyday_items.created_at AND
+      (excluded.content!='idle' OR excluded.created_at-everyday_items.created_at>=600000)`)
+      .bind(outcome,now).run();
   }
 }
