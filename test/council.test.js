@@ -172,3 +172,15 @@ test("Scout health records only stage and numeric Telegram code",async t=>{
  const row=await f.env.DB.prepare("SELECT content FROM everyday_items WHERE id='scout-health-v1'").bind().first();
  assert.equal(row.content,"getMe-401");
 });
+test("Scout verifies its own group access when polling is empty",async t=>{
+ const f=fixture(t);
+ await scoutTick(f.env,async(method,b)=>{
+   if(method==="getMe")return {id:123,username:"robotcyb_scout_bot"};
+   if(method==="getUpdates")return [];
+   assert.equal(method,"getChatMember");
+   assert.deepEqual(b,{chat_id:"@robotcyb",user_id:123});
+   return {status:"restricted",can_send_messages:false};
+ },[],f.time);
+ const row=await f.env.DB.prepare("SELECT content FROM everyday_items WHERE id=?").bind("scout-health-v1").first();
+ assert.equal(row.content,"idle-restricted-muted");
+});

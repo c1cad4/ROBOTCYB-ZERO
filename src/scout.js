@@ -18,6 +18,14 @@ export async function scoutTick(env,api,pilots,now){
   const row=await db.prepare("SELECT content FROM everyday_items WHERE id=?").bind(key).first();
   stage="getUpdates";
   const updates=await api("getUpdates",{offset:Number(row?.content||0),limit:50,timeout:0,allowed_updates:["message"]});
+  if(!updates.length){
+    const previous=await db.prepare("SELECT created_at FROM everyday_items WHERE id=?").bind("scout-health-v1").first();
+    if(previous && now-previous.created_at<120000)return;
+    stage="getChatMember";
+    const member=await api("getChatMember",{chat_id:"@robotcyb",user_id:me.id});
+    const status=["member","administrator","left","kicked","restricted"].includes(member?.status)?member.status:"unknown";
+    outcome="idle-"+status+(member?.can_send_messages===false?"-muted":"");
+  }
   for(const u of updates){
     const m=u.message;
     const question=scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
