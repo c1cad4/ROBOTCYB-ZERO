@@ -1,3 +1,4 @@
+import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
 import {pro as officeReply} from "./pro.js";
 import {radar} from "./radar.js";
@@ -1182,6 +1183,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     ui=language==="en" ? copy.en : language==="zh" ? t : copy.ru;
   }
   if (query) return fromCallback(query, store, dialogs, api, ui, now, env);
+  if(message.from.is_bot===false)env.queueReaction?.(message,api);
   return fromMessage(message, store, dialogs, api, ui, now, env);
 }
 
@@ -1352,7 +1354,10 @@ export default {
       const now = Date.now();
       const queued = mediaUpdate(update, privateAccess(env));
       if (queued) await acceptMedia(env, queued, ctx, now);
-      else await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl, ORACLE_URL: url.origin + "/oracle" } : env, undefined, now);
+      else {
+        if(ctx?.waitUntil && env.TELEGRAM_REACTIONS!=="off")env={...env,queueReaction:(m,api)=>ctx.waitUntil(react(m,api))};
+        await handleUpdate(update, onStaging ? { ...env, TERMINAL_APP_URL: terminalUrl, ORACLE_URL: url.origin + "/oracle" } : env, undefined, now);
+      }
       return new Response("ok");
     } catch (error) {
       const headers = Number.isSafeInteger(error.retryAfter) ? { "Retry-After": String(error.retryAfter) } : {};

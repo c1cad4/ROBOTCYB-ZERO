@@ -138,4 +138,13 @@ test("council AI receives only round data, stop and bot commands are inert",asyn
  await f.send("/council стоп",{},f.time+902000);
  await f.answer(41,6,"Поздно");
  assert.match(f.posts.at(-1).text,/остановлено/);
+});test("react once only to an accepted peer answer",async t=>{
+ const f=panel(t),ids=[];
+ f.env.queueReaction=m=>ids.push(m.from.id);
+ await f.add(41);
+ await f.send("/council вопрос Как проверить идею?");
+ await f.answer(42,2,"Готово!");
+ await f.answer(41,2,"Готово!");
+ await f.answer(41,2,"Готово!");
+ assert.deepEqual(ids,[41]);
 });

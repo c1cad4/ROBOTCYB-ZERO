@@ -64,6 +64,7 @@ export async function sharedChat(update, env, api, allowed, now=Date.now()) {
       return api("sendMessage",{...target,text:"Пример — «Опрос: Когда встречаемся?; В пятницу; В субботу»."});
     return api("sendPoll",{...target,question,options:answers.map(text=>({text})),is_anonymous:true});
   }
+  if(!guest&&!privateIntents.test(source))env.queueReaction?.(message,api);
   const contextualLookup = /^(?:покажи|проверь|что с|что тут с|глянь)(?:\s|$)/iu.test(source);
   const style=guest?"":await groupTone(env.DB,message);
   const reply = privateIntents.test(source) ? await conversationReply(source, context, env,style)

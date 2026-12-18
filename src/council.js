@@ -67,6 +67,7 @@ export async function council(m,env,api,name,allowed,now){
       if((m.councilRetry||0)<5)return council({...m,councilRetry:(m.councilRetry||0)+1},env,api,name,allowed,now);
       return true;
     }
+    env.queueReaction?.(m,api);
     if(r.answers.every(Boolean)){
       const result=await summary(env.AI,r);
       delete c.round;
