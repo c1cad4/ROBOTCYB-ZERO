@@ -46,7 +46,7 @@ export async function scoutTick(env,api,pilots,now){
     await api("sendMessage",{chat_id:m.chat.id,message_thread_id:m.message_thread_id,reply_parameters:{message_id:m.message_id},text});
     outcome="sent";
     stage="reaction";
-    await react(m,api);
+    await react({...m,text:question},api);
     break;
   }
   } catch(error) {

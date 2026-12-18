@@ -151,17 +151,20 @@ test("council AI receives only round data, stop and bot commands are inert",asyn
 
 import {scoutTick} from "../src/scout.js";
 test("Scout only replies once to coordinator in designated topic",async t=>{
- const f=fixture(t),sent=[];
+ const f=fixture(t),sent=[],reactions=[];
  const m={chat:{username:"robotcyb",type:"supergroup",id:-700},from:{is_bot:true,id:41},message_id:7,date:f.time/1000,is_topic_message:true,message_thread_id:2670,text:"/ask@robotcyb_scout_bot Как проверить идею?"};
  f.env.TELEGRAM_BOT_TOKEN="41:test";
  f.env.AI={run:async()=>({response:"Сравнить десять примеров."})};
  const api=async(method,b)=>{
    if(method==="getMe")return {username:"robotcyb_scout_bot"};
    if(method==="getUpdates")return [{...m,from:{id:42,is_bot:true}},{...m,message_thread_id:1},m].map((message,i)=>({message,update_id:i+1}));
+   if(method==="getChat")return {id:b.chat_id};
+   if(method==="setMessageReaction"){reactions.push(b.reaction[0].emoji);return}
    sent.push(b);
  };
  const tick=()=>scoutTick(f.env,api,[],f.time);
  await Promise.all([tick(),tick()]);
+ assert.deepEqual(reactions,["🤔"]);
  assert.equal(sent.length,1);
  assert.equal(sent[0].reply_parameters.message_id,7);
  assert.match(sent[0].text,/Сравнить/);
