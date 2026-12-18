@@ -1141,7 +1141,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     }
     if (/^\/admin(?:@robotcyb_bot)?\s+telegram\s*$/iu.test(message.text)) {
       const [me,hook,group]=await Promise.all([
-        api("getMe",{}),api("getWebhookInfo",{}),api("getChat",{chat_id:"@robot_cyb"})
+        api("getMe",{}),api("getWebhookInfo",{}),api("getChat",{chat_id:"@robotcyb"})
       ].map(task=>task.catch(()=>null)));
       const member=me?.id&&group?.id?await api("getChatMember",{chat_id:group.id,user_id:me.id}).catch(()=>null):null;
       const flag=v=>v===true?"да":v===false?"нет":"неизвестно";
@@ -1152,7 +1152,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
         "Связь ботов · "+flag(me?.can_communicate_with_bots),
         "Inline · "+flag(me?.supports_inline_queries),
         "Гостевые запросы · "+flag(me?.supports_guest_queries),
-        "@robot_cyb · "+(group?.type||"неизвестно")+" · "+(member?.status||"статус неизвестен"),
+        "@robotcyb · "+(group?.type||"неизвестно")+" · "+(member?.status||"статус неизвестен"),
         "Webhook · "+flag(hook?Boolean(hook.url):undefined)+" · очередь "+(hook?.pending_update_count??"?"),
         "События · "+(hook?.allowed_updates?.join(", ")||"список не указан")
       ].join("\n");
