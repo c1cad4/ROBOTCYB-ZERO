@@ -11,11 +11,23 @@ const reports=Object.freeze({
     unsold:"Риск остатков · Ограниченная пробная партия. Метрика: доля единиц, не реализованных к концу периода. Нужны объём выпуска, подтверждённое использование и допустимый остаток.",
   }),
 });
+const farmReports=Object.freeze({
+  [scout]:"Спрос · 14 дней по одной объявленной цене. Отмечать повторные и подтверждённые заявки, считать подтверждённый объём в десятках за неделю. Не считать устный интерес заказом. Нужны плановый выпуск и объём подтверждённых заявок.",
+  [bob]:"Расходы · Замерить стоимость пробной партии и доставки за 14 дней. Записать корм, упаковку и маршрут, разделить переменные расходы на объём в десятках. Метрика: рублей на десяток. Нужны цена продажи, фактические расходы и допустимая себестоимость.",
+});
+function farmDemandCheck(q){
+  if(typeof q!=="string")return false;
+  const egg=/\b(?:eggs?|layers?)\b|(?:^|[^\p{L}])(?:яйц[\p{L}]*|яиц|несуш[\p{L}]*)(?=$|[^\p{L}])/iu;
+  const demand=/\b(?:demand|orders?)\b|(?:^|[^\p{L}])(?:спрос[\p{L}]*|заказ[\p{L}]*|сбыт[\p{L}]*)(?=$|[^\p{L}])/iu;
+  return egg.test(q)&&demand.test(q);
+}
 const names=Object.freeze({[scout]:"SCOUT",[bob]:"BOB"});
 export const missingRoleReport="Нет пригодной метрики для моей роли.";
 export async function chooseRoleReport(name,p,request) {
   const options=Object.hasOwn(reports,name)?reports[name]:null;
   if(!options)return missingRoleReport;
+  if(farmDemandCheck(p?.q))return farmReports[name];
+  if(typeof request!=="function")return missingRoleReport;
   const keys=Object.keys(options);
   const role=name===scout?"исследователь подтверждённого спроса":"проверяющий расходы и риски, не спрос";
   for(let i=0;i<2;i++){
@@ -38,7 +50,7 @@ export async function chooseRoleReport(name,p,request) {
 export function isolatedCouncilSummary(r) {
   const expected=[scout,bob];
   const answers=expected.map(name=>r.answers[r.names.indexOf(name)]||"");
-  const valid=answers.map((answer,i)=>Object.values(reports[expected[i]]).find(text=>answer===names[expected[i]]+" · "+text)||"");
+  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),farmReports[expected[i]]].find(text=>answer===names[expected[i]]+" · "+text)||"");
   const supplied=answers.filter(Boolean).length, qualified=valid.filter(Boolean).length;
   return [
     `Доставлено: ${supplied} из 2. Роли: ${qualified} из 2.`,

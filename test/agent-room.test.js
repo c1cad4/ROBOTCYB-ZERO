@@ -213,7 +213,7 @@ test("isolated council sends different model instructions and leaves a single sa
     return f.api(method,body);
   };
   const run=m=>sharedChat({message:m},env,f.api,[],now,scoutApi);
-  await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на яйца?",{message_id:11}));
+  await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на доставку наборов?",{message_id:11}));
   const mainAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
   await handleRoomAsk(mainAsk,env,f.api,SCOUT,now);
   await run(message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:mainAsk}));
@@ -246,7 +246,7 @@ test("isolated council after restart: both reply orders, concurrent duplicates a
     const ai={run:async (_model,input)=>({response:input.messages[0].content.includes("проверяющий расходы")?'{"axis":"unsold"}':'{"axis":"commitment"}'})};
     const make=()=>({...f.env,AI:ai});
     const run=(m,at=now)=>sharedChat({message:m},make(),f.api,[],at,link);
-    await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на яйца?",{message_id:11}));
+    await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на доставку наборов?",{message_id:11}));
     const scoutAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
     const bobAsk=message(bot(SCOUT),relayed[0].text,{message_id:502});
     await handleRoomAsk(scoutAsk,make(),f.api,SCOUT,now);
@@ -277,4 +277,24 @@ test("cancelled isolated council never emits a decision from late replies",async
   await expireCouncils(f.stage,now+360000,f.api,["11"]);
   assert.equal(f.posts.filter(x=>x.text.startsWith("Доставлено:")).length,0);
   assert.equal(f.posts.filter(x=>x.text==="Обсуждение остановлено.").length,1);
+});
+
+test("live G2 through Telegram adapter: farm checks stay useful with missing model binding",async t=>{
+  const f=setup(t);
+  const {recordRelayedCouncil}=await import("../src/council.js");
+  const link=async(method,body)=>f.api(method,body);
+  const run=m=>sharedChat({message:m},f.env,f.api,[],now,link);
+  await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на яйца перед увеличением до 200 несушек? Проба на 14 дней.",{message_id:11}));
+  const mainAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
+  const bobAsk=message(bot(SCOUT),f.posts[1].text,{message_id:502});
+  await handleRoomAsk(mainAsk,f.env,f.api,SCOUT,now);
+  await run(message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:mainAsk}));
+  const bob=()=>handleRoomAsk(bobAsk,f.env,f.api,BOB,now,undefined,cfg,
+    (p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now));
+  await Promise.all([bob(),bob()]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[2].text,/SCOUT · Спрос.*подтверждённ.*десятк/iu);
+  assert.match(f.posts[3].text,/BOB · Расходы.*рублей на десяток/iu);
+  assert.match(f.posts[4].text,/Роли: 2 из 2/);
+  assert.match(f.posts[4].text,/Следующий шаг/);
 });

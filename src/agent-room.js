@@ -1,6 +1,6 @@
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
-import {councilScoutSuffix,chooseRoleReport,missingRoleReport} from "./council-roles.js";
+import {councilScoutSuffix,chooseRoleReport} from "./council-roles.js";
 
 export const MAIN = "robotcyb_bot", SCOUT = "robotcyb_scout_bot", BOB = "robotcyb_bob_bot";
 const names = [MAIN, SCOUT, BOB];
@@ -88,7 +88,7 @@ export function classifyAgentRequest(m,cfg,name,now) {
 }
 
 async function defaultAnswer(name,p,ai) {
-  if(p.council)return ai?chooseRoleReport(name,p,async input=>(await bounded(chatCompletion(ai,input),4200))?.response):missingRoleReport;
+  if(p.council)return chooseRoleReport(name,p,ai?async input=>(await bounded(chatCompletion(ai,input),4200))?.response:undefined);
   if(!ai)return null;
   const result=await bounded(chatCompletion(ai,{
     messages:[
