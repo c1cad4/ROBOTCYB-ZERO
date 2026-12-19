@@ -197,3 +197,71 @@ test("Telegram diagnostics are private to owner and hide webhook URL",async t=>{
  assert.doesNotMatch(out.text,/private.example/);
  assert.equal(out.protect_content,true);
 });
+
+function newsSource(t,start){
+  const origin="https://github.com/openai/openai-agents-python/releases/tag/";
+  let id=7001, tag="v1-fixture";
+  t.mock.method(globalThis,"fetch",async()=>Response.json({
+    id,tag_name:tag,published_at:new Date(start-3600000).toISOString(),html_url:origin+tag
+  }));
+  return {
+    next(){id++;tag="v"+id+"-fixture";},
+    receipt(f,id){return JSON.parse(f.sqlite.prepare("SELECT content FROM everyday_items WHERE message_id=-12").get()?.content??"{}")[id];},
+  };
+}
+
+test("news accepted with lost reply is UNKNOWN and never repeated in a later slot or after settings reset",async t=>{
+  const f=group(t),h=3600000,start=Date.UTC(2026,11,19,21),src=newsSource(t,start);
+  const post=[];
+  const api=async(method,body)=>{
+    if(method==="getChatAdministrators")return [{user:{id:11},status:"creator"}];
+    assert.equal(method,"sendMessage");
+    post.push(body);
+    if(post.length===1)throw new Error("Telegram fixture accepted the post before the response was lost");
+    return {message_id:12345};
+  };
+  await f.cmd("/social новости ии",{},start);
+  await deliverSocial(f.env.DB,start+h,api,["11"]);
+  assert.equal(src.receipt(f,7001).state,"unknown");
+  await f.cmd("/social стоп",{},start+2*h);
+  await f.cmd("/social новости ии",{},start+3*h);
+  await deliverSocial(f.env.DB,start+6*h,api,["11"]);
+  assert.equal(post.length,1);
+  src.next();
+  await Promise.all([deliverSocial(f.env.DB,start+12*h,api,["11"]),deliverSocial(f.env.DB,start+12*h,api,["11"])]);
+  assert.equal(post.length,2);
+  assert.deepEqual(src.receipt(f,7002),{state:"confirmed",at:start+12*h,id:12345});
+  assert.equal(src.receipt(f,7001).state,"unknown");
+});
+
+test("news restarts with a stranded claim, classifies it UNKNOWN, and never sends it again",async t=>{
+  const f=group(t),h=3600000,start=Date.UTC(2026,11,19,21),src=newsSource(t,start);
+  await f.cmd("/social новости ии",{},start);
+  // A persistent claim stranded after dispatch. No in-memory flags survive the restart.
+  f.sqlite.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES('fixture-restart',-55,-12,'note',?,?,'saved',?)")
+   .run("RobotCYB · Доставка новостей 1",JSON.stringify({
+     7001:{state:"started",at:start+h-60000},
+     7000:{state:"confirmed",at:start-97*h,id:202}
+   }),start+h-60000);
+  await f.tick(start+h);
+  assert.equal(f.posts.length,1); // configuration acknowledgement only
+  assert.equal(src.receipt(f,7001).state,"unknown");
+  assert.equal(src.receipt(f,7000),undefined);
+});
+
+test("news transport success without a valid Telegram receipt is UNKNOWN, not a counted post",async t=>{
+  const f=group(t),h=3600000,start=Date.UTC(2026,11,19,21),src=newsSource(t,start);
+  let posts=0;
+  const api=async(method)=>{
+    if(method==="getChatAdministrators")return [{user:{id:11},status:"creator"}];
+    assert.equal(method,"sendMessage");
+    posts++;return {}; // a locally ambiguous provider response, not a receipt
+  };
+  await f.cmd("/social новости ии",{},start);
+  await deliverSocial(f.env.DB,start+h,api,["11"]);
+  await deliverSocial(f.env.DB,start+6*h,api,["11"]);
+  assert.equal(posts,1);
+  assert.deepEqual(src.receipt(f,7001),{state:"unknown",at:start+h});
+  const c=JSON.parse(f.sqlite.prepare("SELECT content FROM everyday_items WHERE message_id=-8").get().content);
+  assert.equal(c.index,0);
+});

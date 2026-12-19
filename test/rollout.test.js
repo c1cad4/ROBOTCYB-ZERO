@@ -115,8 +115,10 @@ for(const limited of [false,true])test("real scheduler drains bounded waves, lim
   const insert=f.sqlite.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES (?,?,1,'reminder','Напоминание','проверка','saved',?,?)");
   for(let i=1;i<=45;i++)insert.run(String(i),i,f.time-2000,f.time-1000);
   t.mock.method(globalThis,"fetch",async(url,opts)=>{
-    sent.push(JSON.parse(opts.body).chat_id);
-    return Response.json(limited?{ok:false,error_code:429,parameters:{retry_after:180}}:{ok:true});
+    const chat_id=JSON.parse(opts.body).chat_id;
+    sent.push(chat_id);
+    return limited ? Response.json({ok:false,error_code:429,parameters:{retry_after:180}},{status:429})
+      : Response.json({ok:true,result:{message_id:sent.length,chat:{id:chat_id}}});
   });
   let pending;
   worker.scheduled({cron:"* * * * *",scheduledTime:f.time},f.env,{waitUntil(task){pending=task;}});

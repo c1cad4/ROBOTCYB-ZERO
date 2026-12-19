@@ -60,7 +60,7 @@ import { marketReply } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
-import { everydayStore, matchPurchase, matchReminders, normalizeTimezone, noteText, parsePurchase, parseReminder, pricePerKg, purchaseInput, purchaseQuery, purchaseSummary, purchaseTitle, purchaseTotal, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
+import {reminderUnknown, everydayStore, matchPurchase, matchReminders, normalizeTimezone, noteText, parsePurchase, parseReminder, pricePerKg, purchaseInput, purchaseQuery, purchaseSummary, purchaseTitle, purchaseTotal, reminderCalendar, reminderDayEnd, telegramFile, transcribeVoice, userTimezone } from "./everyday.js";
 import { knowledgeCard, projectComparison, projectContext } from "./project-knowledge.js";
 import { searchWikipedia } from "./research.js";
 import { dialogStore } from "./dialogs.js";
@@ -185,6 +185,7 @@ function button(text, callback_data) {
   return { text, callback_data };
 }
 
+const reminderReceipt=Symbol('reminder receipt');
 function telegram(token) {
   return async (method, body) => {
     const multipart = (method === "sendDocument" && body.document instanceof Blob)
@@ -205,6 +206,7 @@ function telegram(token) {
     });
     const data = await response.json();
     if(data.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
+    if(data.ok===true && response.ok && method==="sendMessage" && body[reminderReceipt]===true) return data.result;
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
@@ -221,6 +223,7 @@ function telegram(token) {
     const error = new Error("Telegram request failed");
     error.retryAfter = data.parameters?.retry_after;
     error.telegramCode = data.error_code;
+    error.confirmedThrottle = response.status===429 && data.ok===false && data.error_code===429;
     throw error;
   };
 }
@@ -847,7 +850,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
       const rows = await items.activeReminders(message.from.id, reminderDayEnd(now, zone) ?? now + 86_400_000);
       if (!rows.length) return render("На сегодня активных напоминаний нет.");
       const clock = new Intl.DateTimeFormat("ru-RU", { timeZone: zone, timeStyle: "short" });
-      const lines = rows.slice(0, 15).map((row) => "• " + (row.due_at < now ? "Просрочено · " : "")
+      const lines = rows.slice(0, 15).map((row) => "• " + (row.lease_until>=reminderUnknown && row.lease_until<=reminderUnknown+now
+        ? "Доставка не подтверждена, повтор остановлен · " : row.due_at < now ? "Просрочено · " : "")
         + clock.format(row.due_at) + " — " + row.content.slice(0, 180));
       if (rows.length > 15) lines.push("Ещё напоминаний: " + (rows.length - 15));
       return render("📋 Сегодня · " + zone + "\n\n" + lines.join("\n"));
@@ -1196,6 +1200,7 @@ async function deliverReminders(env, now) {
   const send = telegram(env.TELEGRAM_BOT_TOKEN);
   const started=Date.now();
   let throttled=false;
+  await items.recoverReminderDeliveries(now);
   for(let wave=0;wave<2;wave++){
     const due=await items.due(now,allowed);
     if(!due.length)return;
@@ -1207,24 +1212,35 @@ async function deliverReminders(env, now) {
     await new Promise(resolve=>setTimeout(resolve,1100));
   }
   async function deliver(item){
-    if (!allowed.includes(String(item.owner_id)) || !await items.claim(item.id, now)) return;
+    if (!allowed.includes(String(item.owner_id))) return;
+    const routine = await routineDelivery(env.DB, item, now);
+    if(!await items.claim(item.id, now)) return;
+    let receipt;
     try {
-      const routine = await routineDelivery(env.DB, item, now);
-      await send("sendMessage", {
+      receipt=await send("sendMessage", {
+        [reminderReceipt]:true,
         chat_id: item.owner_id, text: routine?.text ?? "🔔 " + item.content,
         ...(routine?.next ? { reply_markup: { inline_keyboard: [[button("Отключить серию", "stopreminder:" + item.id)]] } } : {}),
         ...(item.title === followupTitle ? { reply_markup: { inline_keyboard: [[button("Составить сообщение", `watchdraft:${item.id}`), button("Ответ получен", `watchclose:${item.id}`)]] } } : item.repeats_left ? { reply_markup: { inline_keyboard: [[button("Готово", `stopreminder:${item.id}`)]] } } : {}),
       });
-      if (routine?.next) {
-        await env.DB.prepare(`UPDATE everyday_items SET due_at = ?, lease_until = NULL, repeats_left = 0
-          WHERE id = ? AND state = 'saved' AND lease_until = ?`).bind(routine.next, item.id, now + 300000).run();
-      } else await items.sent(item.id, now);
     } catch (error) {
-      const rateLimited = Number.isSafeInteger(error.retryAfter);
-      if(rateLimited || error.telegramCode===429)throttled=true;
-      if (rateLimited) await items.defer(item.id, now, now + Math.max(1000, error.retryAfter * 1000));
-      console.warn("reminder_delivery_failed", { rate_limited: rateLimited });
+      // Only a definitive Telegram rejection is safe to retry; transport loss is not.
+      if(error?.confirmedThrottle===true){
+        throttled=true;
+        const seconds=Number.isSafeInteger(error.retryAfter)&&error.retryAfter>0?error.retryAfter:60;
+        const retryAt=now+seconds*1000;
+        if(Number.isSafeInteger(retryAt)&&retryAt<reminderUnknown)await items.defer(item.id,now,retryAt);
+        else await items.reminderDeliveryUnknown(item.id,now);
+      }else await items.reminderDeliveryUnknown(item.id,now);
+      console.warn("reminder_delivery_failed", { rate_limited: error?.confirmedThrottle===true });
+      return;
     }
+    if(!Number.isSafeInteger(receipt?.message_id)||receipt.message_id<=0||receipt.chat?.id!==item.owner_id){
+      await items.reminderDeliveryUnknown(item.id,now);
+      return;
+    }
+    if(routine?.next)await items.reminderNext(item.id,now,routine.next);
+    else await items.sent(item.id,now);
   }
 }
 
