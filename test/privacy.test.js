@@ -11,7 +11,7 @@ import { deletionRequestLifetimeMs } from "../src/cases.js";
 function fixture(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
-  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql", "0007_subscriptions.sql"]) {
+  for (const name of ["0001_cases.sql", "0002_deletion_requests.sql", "0003_dialogs.sql", "0004_everyday.sql", "0005_media_jobs.sql", "0006_reminder_settings.sql", "0007_subscriptions.sql", "0009_weekly_delivery_attempts.sql"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
   }
   const apiCalls = [];
@@ -1092,7 +1092,7 @@ test("weekly fiction is opt-in, owner-scoped, deduplicated and erased on unsubsc
   await f.sendMessage(11, "Пролил чай по пути на ферму", {}, sunday - 30_000);
   await f.sendMessage(12, "/start", {}, sunday - 30_000);
   await f.sendMessage(12, "Чужой секрет", {}, sunday - 20_000);
-  const deliver = (now) => deliverWeekly(f.env, now, async (_, body) => sent.push(body), ["11","12"], "Asia/Vladivostok");
+  const deliver = (now) => deliverWeekly(f.env, now, async (_, body) => { sent.push(body); return {message_id:sent.length}; }, ["11","12"], "Asia/Vladivostok");
   await deliver(sunday - 60_000);
   assert.equal(sent.length, 0);
   await Promise.all([deliver(sunday), deliver(sunday)]);
@@ -1242,7 +1242,7 @@ test("weekly planner drains 48 subscriptions in bounded batches without duplicat
   const allowed = owners.map(String);
   for (let tick = 0; tick < 14; tick++) {
     const before = sent.length;
-    await deliverWeekly(f.env, sunday + tick * 300_000, async (_, body) => sent.push(body.chat_id), allowed, "Asia/Vladivostok");
+    await deliverWeekly(f.env, sunday + tick * 300_000, async (_, body) => { sent.push(body.chat_id); return {message_id:sent.length}; }, allowed, "Asia/Vladivostok");
     assert.ok(sent.length - before <= 4);
   }
   assert.deepEqual(sent, owners);
@@ -2449,7 +2449,7 @@ test("weekly respects retry_after and shows confirmed Telegram time to owner onl
   let count=0;
   const api=async()=>{
     if(++count===1) throw Object.assign(Error(),{telegramCode:429,retryAfter:1800});
-    return {date:sun79/1000+1802};
+    return {message_id:311,date:sun79/1000+1802};
   };
   await f.deliver(api);await f.deliver(api,15);assert.equal(count,1);
   await f.deliver(api,30);await f.deliver(api,35);assert.equal(count,2);

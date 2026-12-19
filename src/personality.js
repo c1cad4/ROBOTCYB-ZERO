@@ -87,12 +87,45 @@ export function personalityStore(db) {
       now + 5 * 60_000, owner, profileTitle, week, before, now).run();
       return Boolean(meta.changes);
     },
-    async finish(owner, next, week, now, delivered, accepted, retryMs) {
+    async reserveWeekly(owner, week, now, epoch) {
+      const { meta } = await q(`INSERT INTO weekly_delivery_attempts
+        (owner_id, local_week, profile_id, epoch, state, attempted_at)
+        SELECT owner_id, ?, id, ?, 'started', ? FROM everyday_items
+        WHERE owner_id = ? AND ${scope} AND message_id = 0 AND lease_until = ?
+          AND json_extract(content, '$.weekly') = 1
+          AND COALESCE(json_extract(content, '$.memoryPaused'), 0) = 0
+          AND json_extract(content, '$.weeklyEpoch') IS ?
+        ON CONFLICT(owner_id, local_week) DO NOTHING`,
+      week, epoch, now, owner, profileTitle, now + 5 * 60_000, epoch).run();
+      return Boolean(meta.changes);
+    },
+    weeklyReceipt(owner, week, now, state, messageId = null, accepted = null) {
+      return q(`UPDATE weekly_delivery_attempts SET state = ?, telegram_message_id = ?, accepted_at = ?
+        WHERE owner_id = ? AND local_week = ? AND attempted_at = ? AND state = 'started'`,
+      state, messageId, accepted, owner, week, now).run();
+    },
+    weeklyRelease(owner, week, now) {
+      return q(`DELETE FROM weekly_delivery_attempts
+        WHERE owner_id = ? AND local_week = ? AND attempted_at = ? AND state = 'started'`,
+      owner, week, now).run();
+    },
+    weeklyAttempt(owner, epoch) {
+      return q(`SELECT state, attempted_at, accepted_at FROM weekly_delivery_attempts
+        WHERE owner_id = ? AND epoch IS ? ORDER BY local_week DESC LIMIT 1`, owner, epoch).first();
+    },
+    async finish(owner, next, week, now, outcome, accepted, retryMs) {
+      const finished = outcome !== 'retry';
+      const key = outcome === 'confirmed' ? '$.weeklyAccepted' :
+        outcome === 'skipped' ? '$.weeklySkipped' : null;
       await q(`UPDATE everyday_items SET due_at = CASE WHEN ? THEN ? ELSE due_at END,
         repeats_left = CASE WHEN ? THEN 1 ELSE repeats_left END,
-        content = CASE WHEN ? THEN json_set(content, '$.lastWeekly', ?, ?, ?) ELSE content END, lease_until = ?
+        content = CASE WHEN ? THEN
+          CASE WHEN ? IS NULL THEN json_set(content, '$.lastWeekly', ?)
+            ELSE json_set(content, '$.lastWeekly', ?, ?, ?) END
+          ELSE content END, lease_until = ?
         WHERE owner_id = ? AND ${scope} AND message_id = 0 AND lease_until = ? AND json_extract(content, '$.weekly') = 1`,
-      Number(delivered), next, Number(delivered), Number(delivered), week, accepted ? "$.weeklyAccepted" : "$.weeklySkipped", accepted || now, delivered ? null : now + retryMs, owner, profileTitle, now + 5 * 60_000).run();
+      Number(finished), next, Number(finished), Number(finished), key, week, week, key, accepted || now,
+      finished ? null : now + retryMs, owner, profileTitle, now + 5 * 60_000).run();
     },
   };
 }
@@ -245,12 +278,12 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
   }
   await Promise.allSettled(due.map(async ({ owner, week, scheduled, timezone }) => {
     if (!await store.claim(owner, scheduled ? now : week - 1, week, now)) return;
-    let finished = false, accepted = 0, retryMs = 900000;
+    let outcome = 'retry', accepted = 0, retryMs = 900000;
     try {
       const [history, profile] = await Promise.all([store.snippets(owner, now), store.read(owner)]);
       if (profile.memoryPaused) return;
       if (!profile.weekly || !history.length) {
-        finished = true;
+        outcome = 'skipped';
         return;
       }
       const result = await bounded(env.AI.run(model, { messages: [
@@ -260,16 +293,42 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
       const reply = result?.response?.trim();
       const current = await store.read(owner);
       if (!reply || !current.weekly || current.memoryPaused || current.weeklyEpoch !== profile.weeklyEpoch) return;
-      const sent = await api("sendMessage", { chat_id: owner, text: "Упущенная возможность · вымышленная развилка\n\n" + reply.slice(0, 1800),
-        reply_markup: { inline_keyboard: [[action("Отключить рассылку", "cyb:weekly:0")]] } });
-      accepted = sent?.date ? sent.date * 1000 : now;
-      finished = true;
-    } catch (error) {
-      if (error?.telegramCode === 429 && Number.isFinite(error.retryAfter)) retryMs = Math.max(retryMs, error.retryAfter * 1000);
-      // A blocked bot cannot deliver further weekly messages.
-      if (error?.telegramCode === 403) await store.set(owner, "weekly", 0, now);
+      const epoch = profile.weeklyEpoch ?? null;
+      if (!await store.reserveWeekly(owner, week, now, epoch)) {
+        // A prior attempt may already be visible in Telegram; keep its receipt and never resend.
+        outcome = 'unchanged';
+        return;
+      }
+      outcome = 'unknown';
+      let sent;
+      try {
+        sent = await api("sendMessage", { chat_id: owner, text: "Упущенная возможность · вымышленная развилка\n\n" + reply.slice(0, 1800),
+          reply_markup: { inline_keyboard: [[action("Отключить рассылку", "cyb:weekly:0")]] } });
+      } catch (error) {
+        if (error?.telegramCode === 429) {
+          // A structured Telegram refusal is not an ambiguous transport failure.
+          if (Number.isFinite(error.retryAfter)) retryMs = Math.max(retryMs, error.retryAfter * 1000);
+          const released = await store.weeklyRelease(owner, week, now);
+          if (released.meta.changes) outcome = 'retry';
+          return;
+        }
+        if (error?.telegramCode === 403) {
+          await store.weeklyReceipt(owner, week, now, 'failed');
+          await store.set(owner, "weekly", 0, now);
+          return;
+        }
+        await store.weeklyReceipt(owner, week, now, 'unknown');
+        return;
+      }
+      if (!Number.isSafeInteger(sent?.message_id) || sent.message_id <= 0) {
+        await store.weeklyReceipt(owner, week, now, 'unknown');
+        return;
+      }
+      accepted = Number.isSafeInteger(sent.date) && sent.date > 0 ? sent.date * 1000 : now;
+      const receipt = await store.weeklyReceipt(owner, week, now, 'confirmed', sent.message_id, accepted);
+      if (receipt.meta.changes) outcome = 'confirmed';
     } finally {
-      await store.finish(owner, nextWeekly(now, timezone), week, now, finished, accepted, retryMs);
+      await store.finish(owner, nextWeekly(now, timezone), week, now, outcome, accepted, retryMs);
     }
   }));
 }
@@ -284,7 +343,11 @@ export async function weeklyStatus(db, owner, now, zone, render) {
     const format = time => new Intl.DateTimeFormat("ru-RU", {timeZone:zone, dateStyle:"short", timeStyle:"short"}).format(time);
     lines.push(p.memoryPaused?"Память на паузе. Истории приостановлены.":"Ближайшее время по расписанию — "+format(nextWeekly(now,zone))+".");
     lines.push("Сообщений за неделю — " + (await store.snippets(owner,now)).length);
-    lines.push(p.weeklyAccepted ? "Telegram принял выпуск " + format(p.weeklyAccepted) : "Подтверждённых отправок с начала учёта пока нет.");
+    const attempt = await store.weeklyAttempt(owner, p.weeklyEpoch ?? null);
+    if (attempt?.state === 'confirmed') lines.push("Telegram принял выпуск " + format(attempt.accepted_at));
+    else if (['unknown', 'started'].includes(attempt?.state)) {
+      lines.push("Результат отправки " + format(attempt.attempted_at) + " не подтверждён. Автоматического повтора не будет.");
+    } else lines.push("Подтверждённых отправок с начала учёта пока нет.");
     if (p.weeklySkipped > (p.weeklyAccepted || 0)) lines.push("Пропуск " + format(p.weeklySkipped) + " — нет материала.");
   }
   return render(lines.join("\n"), [[action(p.weekly ? "Отключить рассылку" : "Включить рассылку", "cyb:weekly:" + Number(!p.weekly))]]);
