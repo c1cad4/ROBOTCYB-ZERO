@@ -1,7 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {readFileSync} from "node:fs";
+import {mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {agentRoomConfig, classifyAgentRequest, handleRoomAsk, pollBob, MAIN, SCOUT, BOB} from "../src/agent-room.js";
 import {sharedChat} from "../src/shared-chat.js";
 import {scoutTick} from "../src/scout.js";
@@ -12,8 +14,11 @@ const cfg={chat:room.id,owner:11,people:[11,12],bots:botIds};
 const bot=name=>({id:botIds[name],is_bot:true,username:name});
 const human=id=>({id,is_bot:false});
 const message=(from,text,options={})=>({from,text,chat:room,date:now/1000,message_id:7,...options});
-function setup(t){
-  const sql=new DatabaseSync(":memory:");t.after(()=>sql.close());
+function setup(t,{durable=false}={}){
+  const dir=durable?mkdtempSync(join(tmpdir(),"robotcyb-council-")):null;
+  const path=dir?join(dir,"room.sqlite"):":memory:";
+  let sql=new DatabaseSync(path);
+  t.after(()=>{sql.close();if(dir)rmSync(dir,{recursive:true,force:true});});
   for(const name of ["0004_everyday.sql"])
     sql.exec(readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8"));
   sql.exec(readFileSync(new URL("../pilot/agent-room/schema.sql",import.meta.url),"utf8"));
@@ -36,7 +41,8 @@ function setup(t){
     }
     assert.fail(method);
   };
-  return {env,stage,sql,posts,calls,api,changeChat:c=>chat=c,changeOwner:id=>owner=id,loseResponse:()=>fail=true,
+  return {env,stage,get sql(){return sql;},restart(){assert.ok(durable);sql.close();sql=new DatabaseSync(path);},
+    posts,calls,api,changeChat:c=>chat=c,changeOwner:id=>owner=id,loseResponse:()=>fail=true,
     changeBot:n=>botName=n,changeWebhook:h=>hook=h,setUpdates:u=>updates=u};
 }
 test("pilot off by default, malformed and shared binding fail closed",t=>{
@@ -323,3 +329,51 @@ test("live QR1 regression through Telegram adapters: both quality roles work wit
   assert.match(decisions[0].text,/Доставлено: 2 из 2. Роли: 2 из 2/);
   assert.doesNotMatch(decisions[0].text,/расширени|ферм|несуш/iu);
 });
+
+
+for(const mode of ["human first","scheduler race","lost summary receipt"]){
+  test("expired room round survives SQLite restart: "+mode,async t=>{
+    const f=setup(t,{durable:true});
+    const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+    const api=async(method,body)=>{
+      const result=await f.api(method,body);
+      if(mode==="lost summary receipt" && method==="sendMessage" && body.text.startsWith("Доставлено:"))
+        throw Error("Telegram accepted the summary, response lost");
+      return result;
+    };
+    const run=(m,at=now)=>sharedChat({message:m},{...f.env},api,[],at,api);
+    const question=(text,id)=>message(human(11),"/council@robotcyb_bot вопрос "+text,{message_id:id});
+    await run(question("Как замерить долю успешных сканирований QR?",11));
+    const scoutAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
+    const bobAsk=message(bot(SCOUT),f.posts[1].text,{message_id:502});
+    await handleRoomAsk(scoutAsk,f.env,api,SCOUT,now);
+    const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:scoutAsk});
+    await Promise.all([run(scoutReply),run(scoutReply)]);
+    f.restart();
+    const later=now+901000, scheduler=()=>expireCouncils(f.stage,later,api,["11"]);
+    const next=question("Как измерить задержку загрузки страницы?",20);
+    const p=classifyAgentRequest(bobAsk,cfg,BOB,now);
+    assert.ok(p.relay);
+    // Model a delayed worker that already holds an acknowledged Telegram
+    // receipt. An unrelated or stale reply must not cross round boundaries.
+    f.sql.prepare("INSERT INTO agent_room_attempts VALUES(?,?,?,?,?,?)")
+      .run(room.id,BOB,bobAsk.message_id,now,"confirmed",504);
+    const lateBob=async()=>assert.equal(
+      await recordRelayedCouncil(f.stage,null,api,cfg,p,"Брак и потери",504,later),false);
+    if(mode==="scheduler race")await Promise.all([run(next,later),run(next,later),scheduler(),scheduler()]);
+    else await run(next,later);
+    // The old correlated reply and redelivery cannot mutate the next round.
+    await Promise.all([run(scoutReply,later),lateBob(),run(next,later),scheduler()]);
+    f.restart();
+    await scheduler();
+    const decisions=f.posts.filter(x=>x.text.startsWith("Доставлено:"));
+    assert.equal(decisions.length,1);
+    assert.match(decisions[0].text,/Доставлено: 1 из 2. Роли: 1 из 2/);
+    assert.match(decisions[0].text,/SCOUT: Качество/);
+    assert.doesNotMatch(decisions[0].text,/расширени|ферм|несуш/iu);
+    assert.equal(f.posts.filter(x=>x.text.startsWith("/ask@")&&x.text.includes("задержку загрузки")).length,2);
+    const stored=JSON.parse(f.sql.prepare("SELECT content FROM everyday_items WHERE message_id=-9").get().content);
+    assert.equal(stored.round.question,"Как измерить задержку загрузки страницы?");
+    assert.deepEqual(stored.round.answers,[null,null]);
+  });
+}

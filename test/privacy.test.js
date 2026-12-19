@@ -419,7 +419,7 @@ test("scheduled delivery sends three reminders without a confirmation click", as
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.match(url, /sendMessage$/);
     calls.push(JSON.parse(options.body));
-    return Response.json({ ok: true });
+    return Response.json({ok:true,result:{message_id:calls.length,chat:{id:calls.at(-1).chat_id}}});
   });
   const due = f.sqlite.prepare("SELECT due_at FROM everyday_items WHERE state = 'saved'").get().due_at;
   const tick = async (now) => {
@@ -587,7 +587,7 @@ test("a natural reminder uses the owner's local clock and stops repeats when mar
   const delivered = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     delivered.push(JSON.parse(options.body));
-    return Response.json({ ok: true });
+    return Response.json({ok:true,result:{message_id:delivered.length,chat:{id:delivered.at(-1).chat_id}}});
   });
   const tick = async (now) => {
     let pending;
@@ -935,7 +935,7 @@ test("scheduled reminders honor Telegram retry_after without losing the reminder
   const fetchMock = t.mock.method(globalThis, "fetch", async () =>
     ++attempts === 1
       ? Response.json({ ok: false, error_code: 429, parameters: { retry_after: 90 } }, { status: 429 })
-      : Response.json({ ok: true }));
+      : Response.json({ok:true,result:{message_id:attempts,chat:{id:11}}}));
   const tick = async (now) => {
     let pending;
     worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { pending = task; } });
@@ -1448,7 +1448,7 @@ test("routine delivery reschedules once, supports cancellation and one-time caps
   const delivered = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     delivered.push(JSON.parse(options.body));
-    return Response.json({ ok: true });
+    return Response.json({ok:true,result:{message_id:delivered.length,chat:{id:delivered.at(-1).chat_id}}});
   });
   async function tick(time) {
     const jobs = [];
@@ -2173,7 +2173,7 @@ test("monthly reminders clamp February and resume the nominal day without double
   const sent=[];
   t.mock.method(globalThis,"fetch",async (url,options)=>{
     if(url.endsWith("/sendMessage")) sent.push(JSON.parse(options.body));
-    return Response.json({ok:true});
+    return Response.json({ok:true,result:{message_id:sent.length,chat:{id:sent.at(-1).chat_id}}});
   });
   const tick=async time=>{
     const jobs=[];
@@ -3386,4 +3386,75 @@ test("note lookup uses fallback on server failure but respects provider throttle
   status=429;
   assert.match((await f.send("/ask поляне")).text,/проверили ульи/);
   assert.equal(calls,3);
+});
+
+test("one-shot reminder accepted then response lost is UNKNOWN and never retried", async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Капсула через 1 минуту проверить крышу");
+  const item=f.sqlite.prepare("SELECT id,due_at FROM everyday_items WHERE kind='reminder'").get();
+  const sends=t.mock.method(globalThis,"fetch",async url=>{
+    assert.match(String(url),/\/sendMessage$/);
+    throw new Error("Telegram fixture accepted the post before the response was lost");
+  });
+  const tick=async now=>{
+    let pending;
+    worker.scheduled({cron:"* * * * *",scheduledTime:now},f.env,{waitUntil(v){pending=v;}});
+    await pending;
+  };
+  await tick(item.due_at);
+  await tick(item.due_at+6*60000);
+  await tick(item.due_at+24*60*60000);
+  assert.equal(sends.mock.callCount(),1);
+  const [exp]=await f.sendMessage(11,"/export_data");
+  const data=JSON.parse(await exp.body.document.text());
+  const record=JSON.stringify(data);
+  assert.match(record,/"delivery_status"\s*:\s*"unknown"/);
+  assert.equal(f.sqlite.prepare("SELECT state FROM everyday_items WHERE id=?").get(item.id).state,"saved");
+});
+
+test("incomplete or mismatched reminder receipts pause automatic repeats",async t=>{
+  for(const [label,result] of [
+    ["absent",undefined],["bad id",{message_id:0,chat:{id:11}}],
+    ["bad chat",{message_id:42,chat:{id:12}}],
+  ]){
+    await t.test(label,async st=>{
+      const f=fixture(st);
+      await f.sendMessage(11,"Через 2 минуты напомни проверить насос");
+      const due=f.time+120000;
+      let calls=0;
+      st.mock.method(globalThis,"fetch",async url=>{
+        assert.match(String(url),/\/sendMessage$/);
+        calls++;
+        return Response.json({ok:true,result});
+      });
+      const tick=async now=>{
+        let pending;
+        worker.scheduled({cron:"* * * * *",scheduledTime:now},f.env,{waitUntil(v){pending=v;}});
+        await pending;
+      };
+      await tick(due);
+      await tick(due+6*60000);
+      await tick(due+20*60000);
+      assert.equal(calls,1);
+      const [today]=await f.sendMessage(11,"/today",{},due+20*60000);
+      assert.match(today.body.text,/Доставка не подтверждена, повтор остановлен/);
+      assert.equal(f.sqlite.prepare("SELECT repeats_left FROM everyday_items").get().repeats_left,2);
+    });
+  }
+});
+
+test("scheduler restart converts an abandoned reminder claim to UNKNOWN without delivering again",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Капсула через 1 минуту проверить крышу");
+  const item=f.sqlite.prepare("SELECT id,due_at FROM everyday_items WHERE kind='reminder'").get();
+  const {everydayStore}=await import("../src/everyday.js");
+  assert.equal(await everydayStore(f.env.DB).claim(item.id,item.due_at),true);
+  const transport=t.mock.method(globalThis,"fetch",async()=>assert.fail("no retransmission on restart"));
+  let pending;
+  worker.scheduled({cron:"* * * * *",scheduledTime:item.due_at+6*60000},f.env,{waitUntil(v){pending=v;}});
+  await pending;
+  assert.equal(transport.mock.callCount(),0);
+  assert.equal((await everydayStore(f.env.DB).exportAll(11))[0].delivery_status,"unknown");
+  const row=f.sqlite.prepare("SELECT due_at,lease_until FROM everyday_items WHERE id=?").get(item.id);
+  assert.ok(row.lease_until>item.due_at+6*60000,"legacy scheduler must also refuse a stopped claim");
 });

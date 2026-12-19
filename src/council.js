@@ -26,6 +26,21 @@ async function summary(ai,r){
   }catch{}
   return fallback;
 }
+// Both the scheduler and a new command claim an expired round by comparing
+// the stored row. Losing the Telegram acknowledgement must never replay it.
+async function closeExpiredRound(db,row,chat,now,api,allowed){
+  const c=JSON.parse(row.content),r=c.round;
+  if(r&&r.end>now)return false;
+  delete c.round;
+  const res=await db.prepare("UPDATE everyday_items SET content=?,due_at=NULL WHERE id=? AND content=?")
+    .bind(JSON.stringify(c),row.id,row.content).run();
+  if(res.meta.changes!==1)return false;
+  if(r&&allowed.includes(String(r.owner))){
+    const text=(r.relay||r.answers.some(Boolean))?await summary(null,r):"За пять минут агенты не ответили. Проверь поддержку /ask и режим связи ботов.";
+    try{await api("sendMessage",{...target(chat,r.thread),text});}catch{/* delivery unknown; do not resend */}
+  }
+  return true;
+}
 export async function council(m,env,api,name,allowed,now,preset,relay){
   const chat=m.chat.id,from=m.from,db=env.DB;
   if(!Number.isSafeInteger(chat)||chat>=0||!Number.isSafeInteger(from?.id)||m.sender_chat||m.forward_origin||m.forward_date)return false;
@@ -60,6 +75,14 @@ export async function council(m,env,api,name,allowed,now,preset,relay){
     return !!res.meta.changes;
   }
   const r=c.round;
+  if(!from.is_bot&&op!=="стоп"&&m.message_id>(c.last??0)&&r?.end<=now){
+    // Re-read after the CAS even when the scheduler won. Never save a new
+    // round from the stale snapshot, and never retry the external send.
+    await closeExpiredRound(db,row,chat,now,api,allowed);
+    if((m.councilRetry||0)<5)
+      return council({...m,councilRetry:(m.councilRetry||0)+1},env,api,name,allowed,now,preset,relay);
+    return true;
+  }
   if(from.is_bot){
     if(!r||r.end<=now||r.thread!==thread(m)||!allowed.includes(String(r.owner)))return true;
     const i=c.bots.findIndex(b=>b.id===from.id &&
@@ -82,7 +105,6 @@ export async function council(m,env,api,name,allowed,now,preset,relay){
   }
   if(m.message_id<=c.last)return true;
   c.last=m.message_id;
-  if(r?.end<=now)delete c.round;
   if(op==="стоп"){
     delete c.round;
     if(await save())await say("Обсуждение остановлено.");
@@ -148,13 +170,5 @@ export async function recordRelayedCouncil(db, ai, api, room, p, text, messageId
 }
 export async function expireCouncils(db,now,api,allowed){
   const {results}=await db.prepare("SELECT id,owner_id,content FROM everyday_items WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
-  for(const row of results){
-    const c=JSON.parse(row.content),r=c.round;
-    delete c.round;
-    const res=await db.prepare("UPDATE everyday_items SET content=?,due_at=NULL WHERE id=? AND content=?").bind(JSON.stringify(c),row.id,row.content).run();
-    if(res.meta.changes&&r&&allowed.includes(String(r.owner))){
-      const text=(r.relay||r.answers.some(Boolean))?await summary(null,r):"За пять минут агенты не ответили. Проверь поддержку /ask и режим связи ботов.";
-      await api("sendMessage",{...target(row.owner_id,r.thread),text}).catch(()=>{});
-    }
-  }
+  for(const row of results)await closeExpiredRound(db,row,row.owner_id,now,api,allowed);
 }

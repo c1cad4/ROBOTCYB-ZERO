@@ -218,6 +218,10 @@ export function reminderCalendar(reminder, now) {
   return new Blob([lines.join("\r\n") + "\r\n"], { type: "text/calendar" });
 }
 
+// A far-future lease holds unresolved sends even if the previous Worker is restored.
+// Ordinary positive leases store Telegram's explicit retry time; no migration is needed.
+export const reminderUnknown=4_000_000_000_000_000;
+const reminderInFlight=now=>reminderUnknown+now+5*60_000;
 export function everydayStore(db) {
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
   return {
@@ -280,13 +284,15 @@ export function everydayStore(db) {
         .map(({ row, first, topic }) => ({ ...row, topic, content: row.content.slice(first, first + 1_800) }));
     },
     async exportAll(owner) {
-      const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at, timezone, repeats_left
+      const { results } = await q(`SELECT id, kind, title, content, state, created_at, due_at, timezone, repeats_left,
+        CASE WHEN kind='reminder' AND state='saved' AND lease_until=${reminderUnknown} THEN 'unknown'
+             WHEN kind='reminder' AND state='saved' AND lease_until > ${reminderUnknown} THEN 'started' END AS delivery_status
         FROM everyday_items WHERE owner_id = ? ORDER BY created_at, id LIMIT 5001`, owner).all();
       if (results.length > 5000) throw new Error("Export exceeds safe item limit");
       return results;
     },
     async activeReminders(owner, before = Number.MAX_SAFE_INTEGER) {
-      return (await q(`SELECT id, title, content, due_at FROM everyday_items
+      return (await q(`SELECT id, title, content, due_at, lease_until FROM everyday_items
         WHERE owner_id = ? AND kind = 'reminder' AND state = 'saved' AND due_at < ?
         ORDER BY due_at, id`, owner, before).all()).results;
     },
@@ -294,12 +300,17 @@ export function everydayStore(db) {
       return q(`UPDATE everyday_items SET due_at = ?, timezone = ?,
         repeats_left = CASE WHEN title = 'Напоминание' THEN 2 ELSE 0 END, lease_until = NULL
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved'
-        AND due_at = ? AND (lease_until IS NULL OR lease_until <= ?)`,
+        AND due_at = ? AND (lease_until IS NULL OR lease_until=${reminderUnknown} OR (lease_until>0 AND lease_until<=?))`,
       due, zone, owner, id, previousDue, now).run();
     },
     activeReminder(owner, id, now) {
       return q(`SELECT id, content, due_at FROM everyday_items
         WHERE owner_id = ? AND id = ? AND kind = 'reminder' AND state = 'saved' AND due_at > ?`, owner, id, now).first();
+    },
+    recoverReminderDeliveries(now) {
+      return q(`UPDATE everyday_items SET lease_until=${reminderUnknown} WHERE kind='reminder' AND state='saved'
+        AND id IN (SELECT id FROM everyday_items WHERE kind='reminder' AND state='saved'
+          AND due_at<=? AND lease_until > ${reminderUnknown} AND lease_until<=? ORDER BY due_at,id LIMIT 40)`,now,reminderUnknown+now).run();
     },
     async due(now, allowed) {
       // Filter before LIMIT so former pilot owners cannot block active reminders.
@@ -307,7 +318,7 @@ export function everydayStore(db) {
       const filter=pilot?"AND owner_id IN (SELECT value FROM json_each(?))":"";
       return (await q(`WITH ready AS (
         SELECT id,owner_id,due_at FROM everyday_items WHERE kind = 'reminder'
-        AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
+        AND state = 'saved' AND due_at <= ? AND (lease_until IS NULL OR (lease_until>0 AND lease_until<=?))
         ${filter} ORDER BY due_at,id LIMIT 100
         ), ranked AS (
           SELECT id,due_at,row_number() OVER (PARTITION BY owner_id ORDER BY due_at,id) AS turn FROM ready
@@ -317,20 +328,28 @@ export function everydayStore(db) {
         ...(pilot?[JSON.stringify(allowed.filter(id=>/^[1-9]\d*$/u.test(id)))]:[])).all()).results;
     },
     async claim(id, now) {
-      const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved' AND due_at <= ?
-        AND (lease_until IS NULL OR lease_until <= ?)`, now + 5 * 60_000, id, now, now).run();
+      const { meta } = await q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND kind='reminder' AND state = 'saved' AND due_at <= ?
+        AND (lease_until IS NULL OR (lease_until>0 AND lease_until<=?))`, reminderInFlight(now), id, now, now).run();
       return Boolean(meta.changes);
     },
     defer(id, now, retryAt) {
-      return q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND state = 'saved'
-        AND lease_until = ?`, retryAt, id, now + 5 * 60_000).run();
+      return q(`UPDATE everyday_items SET lease_until = ? WHERE id = ? AND kind='reminder' AND state = 'saved'
+        AND lease_until = ?`, retryAt, id, reminderInFlight(now)).run();
+    },
+    reminderDeliveryUnknown(id,now) {
+      return q(`UPDATE everyday_items SET lease_until=? WHERE id=? AND kind='reminder' AND state='saved'
+        AND lease_until=?`,reminderUnknown,id,reminderInFlight(now)).run();
+    },
+    reminderNext(id,now,next) {
+      return q(`UPDATE everyday_items SET due_at=?,lease_until=NULL,repeats_left=0
+        WHERE id=? AND kind='reminder' AND state='saved' AND lease_until=?`,next,id,reminderInFlight(now)).run();
     },
     sent(id, now) {
       return q(`UPDATE everyday_items SET
         state = CASE WHEN repeats_left > 0 THEN 'saved' ELSE 'sent' END,
         due_at = CASE WHEN repeats_left > 0 THEN ? ELSE due_at END,
         repeats_left = MAX(repeats_left - 1, 0), lease_until = NULL
-        WHERE id = ? AND state = 'saved' AND lease_until = ?`, now + 10 * 60_000, id, now + 5 * 60_000).run();
+        WHERE id = ? AND kind='reminder' AND state = 'saved' AND lease_until = ?`, now + 10 * 60_000, id, reminderInFlight(now)).run();
     },
     stop(owner, id) {
       return q(`UPDATE everyday_items SET state = 'sent', repeats_left = 0, lease_until = NULL

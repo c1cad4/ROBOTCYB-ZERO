@@ -62,6 +62,46 @@ export async function socialCommand(m,env,api,name,now){
   await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп.":"Не удалось сохранить настройки.");
   return true;
 }
+// Group-specific news receipts outlive stop/start (settings are a separate row).
+// Release eligibility is 72h. Keep receipts 96h so an ambiguous send cannot be replayed.
+const newsReceiptTitle="RobotCYB · Доставка новостей 1";
+const newsReceiptScope="owner_id=? AND message_id=-12 AND kind='note' AND title=? AND state='saved'";
+const receiptRetention=96*hour;
+const receiptLease=30000;
+const positiveId=id=>Number.isSafeInteger(id)&&id>0;
+
+async function newsReceipts(db,chat,now){
+  // Expired claims are ambiguous: neither a successful receipt nor a safe retry.
+  await db.prepare(`UPDATE everyday_items SET content=(SELECT json_group_object(key,json(CASE
+     WHEN json_extract(value,'$.state')='started' AND json_extract(value,'$.at')<=?
+     THEN json_set(value,'$.state','unknown') ELSE value END))
+     FROM json_each(everyday_items.content) WHERE json_extract(value,'$.at')>?)
+     WHERE ${newsReceiptScope} AND EXISTS(SELECT 1 FROM json_each(everyday_items.content)
+       WHERE json_extract(value,'$.at')<=? OR (json_extract(value,'$.state')='started' AND json_extract(value,'$.at')<=?))`)
+    .bind(now-receiptLease,now-receiptRetention,chat,newsReceiptTitle,now-receiptRetention,now-receiptLease).run();
+  const data=await db.prepare("SELECT content FROM everyday_items WHERE "+newsReceiptScope).bind(chat,newsReceiptTitle).first();
+  return Object.keys(JSON.parse(data?.content??"{}")).map(Number).filter(positiveId);
+}
+
+async function claimNews(db,chat,release,now,row,next){
+  if(!positiveId(release))return false;
+  await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES (?,?,-12,'note',?,'{}','saved',?)")
+    .bind(crypto.randomUUID(),chat,newsReceiptTitle,now).run();
+  const path='$."'+release+'"';
+  const result=await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json_object('state','started','at',?))
+    WHERE ${newsReceiptScope} AND json_type(content,?) IS NULL
+      AND EXISTS(SELECT 1 FROM everyday_items WHERE id=? AND due_at=? AND content=?)`)
+    .bind(path,now,chat,newsReceiptTitle,path,row.id,next,row.content).run();
+  return result.meta.changes===1;
+}
+
+async function finishNews(db,chat,release,now,state,id){
+  const path='$."'+release+'"';
+  await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
+    WHERE ${newsReceiptScope} AND json_extract(content,?)='started' AND json_extract(content,?)=?`)
+    .bind(path,JSON.stringify({state,at:now,...(positiveId(id)?{id}:{})}),chat,newsReceiptTitle,path+".state",path+".at",now).run();
+}
+
 export async function deliverSocial(db,now,api,allowed,ai){
   const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
   for(const r of results){
@@ -71,18 +111,32 @@ export async function deliverSocial(db,now,api,allowed,ai){
     if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
     if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
     if(!await move(next))continue;
-    const prompt=c.mode==="новости"?await agentNews(c,now):await promptFor(c,topics[c.topic],ai);
+    const news=c.mode==="новости";
+    const seen=news?new Set([...(c.seen??[]),...await newsReceipts(db,chat,now)]):null;
+    const prompt=news?await agentNews({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
     if(!prompt)continue;
+    if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next)))continue;
     const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
-    if(!current)continue;
+    if(!current){
+      if(news)await finishNews(db,chat,prompt.id,now,"failed");
+      continue;
+    }
     const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
     try{
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
-      if(prompt.id)c.seen=[...(c.seen||[]),prompt.id].slice(-30);
+      if(news){
+        if(!positiveId(sent?.message_id)){await finishNews(db,chat,prompt.id,now,"unknown");continue;}
+        await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
+        c.seen=[...(c.seen||[]),prompt.id].slice(-30);
+      }
       else recordPrompt(c,prompt);
       c.index++;c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
-    }catch{console.warn("social_post_failed");}
+    }catch(error){
+      if(news)await finishNews(db,chat,prompt.id,now,
+        Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown");
+      console.warn("social_post_failed");
+    }
   }
 }
 export async function groupTone(db,m){
