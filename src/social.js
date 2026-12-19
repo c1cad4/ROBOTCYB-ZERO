@@ -71,18 +71,49 @@ export async function deliverSocial(db,now,api,allowed,ai){
     if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
     if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
     if(!await move(next))continue;
-    const prompt=c.mode==="новости"?await agentNews(c,now):await promptFor(c,topics[c.topic],ai);
-    if(!prompt)continue;
-    const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
-    if(!current)continue;
-    const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
+    const news=c.mode==="новости";
+    let reservedId;
     try{
+      let prompt;
+      if(news){
+        const {results}=await db.prepare("SELECT release_id FROM social_news_attempts WHERE chat_id=?").bind(chat).all();
+        prompt=await agentNews({...c,seen:[...(c.seen||[]),...results.map(row=>row.release_id)]},now);
+        if(!prompt||!await admin(api,chat,c.user))continue;
+        // An unresolved reservation is not safe to retry: Telegram may have accepted the send.
+        // Match the exact current job so reconfiguration while fetching a release cannot send it.
+        const claim=await db.prepare(`INSERT INTO social_news_attempts(chat_id,release_id,state,attempted_at)
+          SELECT ?,?,'started',? WHERE EXISTS (
+            SELECT 1 FROM everyday_items WHERE id=? AND due_at=? AND content=?
+          ) ON CONFLICT(chat_id,release_id) DO NOTHING`)
+          .bind(chat,prompt.id,now,r.id,next,r.content).run();
+        if(!claim.meta.changes)continue;
+        reservedId=prompt.id;
+      }else{
+        prompt=await promptFor(c,topics[c.topic],ai);
+        if(!prompt)continue;
+        const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
+        if(!current)continue;
+      }
+      const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
-      if(prompt.id)c.seen=[...(c.seen||[]),prompt.id].slice(-30);
-      else recordPrompt(c,prompt);
+      if(news){
+        if(!Number.isSafeInteger(sent?.message_id)||sent.message_id<=0)throw new Error("Missing Telegram delivery receipt");
+        const receipt=await db.prepare(`UPDATE social_news_attempts SET state='confirmed',telegram_message_id=?
+          WHERE chat_id=? AND release_id=? AND state='started'`).bind(sent.message_id,chat,reservedId).run();
+        if(!receipt.meta.changes)throw new Error("Missing news reservation");
+        c.seen=[...(c.seen||[]),reservedId].slice(-30);
+      }else recordPrompt(c,prompt);
       c.index++;c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
-    }catch{console.warn("social_post_failed");}
+    }catch{
+      if(reservedId!==undefined){
+        try{
+          await db.prepare(`UPDATE social_news_attempts SET state='unknown'
+            WHERE chat_id=? AND release_id=? AND state='started'`).bind(chat,reservedId).run();
+        }catch{console.warn("social_news_receipt_unavailable");}
+      }
+      console.warn("social_post_failed");
+    }
   }
 }
 export async function groupTone(db,m){
