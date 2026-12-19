@@ -1,3 +1,4 @@
+import {agentRoomConfig, pollBob, scopedRoomApi} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -1390,6 +1391,12 @@ export default {
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
       track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
+      const room=agentRoomConfig(env);
+      if(room){
+        if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now));
+        if(env.AGENT_ROOM_DB!==env.DB)
+          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
+      }
       track("agents",deliverAgents(env.DB,now,api,access));
       track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));

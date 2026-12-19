@@ -1,3 +1,4 @@
+import {agentRoomConfig, handleRoomAsk, scopedRoomApi, privateRoom, verifyAgentRoom, MAIN, SCOUT, BOB} from "./agent-room.js";
 import {team} from "./team.js";
 import {directoryGroup} from "./directory.js";
 import {council} from "./council.js";
@@ -42,6 +43,21 @@ export async function sharedChat(update, env, api, allowed, now=Date.now()) {
   const mention = (message.entities ?? message.caption_entities ?? []).find((entity) =>
     entity.type === "mention" && (message.text ?? message.caption ?? "").slice(entity.offset, entity.offset + entity.length).toLowerCase() === "@" + username.toLowerCase());
   const sender = guest ? (message.guest_bot_caller_user ?? message.from) : message.from;
+  const room = !guest&&group&&username.toLowerCase()===MAIN ? agentRoomConfig(env) : null;
+  if (room && message.chat.id===room.chat) {
+    // Opt-in room does not fall through to legacy handlers, tools or the live database.
+    if(!privateRoom(message.chat,room)||message.is_topic_message||message.message_thread_id!=null)return;
+    const committee= /^\/council(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text?.trim()??"")
+      || (message.from?.is_bot===true && message.reply_to_message?.from?.id===room.bots[MAIN]
+        && /^\/ask@(?:robotcyb_scout_bot|robotcyb_bob_bot)\s/iu.test(message.reply_to_message.text??""));
+    if(committee) {
+      if(!await verifyAgentRoom(api,room))return;
+      const roomApi=scopedRoomApi(api,room);
+      if(await council(message,{DB:env.AGENT_ROOM_DB,AI:env.AI},roomApi,MAIN,room.people.map(String),now,
+        [SCOUT,BOB].map(name=>({name,id:room.bots[name]}))))return;
+    }
+    return handleRoomAsk(message,env,api,MAIN,now,undefined,room);
+  }
   if (!guest && group && await council(message,env,api,username,allowed,now))return;
   if (sender?.is_bot || !allowed.includes(String(sender?.id))) return;
   if (!guest && !group) return;

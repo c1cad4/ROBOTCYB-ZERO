@@ -1,3 +1,4 @@
+import {agentRoomConfig, handleRoomAsk, SCOUT} from "./agent-room.js";
 import {chatCompletion} from "./chat-provider.js";
 import {react} from "./reactions.js";
 const key="scout-offset-v1";
@@ -36,6 +37,7 @@ export async function scoutTick(env,api,pilots,now){
   let stage="getMe", outcome="idle";
   try {
   const target=parseScoutTarget(env.SCOUT_PILOT_TARGET);
+  const room=agentRoomConfig(env);
   if(target===null){stage="target";throw Error("Invalid SCOUT pilot target");}
   const me=await api("getMe",{});
   if(me?.username?.toLowerCase()!=="robotcyb_scout_bot")throw Error("Scout identity");
@@ -57,6 +59,11 @@ export async function scoutTick(env,api,pilots,now){
     stage="claim";
     const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),now).run();
     if(!claim.meta.changes)continue;
+    if(room && m?.chat?.id===room.chat){
+      if(me.id===room.bots[SCOUT]&&me.is_bot===true)
+        outcome=await handleRoomAsk(m,env,api,SCOUT,now,undefined,room)?"isolated-handled":"isolated-filtered";
+      continue;
+    }
     if(!question){outcome="filtered";continue}
     if(Math.abs(now-m.date*1000)>240000){outcome="expired";continue}
     if(target){

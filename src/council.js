@@ -23,7 +23,7 @@ async function summary(ai,r){
   }catch{}
   return fallback;
 }
-export async function council(m,env,api,name,allowed,now){
+export async function council(m,env,api,name,allowed,now,preset){
   const chat=m.chat.id,from=m.from,db=env.DB;
   if(!Number.isSafeInteger(chat)||chat>=0||!Number.isSafeInteger(from?.id)||m.sender_chat||m.forward_origin||m.forward_date)return false;
   const cmd=/^\/council(?:@(\w+))?(?:\s+([\s\S]+))?$/iu.exec(m.text?.trim()||"");
@@ -35,18 +35,19 @@ export async function council(m,env,api,name,allowed,now){
   if(!from.is_bot&&!await admin(api,chat,from.id)){await say("Совет настраивает администратор группы.");return true;}
   const arg=cmd?.[2]?.trim()||"";
   const op=arg.toLowerCase();
+  if(preset&&!from.is_bot&&op==="добавить"){await say("В изолированном совете уже закреплены SCOUT и BOB.");return true;}
   if(!from.is_bot&&op==="очистить"){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(title,chat).run();
     await say("Совет и настройки удалены.");return true;
   }
   const read=()=>db.prepare("SELECT id,content FROM everyday_items WHERE "+scope).bind(title,chat).first();
   let row=await read();
-  if(!row&&op==="добавить"&&!from.is_bot){
+  if(!row&&!from.is_bot&&(op==="добавить"||(preset&&/^вопрос\s+.{5,350}$/iu.test(arg)))){
     await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-9,'note',?,?,'saved',?)")
-      .bind(crypto.randomUUID(),chat,title,JSON.stringify({bots:[]}),now).run();
+      .bind(crypto.randomUUID(),chat,title,JSON.stringify({bots:preset??[]}),now).run();
     row=await read();
   }
-  if(!row){if(!from.is_bot)await say(help);return true;}
+  if(!row){if(!from.is_bot)await say(preset?help+"\nУчастники: "+preset.map(x=>x.name).join(", "):help);return true;}
   const c=JSON.parse(row.content);
   async function save(){
     const content=JSON.stringify(c);
@@ -58,7 +59,8 @@ export async function council(m,env,api,name,allowed,now){
   const r=c.round;
   if(from.is_bot){
     if(!r||r.end<=now||r.thread!==thread(m)||!allowed.includes(String(r.owner)))return true;
-    const i=c.bots.findIndex(b=>b.id===from.id);
+    const i=c.bots.findIndex(b=>b.id===from.id &&
+      (!preset || (b.name===from.username?.toLowerCase() && preset.some(p=>p.id===b.id&&p.name===b.name))));
     if(i<0||!r.ids[i]||r.ids[i]!==prior.message_id||r.answers[i])return true;
     const text=clean(m.text.slice(0,550));
     if(!text)return true;
@@ -96,7 +98,7 @@ export async function council(m,env,api,name,allowed,now){
     return true;
   }
   const question=/^вопрос\s+(.{5,350})$/iu.exec(arg)?.[1];
-  if(!question||!c.bots.length||/[@/]|https?:|\p{Cf}/iu.test(question)){await say(help);return true;}
+  if(!question||!c.bots.length||(preset&&c.bots.some(b=>!preset.some(p=>p.id===b.id&&p.name===b.name)))||/[@/]|https?:|\p{Cf}/iu.test(question)){await say(help);return true;}
   if(c.next>now){await say("Лимит — один раунд за 15 минут.");return true;}
   c.next=now+900000;
   c.round={question,owner:from.id,thread:thread(m),end:now+300000,names:c.bots.map(b=>b.name),ids:c.bots.map(()=>null),answers:c.bots.map(()=>null)};
