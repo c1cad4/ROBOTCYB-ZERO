@@ -4,11 +4,13 @@ CREATE TABLE IF NOT EXISTS weekly_delivery_attempts (
   local_week INTEGER NOT NULL,
   profile_id TEXT NOT NULL REFERENCES everyday_items(id) ON DELETE CASCADE,
   epoch TEXT,
-  state TEXT NOT NULL CHECK (state IN ('started', 'confirmed', 'unknown', 'failed')),
+  state TEXT NOT NULL CHECK (state IN ('started', 'confirmed', 'unknown', 'failed', 'throttled')),
   attempted_at INTEGER NOT NULL,
   telegram_message_id INTEGER,
   accepted_at INTEGER,
+  retry_at INTEGER,
   PRIMARY KEY (owner_id, local_week),
+  CHECK (state <> 'throttled' OR retry_at IS NOT NULL),
   CHECK (state <> 'confirmed' OR (
     telegram_message_id IS NOT NULL AND telegram_message_id > 0 AND accepted_at IS NOT NULL
   ))

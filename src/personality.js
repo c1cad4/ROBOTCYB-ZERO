@@ -95,7 +95,10 @@ export function personalityStore(db) {
           AND json_extract(content, '$.weekly') = 1
           AND COALESCE(json_extract(content, '$.memoryPaused'), 0) = 0
           AND json_extract(content, '$.weeklyEpoch') IS ?
-        ON CONFLICT(owner_id, local_week) DO NOTHING`,
+        ON CONFLICT(owner_id, local_week) DO UPDATE SET
+          epoch = excluded.epoch, state = 'started', attempted_at = excluded.attempted_at, retry_at = NULL
+        WHERE weekly_delivery_attempts.state = 'throttled'
+          AND weekly_delivery_attempts.retry_at <= excluded.attempted_at`,
       week, epoch, now, owner, profileTitle, now + 5 * 60_000, epoch).run();
       return Boolean(meta.changes);
     },
@@ -104,10 +107,14 @@ export function personalityStore(db) {
         WHERE owner_id = ? AND local_week = ? AND attempted_at = ? AND state = 'started'`,
       state, messageId, accepted, owner, week, now).run();
     },
-    weeklyRelease(owner, week, now) {
-      return q(`DELETE FROM weekly_delivery_attempts
+    weeklyThrottle(owner, week, now, retryAt) {
+      return q(`UPDATE weekly_delivery_attempts SET state = 'throttled', retry_at = ?
         WHERE owner_id = ? AND local_week = ? AND attempted_at = ? AND state = 'started'`,
-      owner, week, now).run();
+      retryAt, owner, week, now).run();
+    },
+    weeklyState(owner, week) {
+      return q(`SELECT state, retry_at FROM weekly_delivery_attempts WHERE owner_id = ? AND local_week = ?`,
+      owner, week).first();
     },
     weeklyAttempt(owner, epoch) {
       return q(`SELECT state, attempted_at, accepted_at FROM weekly_delivery_attempts
@@ -295,8 +302,10 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
       if (!reply || !current.weekly || current.memoryPaused || current.weeklyEpoch !== profile.weeklyEpoch) return;
       const epoch = profile.weeklyEpoch ?? null;
       if (!await store.reserveWeekly(owner, week, now, epoch)) {
-        // A prior attempt may already be visible in Telegram; keep its receipt and never resend.
-        outcome = 'unchanged';
+        const previous = await store.weeklyState(owner, week);
+        // Only a decided attempt suppresses this week. A concurrent consent change never counts as delivery.
+        if (previous?.state === 'throttled') retryMs = Math.max(retryMs, previous.retry_at - now);
+        else if (previous) outcome = 'unchanged';
         return;
       }
       outcome = 'unknown';
@@ -308,8 +317,8 @@ export async function deliverWeekly(env, now, api, allowed, defaultZone) {
         if (error?.telegramCode === 429) {
           // A structured Telegram refusal is not an ambiguous transport failure.
           if (Number.isFinite(error.retryAfter)) retryMs = Math.max(retryMs, error.retryAfter * 1000);
-          const released = await store.weeklyRelease(owner, week, now);
-          if (released.meta.changes) outcome = 'retry';
+          const rejected = await store.weeklyThrottle(owner, week, now, now + retryMs);
+          if (rejected.meta.changes) outcome = 'retry';
           return;
         }
         if (error?.telegramCode === 403) {

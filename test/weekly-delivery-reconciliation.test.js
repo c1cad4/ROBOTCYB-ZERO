@@ -120,3 +120,22 @@ test("weekly scheduled Telegram wrapper preserves live response ID (mock transpo
   assert.equal(f.query("SELECT telegram_message_id AS n FROM weekly_delivery_attempts").n,537);
   assert.match(await f.status(),/Telegram принял выпуск/u);
 });
+
+test("weekly keeps a structured 429 retry cutoff even if its profile lease is lost", async t => {
+  const f = await fixture(t);
+  let sends = 0;
+  const api = async () => {
+    if (++sends === 1) throw Object.assign(Error("rate-limited"), {telegramCode:429,retryAfter:1800});
+    return {message_id:74,date:(sunday+1_800_000)/1000};
+  };
+  await f.tick(api);
+  f.reopen();
+  f.execute("UPDATE everyday_items SET lease_until=NULL WHERE owner_id=? AND message_id=0",owner);
+  await f.tick(api,10);
+  assert.equal(sends,1);
+  assert.equal(f.query("SELECT retry_at FROM weekly_delivery_attempts").retry_at,sunday+1_800_000);
+  f.execute("UPDATE everyday_items SET lease_until=NULL WHERE owner_id=? AND message_id=0",owner);
+  await f.tick(api,30);
+  assert.equal(sends,2);
+  assert.equal(f.query("SELECT telegram_message_id AS n FROM weekly_delivery_attempts").n,74);
+});
