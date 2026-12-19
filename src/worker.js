@@ -1,3 +1,4 @@
+import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -203,6 +204,7 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
+    if(data.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
@@ -1331,6 +1333,33 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path==="/__agent_room_preview_ready") {
+      const match=/^[a-f0-9]{8}-robotcyb-zero-staging\.dmitry-suh\.workers\.dev$/.test(url.hostname);
+      const expiry=Number(env.AGENT_ROOM_PREVIEW_UNTIL);
+      if(!match||request.method!=="GET"||!env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||
+        Date.now()>=expiry||request.headers.get("X-Agent-Room-Preview")!==env.AGENT_ROOM_PREVIEW_KEY)
+        return new Response(null,{status:404});
+      try{
+        const room=agentRoomConfig(env);
+        if(!room)return new Response(null,{status:503});
+        const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
+        const [_tables,...bots]=await Promise.all([
+          Promise.all([
+            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM everyday_items").first(),
+            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_attempts").first(),
+            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_cursors").first(),
+          ]),
+          ...calls.map(async ([name,token])=>{
+            if(!token)throw Error("missing");
+            const [me,hook]=await Promise.all([telegram(token)("getMe",{}),telegram(token)("getWebhookInfo",{})]);
+            const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected;
+          })
+        ]);
+        if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});
+        return new Response(null,{status:204});
+      }catch{return new Response(null,{status:503});}
+    }
     const onStaging = url.origin === new URL(terminalUrl).origin;
     if(onStaging && path==="/reader" && request.method==="GET")return reader();
     if (onStaging && path === "/oracle/api") return oracleApi(request,env,privateAccess(env),Date.now());
@@ -1387,6 +1416,12 @@ export default {
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
       track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
+      const room=agentRoomConfig(env);
+      if(room){
+        if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now));
+        if(env.AGENT_ROOM_DB!==env.DB)
+          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
+      }
       track("agents",deliverAgents(env.DB,now,api,access));
       track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));

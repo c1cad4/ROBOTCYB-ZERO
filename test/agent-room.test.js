@@ -1,0 +1,163 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import {agentRoomConfig, classifyAgentRequest, handleRoomAsk, pollBob, MAIN, SCOUT, BOB} from "../src/agent-room.js";
+import {sharedChat} from "../src/shared-chat.js";
+import {scoutTick} from "../src/scout.js";
+const now=Date.UTC(2026,11,19,10);
+const room={id:-123,title:"robotcyb agent",type:"group"};
+const botIds={[MAIN]:101,[SCOUT]:102,[BOB]:103};
+const cfg={chat:room.id,owner:11,people:[11,12],bots:botIds};
+const bot=name=>({id:botIds[name],is_bot:true,username:name});
+const human=id=>({id,is_bot:false});
+const message=(from,text,options={})=>({from,text,chat:room,date:now/1000,message_id:7,...options});
+function setup(t){
+  const sql=new DatabaseSync(":memory:");t.after(()=>sql.close());
+  for(const name of ["0004_everyday.sql"])
+    sql.exec(readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8"));
+  sql.exec(readFileSync(new URL("../pilot/agent-room/schema.sql",import.meta.url),"utf8"));
+  const stage={prepare(query){const s=sql.prepare(query);return {bind(...args){return {first:async()=>s.get(...args),all:async()=>({results:s.all(...args)}),run:async()=>({meta:s.run(...args)})}}}}};
+  const env={DB:{prepare(){assert.fail("pilot accessed primary database")}},AGENT_ROOM_CONFIG:JSON.stringify(cfg),AGENT_ROOM_DB:stage};
+  let chat=room,owner=11,fail=false,botName=BOB,hook="",updates=[];
+  const posts=[],calls=[];
+  const api=async(method,body)=>{
+    calls.push([method,body]);
+    if(method==="getChat")return chat;
+    if(method==="getChatAdministrators")return [{status:"creator",user:human(owner)}];
+    if(method==="getMe")return bot(botName);
+    if(method==="getWebhookInfo")return {url:hook};
+    if(method==="getUpdates")return updates.filter(x=>x.update_id>=body.offset);
+    if(method==="getChatMember")return {status:"member"};
+    if(method==="sendMessage"){
+      posts.push(body);
+      if(fail)throw Error("accepted but response lost");
+      return {message_id:500+posts.length,chat:room};
+    }
+    assert.fail(method);
+  };
+  return {env,stage,sql,posts,calls,api,changeChat:c=>chat=c,changeOwner:id=>owner=id,loseResponse:()=>fail=true,
+    changeBot:n=>botName=n,changeWebhook:h=>hook=h,setUpdates:u=>updates=u};
+}
+test("pilot off by default, malformed and shared binding fail closed",t=>{
+  const f=setup(t);
+  for(const bad of [undefined,"{}",JSON.stringify({...cfg,people:[12]}),JSON.stringify({...cfg,people:[11,11]}),JSON.stringify({...cfg,bots:{...botIds,[SCOUT]:101}}),JSON.stringify({...cfg,chat:8})])
+    assert.equal(agentRoomConfig({...f.env,AGENT_ROOM_CONFIG:bad}),null);
+  assert.equal(agentRoomConfig({...f.env,AGENT_ROOM_DB:f.env.DB}),null);
+  assert.deepEqual(agentRoomConfig(f.env),cfg);
+});
+test("all six directed bot pairs can reply once in isolated scope",async t=>{
+  const f=setup(t);let i=0;
+  for(const sender of [MAIN,SCOUT,BOB])for(const target of [MAIN,SCOUT,BOB]){
+    if(sender===target)continue;
+    const m=message(bot(sender),"/ask@"+target+" Как посчитать запас корма?",{message_id:40+i++});
+    await Promise.all([handleRoomAsk(m,f.env,f.api,target,now,async()=>"/ask@robotcyb_bot Ответ https://false.invalid/x"),handleRoomAsk(m,f.env,f.api,target,now,async()=>"Дубль")]);
+  }
+  assert.equal(f.posts.length,6);
+  assert.equal(new Set(f.posts.map(x=>x.reply_parameters.message_id)).size,6);
+  assert.ok(f.posts.every(x=>x.chat_id===room.id&&!/[@/]|false.invalid/.test(x.text)));
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM agent_room_attempts WHERE state='confirmed'").get().n,6);
+});
+test("discussion is explicit; guesses, spoofing, forwards, stale messages and loops do not respond",async t=>{
+  const f=setup(t);const text="/ask@"+BOB+" Дай краткое мнение";
+  const bad=[
+    message(human(99),text),message(bot(BOB),text),message({...bot(SCOUT),id:909},text),
+    message({...bot(SCOUT),username:MAIN},text),message(bot(SCOUT),"Просто реплика без команды"),
+    message(bot(SCOUT),text,{reply_to_message:{from:bot(BOB)}}),message(bot(SCOUT),text,{forward_origin:{}}),
+    message(bot(SCOUT),text,{sender_chat:room}),message(bot(SCOUT),text,{via_bot:bot(MAIN)}),
+    message(human(11),text,{date:now/1000-250}),message(human(11),text,{date:now/1000+100}),
+    message(human(11),text,{chat:{...room,username:"public"}}),message(human(11),text,{chat:{...room,id:-9}}),
+    message(human(11),text,{is_topic_message:true,message_thread_id:17}),
+    message(human(11),"/ask@"+SCOUT+" Соседняя команда"),
+  ];
+  for(const m of bad)assert.equal(await handleRoomAsk(m,f.env,f.api,BOB,now),false);
+  assert.equal(f.calls.length,0);
+});
+test("both real roles are permitted to talk to a bot; a mention or reply cannot broadcast",t=>{
+  const name=BOB,mention="@"+name, m=message(human(11),"Скажи "+mention+" три слова",{entities:[{type:"mention",offset:6,length:mention.length}]});
+  for(const id of [11,12])assert.equal(classifyAgentRequest({...m,from:human(id)},cfg,name,now).q,"Скажи три слова");
+  assert.equal(classifyAgentRequest({...m,entities:[...m.entities,...m.entities]},cfg,name,now),null);
+  assert.deepEqual(classifyAgentRequest(message(human(12),"Что дальше?",{reply_to_message:message(bot(name),"План")} ),cfg,name,now),
+    {q:"Что дальше?",context:"План"});
+});
+test("public or transferred room is blocked; permissions rechecked just before the reply",async t=>{
+  const f=setup(t);const m=message(human(11),"/ask@"+BOB+" Сделай черновик");
+  f.changeOwner(55);
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=>assert.fail("wrong owner"));
+  f.changeOwner(11);
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=>{f.changeChat({...room,active_usernames:["now-public"]});return "ответ";});
+  assert.equal(f.posts.length,0);
+});
+test("lost answer is unknown and does not send twice",async t=>{
+  const f=setup(t);const m=message(human(11),"/ask@"+BOB+" Делай черновик");
+  f.loseResponse();
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=>"Ответ");
+  await handleRoomAsk(m,{...f.env},f.api,BOB,now+1000,async()=>"Повтор");
+  assert.equal(f.posts.length,1);
+  assert.equal(f.sql.prepare("SELECT state FROM agent_room_attempts").get().state,"unknown");
+});
+test("incoming burst is bounded per recipient",async t=>{
+  const f=setup(t);
+  for(let i=1;i<=12;i++)await handleRoomAsk(message(human(11),"/ask@"+SCOUT+" Короткий вопрос",{message_id:i}),f.env,f.api,SCOUT,now,async()=>"Один ответ");
+  assert.equal(f.posts.length,8);
+});
+test("owner can use council without the global allowlist; ordinary account receives denial",async t=>{
+  const f=setup(t),run=(m)=>sharedChat({message:m},f.env,f.api,[],now);
+  await run(message(human(12),"/council@robotcyb_bot"));
+  assert.match(f.posts[0].text,/администратор/);
+  await run(message(human(11),"/council@robotcyb_bot",{message_id:8}));
+  assert.match(f.posts[1].text,/robotcyb_scout_bot, robotcyb_bob_bot/);
+  await run(message(human(11),"/council@robotcyb_bot вопрос Где проверить релиз?",{message_id:9}));
+  const orders=f.posts.slice(2);
+  assert.deepEqual(orders.map(x=>x.text.split(" ")[0]),["/ask@"+SCOUT,"/ask@"+BOB]);
+  const answer=(name,id,i,text)=>run(message(bot(name),text,{message_id:i,reply_to_message:message(bot(MAIN),orders[id-503].text,{message_id:id})}));
+  await answer(SCOUT,503,15,"Проверить у автора SDK");
+  await answer(SCOUT,503,15,"Переписанный результат");
+  await answer(BOB,504,16,"Черновик готов");
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts.at(-1).text,/Ответили 2 из 2/);
+  assert.match(f.posts.at(-1).text,/Черновик готов/);
+  assert.doesNotMatch(f.posts.at(-1).text,/Переписанный/);
+});
+test("BOB polls only if identity matches and there is no competing webhook",async t=>{
+  const f=setup(t);
+  f.setUpdates([{update_id:41,message:message(bot(SCOUT),"/ask@"+BOB+" Дай короткий черновик")}]);
+  f.changeWebhook("https://example.com");
+  await pollBob(f.env,f.api,now);
+  assert.ok(!f.calls.some(c=>c[0]==="getUpdates"));
+  f.changeWebhook("");
+  await pollBob(f.env,f.api,now);
+  await pollBob(f.env,f.api,now);
+  assert.equal(f.posts.length,1);
+  assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get().next_update,42);
+});
+test("SCOUT uses its existing consumer for a real BOB command and preserves legacy scope",async t=>{
+  const f=setup(t);
+  f.changeBot(SCOUT);
+  f.setUpdates([{update_id:14,message:message(bot(BOB),"/ask@"+SCOUT+" Проверь тему")}]);
+  const env={...f.env,DB:f.stage,AGENT_ROOM_DB:{...f.stage},TELEGRAM_BOT_TOKEN:"101:synthetic"};
+  await scoutTick(env,f.api,[],now);
+  await scoutTick(env,f.api,[],now);
+  assert.equal(f.posts.length,1);
+  assert.equal(f.posts[0].reply_parameters.message_id,7);
+});
+test("Telegram webhook entry rejects unauthenticated calls and accepts both verified roles",async t=>{
+  const f=setup(t);
+  const {default:worker}=await import("../src/worker.js");
+  const env={...f.env,TELEGRAM_WEBHOOK_SECRET:"fixture-webhook-secret",TELEGRAM_BOT_TOKEN:"101:fixture",PILOT_USER_IDS:"91"};
+  t.mock.method(globalThis,"fetch",async (address,init)=>{
+    assert.match(String(address),/^https:\/\/api\.telegram\.org\/bot101:fixture\//);
+    const method=String(address).split("/").at(-1);
+    return Response.json({ok:true,result:await f.api(method,JSON.parse(init.body))});
+  });
+  const call=(i,auth=true)=>worker.fetch(new Request("https://pilot.invalid/telegram",{
+    method:"POST",headers:auth?{"X-Telegram-Bot-Api-Secret-Token":"fixture-webhook-secret"}:{},
+    body:JSON.stringify({update_id:i,message:message(human(i===1?11:12),"/ask@robotcyb_bot Тест вопроса",{date:Math.floor(Date.now()/1000),message_id:i})}),
+  }),env);
+  assert.equal((await call(1,false)).status,403);
+  assert.equal((await call(1)).status,200);
+  assert.equal((await call(2)).status,200);
+  assert.equal(f.posts.length,2);
+  assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[1,2]);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM agent_room_attempts WHERE state='confirmed'").get().n,2);
+});

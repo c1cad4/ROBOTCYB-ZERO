@@ -8,91 +8,87 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  staging:
-    if: github.ref == 'refs/heads/feat/telegram-reminder-time'
+  prepare-agent-room:
+    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/release/agent-room-closed-pilot' && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
       GIT_DEFAULT_HASH: sha256
+      WRANGLER_SEND_METRICS: 'false'
     steps:
-      - name: Checkout the audited pilot code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Use Node.js 24
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
-      - name: Run tests (no Cloudflare credentials)
-        run: npm test
-
-      - name: Build dated public pool fallback without credentials
-        run: node scripts/market-sample.mjs
-
-      - name: Generate isolated staging configuration for background jobs
-        shell: bash
-        env:
-          STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
-        run: |
-          set -euo pipefail
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const id = process.env.STAGING_D1_ID || '';
-          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ||
-              id === '00000000-0000-0000-0000-000000000000') {
-            throw Error('A valid staging D1 ID is required in GitHub Environment staging');
-          }
-          // Stage-only background trigger. The production config and migrations stay separate.
-          fs.writeFileSync('wrangler.staging.generated.toml',
-            'name = "robotcyb-zero-staging"\n' +
-            'main = "src/worker.js"\n' +
-            'compatibility_date = "2026-12-10"\n' +
-            'keep_vars = true\n' +
-            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\n' +
-            '\n[secrets]\nrequired = ["TELEGRAM_WEBHOOK_SECRET", "TELEGRAM_BOT_TOKEN", "PILOT_USER_IDS"]\n' +
-            '\n[triggers]\ncrons = ["* * * * *"]\n' +
-            '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n' +
-            '\n[ai]\nbinding = "AI"\n' +
-            '\n[[d1_databases]]\n' +
-            'binding = "DB"\n' +
-            'database_name = "robotcyb-zero-staging"\n' +
-            'database_id = "' + id + '"\n');
-          JS
-
-      - name: Deploy isolated staging Worker (no D1 migrations or webhook changes)
-        shell: bash
+      - run: npm test
+      - run: node scripts/market-sample.mjs
+      - name: Upload a non-active candidate and prove readiness without sending messages
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
+          AGENT_ROOM_RELEASE_PAYLOAD: ${{ secrets.AGENT_ROOM_RELEASE_PAYLOAD }}
+        shell: bash
         run: |
           set -euo pipefail
-          test -n "${CLOUDFLARE_API_TOKEN}" || { echo "::error::Missing CLOUDFLARE_API_TOKEN"; exit 1; }
-          test -n "${CLOUDFLARE_ACCOUNT_ID}" || { echo "::error::Missing CLOUDFLARE_ACCOUNT_ID"; exit 1; }
-          config=wrangler.staging.generated.toml
-          output=$(mktemp)
-          trap 'rm -f "$output"' EXIT
-          NO_COLOR=1 npx --yes wrangler@4 versions upload --keep-vars --config "$config" | tee "$output"
-          version=$(sed -nE 's/^Worker Version ID: ([0-9a-f-]{36})$/\1/p' "$output" | tail -n 1)
-          [[ "$version" =~ ^[0-9a-f-]{36}$ ]] || { echo "::error::Could not identify uploaded staging version"; exit 1; }
-          preview="https://${version:0:8}-robotcyb-zero-staging.dmitry-suh.workers.dev"
-          expected=403
-          status=000
-          for attempt in 1 2 3 4 5; do
-            status=$(curl --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' \
-              -H 'Content-Type: application/json' --data '{}' "$preview/telegram") || status=000
-            if [[ "$status" == "$expected" ]]; then break; fi
-            sleep 3
-          done
-          if [[ "$status" != "$expected" ]]; then
-            echo "::error::Candidate webhook returned HTTP $status, expected HTTP 403 with no credentials. Existing staging stays active."
+          umask 077
+          dir="$(mktemp -d)"
+          export PRIVATE_RELEASE_DIR="$dir"
+          trap 'rm -rf "$dir"; rm -f wrangler.agent-room.release.toml' EXIT
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {randomBytes,createHash} from 'node:crypto';
+          import {agentRoomConfig} from './src/agent-room.js';
+          const payload=JSON.parse(process.env.AGENT_ROOM_RELEASE_PAYLOAD||'{}');
+          const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
+          const base=process.env.STAGING_D1_ID;
+          const fingerprint=x=>createHash('sha256').update(x).digest('hex');
+          if(!uuid(base)||!uuid(payload.db)||payload.db===base||
+            fingerprint(base)!=='0e698500cc4ac07218b2b094dcc08664c6fdfc908ffbd3ce1396615f273194c2'||
+            fingerprint(payload.db)!=='2ad876e283ed4af87cbd3ab271e8900935e0b40b8e4863070d4eb5889e6d66cf')throw Error('Database identity not verified');
+          const encoded=JSON.stringify(payload.room);
+          if(!agentRoomConfig({AGENT_ROOM_DB:{},AGENT_ROOM_CONFIG:encoded})||
+            typeof payload.bob!=='string'||!/^\d+:[a-z0-9_-]+$/i.test(payload.bob)||
+            !payload.bob.startsWith(payload.room.bots.robotcyb_bob_bot+':'))throw Error('Pilot configuration invalid');
+          const key=randomBytes(32).toString('hex');
+          console.log('::add-mask::'+key);
+          const dir=process.env.PRIVATE_RELEASE_DIR;
+          fs.writeFileSync(dir+'/key',key);
+          fs.writeFileSync(dir+'/secrets.json',JSON.stringify({
+            AGENT_ROOM_CONFIG:encoded,BOB_PILOT_TOKEN:payload.bob,
+            AGENT_ROOM_PREVIEW_KEY:key,AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+20*60*1000),
+          }));
+          fs.writeFileSync('wrangler.agent-room.release.toml',
+            'name = "robotcyb-zero-staging"\nmain = "src/worker.js"\ncompatibility_date = "2026-12-10"\nkeep_vars = true\n'+
+            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\n'+
+            '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n'+
+            '\n[ai]\nbinding = "AI"\n'+
+            '\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "robotcyb-zero-staging"\ndatabase_id = "'+base+'"\n'+
+            '\n[[d1_databases]]\nbinding = "AGENT_ROOM_DB"\ndatabase_name = "robotcyb-agent-room"\ndatabase_id = "'+payload.db+'"\n');
+          JS
+          unset AGENT_ROOM_RELEASE_PAYLOAD
+          cfg=wrangler.agent-room.release.toml
+          if ! NO_COLOR=1 npx --yes wrangler@4.176.0 versions upload --keep-vars --config "$cfg" --secrets-file "$dir/secrets.json" >"$dir/upload.log" 2>&1; then
+            echo 'Candidate upload failed; no version was activated.'
+            grep -Eo 'code: [0-9]{3,8}|Unknown argument: [a-z-]+' "$dir/upload.log" | sort -u || true
             exit 1
           fi
-          npx --yes wrangler@4 versions deploy "${version}@100%" --yes --config "$config"
-
-      - name: Deployment reminder
-        run: |
-          echo "No D1 migrations were applied by this workflow."
-          echo "No Telegram webhook was changed."
-          echo "Verify /health on the staging Worker URL returned by Wrangler."
+          version=$(sed -nE 's/^Worker Version ID: ([0-9a-f-]{36})$/\1/p' "$dir/upload.log" | tail -n 1)
+          [[ "$version" =~ ^[0-9a-f-]{36}$ ]]
+          preview="https://${version:0:8}-robotcyb-zero-staging.dmitry-suh.workers.dev"
+          echo "Inactive Worker Version: $version"
+          status() { curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' "$@"; }
+          for i in {1..5}; do
+            if [[ $(status "$preview/health" || true) == 200 ]] &&
+               [[ $(status -H 'Content-Type: application/json' --data '{}' "$preview/telegram" || true) == 403 ]] &&
+               [[ $(status "$preview/__agent_room_preview_ready" || true) == 404 ]] &&
+               [[ $(status -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__agent_room_preview_ready" || true) == 204 ]]; then
+              echo 'READY: inactive candidate verified; no webhook, scheduler or active deployment was changed.'
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Candidate not ready; no version was activated.'
+          exit 2
