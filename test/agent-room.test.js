@@ -189,29 +189,22 @@ test("SCOUT relays to BOB when the direct Telegram pair is unavailable; one 2/2 
   await handleRoomAsk(m,f.env,f.api,BOB,now,async()=> "Повтор",cfg,observe);
   assert.equal(f.posts.length,4);
   assert.match(f.posts[2].text,/^BOB/);
-  assert.match(f.posts[3].text,/Ответили 2 из 2/);
-  assert.match(f.posts[3].text,/Черновик: один замер/);
-  assert.match(f.posts[3].text,/не хватает подтверждённых данных/);
+  assert.match(f.posts[3].text,/Доставлено: 2 из 2. Роли: 0 из 2/);
+  assert.doesNotMatch(f.posts[3].text,/Черновик: один замер/);
+  assert.match(f.posts[3].text,/Не хватает подтверждённых данных/);
   assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE message_id=-9 AND due_at IS NOT NULL").get().n,0);
-});
-
-test("structured council does not mistake an opinion for permission to expand",async()=>{
-  const {councilDecision}=await import("../src/council-roles.js");
-  const answer={status:"expand",evidence:"Проверенных заказов нет",metric:"Десятков в неделю, порог неизвестен",missing:"подтверждённый объём",next:"посчитать повторные заказы"};
-  assert.match(councilDecision(JSON.stringify(answer)),/Рекомендация: Не хватает подтверждённых данных/);
-  assert.match(councilDecision(JSON.stringify({...answer,status:"wait"})),/Рекомендация: Подождать/);
-  assert.equal(councilDecision(JSON.stringify({...answer,metric:""})),null);
-  assert.equal(councilDecision(JSON.stringify({...answer,next:"https://example.com"})),null);
-  assert.equal(councilDecision("обычный текст"),null);
 });
 
 test("isolated council sends different model instructions and leaves a single safe decision",async t=>{
   const f=setup(t), calls=[];
+  const wrong="Исследуйте спрос в интернет-магазине. После 500 заказов расширяйтесь.";
   const env={...f.env,AI:{async run(_model,input){
     calls.push(input.messages[0].content);
-    if(input.messages[0].content.includes("Ответь только JSON"))
-      return {response:JSON.stringify({status:"expand",evidence:"Два мнения, заказов не проверяли",metric:"Десятков в неделю, порог неизвестен",missing:"заказы и цена доставки",next:"посчитать подтверждённые заявки"})};
-    return {response:input.messages[0].content.includes("исследователь спроса")?"Метрика: повторные заказы":"Метрика: стоимость доставки на десяток"};
+    if(input.messages[0].content.includes("исследователь подтверждённого спроса"))
+      return {response:'{"axis":"repeat"}'};
+    if(input.messages[0].content.includes("Предыдущий ответ не подходит"))
+      return {response:'{"axis":"delivery"}'};
+    return {response:wrong};
   }}};
   const {recordRelayedCouncil}=await import("../src/council.js");
   const relayed=[];
@@ -228,10 +221,60 @@ test("isolated council sends different model instructions and leaves a single sa
   const observe=(p,text,id)=>recordRelayedCouncil(f.stage,env.AI,f.api,cfg,p,text,id,now);
   await handleRoomAsk(bobAsk,env,f.api,BOB,now,undefined,cfg,observe);
   await handleRoomAsk(bobAsk,env,f.api,BOB,now,undefined,cfg,observe);
-  assert.match(calls[0],/исследователь спроса/);
+  assert.match(calls[0],/исследователь подтверждённого спроса/);
   assert.match(calls[1],/проверяющий расходы и риски/);
-  assert.match(calls[2],/Ответь только JSON/);
-  assert.equal(f.posts.filter(x=>x.text.startsWith("Итог ИИ")).length,1);
+  assert.match(calls[2],/Предыдущий ответ не подходит/);
+  assert.equal(calls.length,3);
+  assert.equal(f.posts.filter(x=>x.text.startsWith("BOB ·")).length,1);
+  assert.match(f.posts.find(x=>x.text.startsWith("BOB ·")).text,/стоимость доставки/);
+  assert.equal(f.posts.filter(x=>x.text.startsWith("Доставлено:")).length,1);
+  assert.match(f.posts.at(-1).text,/Доставлено: 2 из 2. Роли: 2 из 2/);
   assert.match(f.posts.at(-1).text,/Рекомендация: Не хватает подтверждённых данных/);
-  assert.match(f.posts.at(-1).text,/порог неизвестен/);
+  assert.match(f.posts.at(-1).text,/Следующий шаг/);
+  assert.ok(f.posts.every(x=>!x.text.includes("500 заказов")));
+});
+
+test("isolated council after restart: both reply orders, concurrent duplicates and one decision",async t=>{
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  for(const bobFirst of [true,false]){
+    const f=setup(t);
+    const relayed=[];
+    const link=async(method,body)=>{
+      if(method==="sendMessage")relayed.push(body);
+      return f.api(method,body);
+    };
+    const ai={run:async (_model,input)=>({response:input.messages[0].content.includes("проверяющий расходы")?'{"axis":"unsold"}':'{"axis":"commitment"}'})};
+    const make=()=>({...f.env,AI:ai});
+    const run=(m,at=now)=>sharedChat({message:m},make(),f.api,[],at,link);
+    await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить спрос на яйца?",{message_id:11}));
+    const scoutAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
+    const bobAsk=message(bot(SCOUT),relayed[0].text,{message_id:502});
+    await handleRoomAsk(scoutAsk,make(),f.api,SCOUT,now);
+    const scoutResponse=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:scoutAsk});
+    const bob=()=>handleRoomAsk(bobAsk,make(),f.api,BOB,now,undefined,cfg,
+      (p,text,id)=>recordRelayedCouncil(f.stage,ai,f.api,cfg,p,text,id,now));
+    if(bobFirst){await bob();await Promise.all([run(scoutResponse),run(scoutResponse)]);}
+    else{await run(scoutResponse);await Promise.all([bob(),bob()]);}
+    await expireCouncils(f.stage,now+360000,f.api,["11"]);
+    assert.equal(f.posts.filter(x=>x.text.startsWith("BOB ·")).length,1);
+    assert.equal(f.posts.filter(x=>x.text.startsWith("SCOUT ·")).length,1);
+    assert.equal(f.posts.filter(x=>x.text.startsWith("Доставлено: 2 из 2. Роли: 2 из 2")).length,1);
+  }
+});
+
+test("cancelled isolated council never emits a decision from late replies",async t=>{
+  const f=setup(t);
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const link=async(method,body)=>f.api(method,body);
+  const run=m=>sharedChat({message:m},f.env,f.api,[],now,link);
+  await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить план?",{message_id:11}));
+  const mainAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
+  const bobAsk=message(bot(SCOUT),f.posts[1].text,{message_id:502});
+  await run(message(human(11),"/council@robotcyb_bot стоп",{message_id:12}));
+  await run(message(bot(SCOUT),"SCOUT · Запоздалый ответ",{message_id:30,reply_to_message:mainAsk}));
+  await handleRoomAsk(bobAsk,f.env,f.api,BOB,now,undefined,cfg,
+    (p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now));
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.filter(x=>x.text.startsWith("Доставлено:")).length,0);
+  assert.equal(f.posts.filter(x=>x.text==="Обсуждение остановлено.").length,1);
 });

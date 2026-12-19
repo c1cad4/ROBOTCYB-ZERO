@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   prepare-agent-room:
-    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/council-role-decisions' && github.actor == 'c1cad4'
+    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/council-role-validation' && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
