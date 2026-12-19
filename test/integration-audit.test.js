@@ -312,3 +312,38 @@ test("late primary receipt response remains valid during fallback",async t=>{
   assert.equal(results.length,1);
   assert.match(results[0].body.text,/Проверь покупку/);
 });
+
+test("receipt photo replay and repeated save keep exactly one owner-confirmed purchase", async t=>{
+  const f=fixture(t);
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"photos/synthetic.jpg"}});
+    if(url.endsWith("/sendMessage")){
+      const body=JSON.parse(options.body); calls.push(body);
+      return Response.json({ok:true,result:{message_id:calls.length,chat:{id:11}}});
+    }
+    return new Response(Uint8Array.of(255,216,255,217));
+  });
+  let vision=0;
+  f.env.AI={run:async()=>{vision++;return {response:"Итого 3100 ₽\nПОКУПКА: корм за 3100"};}};
+  const u={update_id:918273,message:f.message(11,"",{photo:[{file_id:"synthetic-receipt"}],caption:"Разбери чек"})};
+  const req=()=>new Request("https://worker.test/telegram",{
+    method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":f.env.TELEGRAM_WEBHOOK_SECRET},body:JSON.stringify(u)
+  });
+  const queued=[],ctx={waitUntil(task){queued.push(task);}};
+  assert.equal((await worker.fetch(req(),f.env,ctx)).status,200);
+  assert.equal((await worker.fetch(req(),f.env,ctx)).status,200);
+  await Promise.all(queued);
+  assert.equal((await worker.fetch(req(),f.env,ctx)).status,200);
+  assert.equal(queued.length,1);
+  assert.equal(vision,1);
+  const cards=calls.filter(x=>x.text?.includes("Проверь покупку"));
+  assert.equal(cards.length,1);
+  const save=cards[0].reply_markup.inline_keyboard.flat().find(x=>x.callback_data.startsWith("saveitem:")).callback_data;
+  const rows=()=>f.sqlite.prepare("SELECT owner_id,state,content FROM everyday_items WHERE message_id=?").all(u.message.message_id);
+  assert.equal(rows().length,1); assert.equal(rows()[0].state,"draft");
+  await f.click(12,save); assert.equal(rows()[0].state,"draft");
+  await f.click(11,save); await f.click(11,save);
+  assert.equal(rows().length,1); assert.equal(rows()[0].owner_id,11);
+  assert.equal(rows()[0].state,"saved"); assert.match(rows()[0].content,/3100/);
+});

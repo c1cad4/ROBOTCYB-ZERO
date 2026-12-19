@@ -26,3 +26,11 @@ Telegram group configuration is installed by these changes.
   Keep all recurring news slots off and do not switch webhooks.
 
 Run `npm test` before any protected staging rollout.
+
+The operator CLI is `node scripts/news-pilot-once.mjs --preflight`, then
+`--send-once` only with the approved short-lived plan. Supply the staging
+account/database, D1 token, independent Telegram bot token and approved plan
+through the operator's secure runtime environment. Never put tokens, real
+chat IDs or approved plans in repository files or messages. Preflight checks
+the actual Cloudflare database name and bot identity and refuses a bot with a
+configured webhook. The CLI has no workflow dispatch or scheduled trigger.

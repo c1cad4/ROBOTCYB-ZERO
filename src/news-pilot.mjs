@@ -18,7 +18,7 @@ export async function publishPinnedPilotNews({db, api, runtime, plan, now = Date
   const existing = await db.prepare("SELECT state,telegram_message_id FROM social_news_attempts WHERE chat_id=? AND release_id=?").bind(plan.chatId,plan.releaseId).first();
   if(existing) return {state:"not_repeated", prior:existing.state, messageId:existing.telegram_message_id};
   const link = "https://github.com/" + plan.repo + "/releases/tag/" + encodeURIComponent(plan.tag);
-  let release, me, chat, bot, actor;
+  let release, me, chat, bot, admins;
   try {
     const response = await fetchRelease("https://api.github.com/repos/" + plan.repo + "/releases/" + plan.releaseId,
       {headers:{"User-Agent":"RobotCYB"},redirect:"error",signal:AbortSignal.timeout(4500)});
@@ -28,16 +28,16 @@ export async function publishPinnedPilotNews({db, api, runtime, plan, now = Date
     if(release?.id !== plan.releaseId || release.tag_name !== plan.tag || release.html_url !== link ||
        release.draft !== false || release.prerelease !== false || !Number.isFinite(stamp) || stamp > now ||
        now - stamp > 72 * 3600000) return {state:"release_rejected"};
-    [me,chat,actor,bot] = await Promise.all([
+    [me,chat,admins,bot] = await Promise.all([
       api("getMe", {}), api("getChat",{chat_id: plan.chatId}),
-      api("getChatMember",{chat_id:plan.chatId,user_id:plan.adminId}),
+      api("getChatAdministrators",{chat_id:plan.chatId}),
       api("getChatMember",{chat_id:plan.chatId,user_id:plan.botId})
     ]);
     if(me?.id !== plan.botId || me.is_bot !== true || me.username?.toLowerCase() !== plan.botUsername.toLowerCase() ||
        chat?.id !== plan.chatId || !["group","supergroup"].includes(chat.type) || chat.title !== plan.title ||
        chat.username || chat.active_usernames?.length || chat.has_visible_history === true ||
        (chat.is_forum === true) !== (plan.threadId !== undefined) ||
-       actor?.user?.id !== plan.adminId || !roles.has(actor.status) ||
+       !Array.isArray(admins) || !admins.some(a=>a.user?.id===plan.adminId && roles.has(a.status)) ||
        bot?.user?.id !== plan.botId || !member(bot)) return {state:"destination_rejected"};
   } catch { return {state:"unavailable"}; }
 

@@ -21,6 +21,7 @@ function fixture(t, options={}){
     calls.push(method);
     if(method==='getMe')return {id:34,is_bot:true,username:options.username??plan.botUsername};
     if(method==='getChat')return {id:input.chat_id,type:'supergroup',title:plan.title,username:options.publicName};
+    if(method==='getChatAdministrators')return options.denied ? [] : [{user:{id:12},status:"creator"}];
     if(method==='getChatMember')return {user:{id:input.user_id},status:input.user_id===12?(options.denied?'member':'creator'):'member'};
     assert.equal(method,'sendMessage'); assert.equal(input.chat_id,-123); sends++;
     if(options.loss)throw Error('transport response lost');
