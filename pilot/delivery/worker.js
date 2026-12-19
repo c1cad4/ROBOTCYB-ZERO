@@ -30,8 +30,8 @@ async function doRun(req, env) {
 
   const call = async (method, body = {}) => {
     const response = await fetch("https://api.telegram.org/bot" + env.BOB_PILOT_TOKEN + "/" + method, {
-      method: "POST", redirect: "error", headers: { "content-type": "application/json" },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(8000)
+      method: "POST", redirect: "manual", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body), signal: (() => { const timer = new AbortController(); setTimeout(() => timer.abort(), 8000); return timer.signal; })()
     });
     const data = await response.json();
     if (!response.ok || data.ok !== true) throw Error("Telegram did not confirm");
