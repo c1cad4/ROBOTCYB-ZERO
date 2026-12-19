@@ -26,12 +26,34 @@ function farmDemandCheck(q){
   const demand=/\b(?:demand|orders?)\b|(?:^|[^\p{L}])(?:спрос[\p{L}]*|заказ[\p{L}]*|сбыт[\p{L}]*)(?=$|[^\p{L}])/iu;
   return egg.test(q)&&demand.test(q);
 }
+// These are fixed measurement protocols, not model text or measured values.
+// Keep the original reports valid for replies already in flight.
+const latencyMs=reports[scout].latency.replace("в секундах","в миллисекундах");
+const resourceReports=Object.freeze({
+  cpu:"Ресурсы · На одинаковой нагрузке замерить среднюю долю загрузки CPU в % за одинаковый интервал. Нужны одинаковый объём работы и журнал замеров.",
+  memory:"Ресурсы · На одинаковой нагрузке замерить пиковое потребление RAM в МиБ. Нужны одинаковый объём работы и журнал замеров.",
+  both:"Ресурсы · На одинаковой нагрузке замерить две метрики: среднюю загрузку CPU в % и пиковое потребление RAM в МиБ. Нужны один и тот же объём работы и одинаковый интервал замера.",
+});
+const milliseconds=/(?:^|[^\p{L}\p{N}])(?:ms|мс|миллисекунд[\p{L}]*)(?=$|[^\p{L}\p{N}])/iu;
+const cpu=/\bcpu\b|(?:^|[^\p{L}])(?:процессор\p{L}*|цп)(?=$|[^\p{L}])/iu;
+const memory=/\b(?:ram|memory)\b|(?:^|[^\p{L}])(?:памят\p{L}*|озу)(?=$|[^\p{L}])/iu;
+const resourceCue=/(?:^|[^\p{L}])(?:расход\p{L}*|потреблени\p{L}*|использовани\p{L}*|нагруз\p{L}*|загрузк\p{L}*|пиков\p{L}*|(?:за|из)?мер(?:ить|ьте|им|яется)|замер\p{L}*)(?=$|[^\p{L}])|\b(?:load|utilization|usage|consumption|peak|measure)\b/iu;
+function resourceCheck(question){
+  let hasCpu=false,hasMemory=false;
+  for(const clause of question.split(/[.!?;\n]+/u)){
+    if(!resourceCue.test(clause))continue;
+    hasCpu ||= cpu.test(clause);
+    hasMemory ||= memory.test(clause);
+  }
+  return hasCpu&&hasMemory?resourceReports.both
+    :hasCpu?resourceReports.cpu:hasMemory?resourceReports.memory:null;
+}
 // Only choose locally when the question supplies an explicit measurement cue.
 // No text from the question or the model is copied into the report.
 function evidenceAxis(name,question){
   if(typeof question!=="string")return null;
   if(name===scout){
-    if(/(?:время\s+(?:ответа|отклика|обработки)|задержк[аиуе]|latency|response time)/iu.test(question))return "latency";
+    if(/(?:время\s+(?:ответа|отклика|обработки|загрузки)|задержк[аиуе]|скорост[ьи]\s+загрузки|latency|response time|load time)/iu.test(question))return "latency";
     if(/(?:свери\p{L}*\s+с\s+эталон|дол[яю]\s+совпадений|accuracy|reference match)/iu.test(question))return "accuracy";
     if(/(?:успешн\p{L}*\s+(?:попыт|сканир|запуск|импорт|измерен)|дол[яю]\s+успеха|success rate|successful attempts)/iu.test(question))return "success";
   }
@@ -48,6 +70,11 @@ export async function chooseRoleReport(name,p,request) {
   if(!options)return missingRoleReport;
   if(farmDemandCheck(p?.q))return farmReports[name];
   const implied=evidenceAxis(name,p?.q);
+  if(name===scout&&implied==="latency"&&milliseconds.test(p.q))return latencyMs;
+  if(name===bob&&implied!=="waste"){
+    const resource=typeof p?.q==="string"?resourceCheck(p.q):null;
+    if(resource)return resource;
+  }
   if(implied)return options[implied];
   if(typeof request!=="function")return missingRoleReport;
   const choices=Object.entries(options).map(([axis,text])=>axis+" = "+text.split(" · ")[0]).join("; ");
@@ -66,7 +93,7 @@ export async function chooseRoleReport(name,p,request) {
       const o=JSON.parse(wrapped?wrapped[1]:raw);
       if(o && typeof o.axis==="string" && Object.keys(o).length===1){
         if(o.axis==="none")return missingRoleReport;
-        if(Object.hasOwn(options,o.axis))return options[o.axis];
+        if(Object.hasOwn(options,o.axis))return name===scout&&o.axis==="latency"&&milliseconds.test(p.q)?latencyMs:options[o.axis];
       }
     }catch{}
   }
@@ -75,7 +102,9 @@ export async function chooseRoleReport(name,p,request) {
 export function isolatedCouncilSummary(r) {
   const expected=[scout,bob];
   const answers=expected.map(name=>r.answers[r.names.indexOf(name)]||"");
-  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),farmReports[expected[i]]].find(text=>answer===names[expected[i]]+" · "+text)||"");
+  const variants=[[latencyMs],Object.values(resourceReports)];
+  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]]]
+    .find(text=>answer===names[expected[i]]+" · "+text)||"");
   const farm=typeof r.question==="string"?farmDemandCheck(r.question)
     :valid.some((report,i)=>report===farmReports[expected[i]]);
   const supplied=answers.filter(Boolean).length, qualified=valid.filter(Boolean).length;

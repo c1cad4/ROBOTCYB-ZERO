@@ -377,3 +377,40 @@ for(const mode of ["human first","scheduler race","lost summary receipt"]){
     assert.deepEqual(stored.round.answers,[null,null]);
   });
 }
+
+test("live R1 through the isolated Telegram adapters: CPU and RAM plus latency in milliseconds",async t=>{
+  const f=setup(t,{durable:true});
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const question="Как сравнить скорость загрузки двух версий сайта? SCOUT: как замерить задержку загрузки в миллисекундах. BOB: как замерить расход CPU и памяти при одинаковой нагрузке. Не выдумывай результаты или порог решения. Тест R1.";
+  const m=message(human(11),"/council@robotcyb_bot вопрос "+question,{message_id:11});
+  const run=m=>sharedChat({message:m},{...f.env},f.api,[],now,f.api);
+  await Promise.all([run(m),run(m)]);
+  const [toScout,toBob]=f.posts.map((x,i)=>message(bot(i===0?MAIN:SCOUT),x.text,{message_id:501+i}));
+  assert.ok(toScout&&toBob);
+  await handleRoomAsk(toScout,f.env,f.api,SCOUT,now);
+  const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:toScout});
+  f.restart();
+  const onBob=(p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now);
+  const bob=()=>handleRoomAsk(toBob,{...f.env},f.api,BOB,now,undefined,cfg,onBob);
+  await Promise.all([run(scoutReply),run(scoutReply),bob(),bob()]);
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[2].text,/SCOUT · Скорость.*миллисекундах/u);
+  assert.match(f.posts[3].text,/BOB · Ресурсы.*CPU.*%.*RAM.*МиБ/u);
+  assert.match(f.posts[4].text,/Доставлено: 2 из 2\. Роли: 2 из 2/u);
+  assert.match(f.posts[4].text,/Не хватает подтверждённых данных/u);
+  assert.doesNotMatch(f.posts[4].text,/расширени|ферм|несуш/iu);
+});
+
+test("ordinary room member cannot start a council or read another owner's memory",async t=>{
+  const f=setup(t);
+  const run=(text,id)=>sharedChat({message:message(human(12),text,{message_id:id})},f.env,f.api,[],now,f.api);
+  await run("/council@robotcyb_bot вопрос Где проверить выпуск?",41);
+  assert.match(f.posts[0].text,/администратор/u);
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM everyday_items").get().n,0);
+  const modelInputs=[];
+  f.env.AI={run:async(_,x)=>{modelInputs.push(x);return {response:"Чужая память недоступна"};}};
+  for(const [text,id] of [["/memory@robotcyb_bot",42],["/export_data@robotcyb_bot",43]])await run(text,id);
+  assert.equal(modelInputs.length,0);
+  assert.equal(f.posts.length,1);
+});

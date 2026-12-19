@@ -99,3 +99,35 @@ test("an unsupported question does not become a useful report just because the m
   assert.match(result,/Роли: 0 из 2/);
   assert.doesNotMatch(result,/9 из 10|расширени/iu);
 });
+
+test("live R1 regression: CPU and memory are distinct measurements; requested milliseconds are preserved",async()=>{
+  const question="Как сравнить скорость загрузки двух версий сайта? SCOUT: как замерить задержку загрузки в миллисекундах. BOB: как замерить расход CPU и памяти при одинаковой нагрузке. Не выдумывай результаты или порог решения. Тест R1.";
+  const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+  const s=await chooseRoleReport(names[0],{q:question});
+  const b=await chooseRoleReport(names[1],{q:question});
+  assert.match(s,/медианное время в миллисекундах/iu);
+  assert.match(b,/CPU.*%.*пиковое.*RAM.*МиБ/iu);
+  const summary=isolatedCouncilSummary({names,question,answers:["SCOUT · "+s,"BOB · "+b]});
+  assert.match(summary,/Доставлено: 2 из 2\. Роли: 2 из 2/);
+  assert.match(summary,/Не хватает подтверждённых данных/);
+  assert.doesNotMatch(summary,/ферм|расширени|плановым/iu);
+});
+
+test("resource measures recognize Russian and English without turning device mentions into evidence",async()=>{
+  const name="robotcyb_bob_bot";
+  const cases=[
+    ["Сравни нагрузку на процессор при одинаковом объёме работы.", /CPU.*%/iu, /RAM/iu],
+    ["Как замерить пиковую RAM?", /пиковое.*RAM.*МиБ/iu, /CPU/iu],
+    ["Compare CPU load and peak memory usage.", /CPU.*%.*RAM.*МиБ/iu, /рубл/iu],
+    ["Как измерить CPU / RAM в одинаковых условиях?", /CPU.*%.*RAM.*МиБ/iu, /рубл/iu],
+    ["Как измерить потребление энергии за цикл?", /расход выбранного ресурса/iu, /CPU|RAM/iu],
+    ["CPU и память уже известны. Что думаешь?", /Нет пригодной метрики/iu, /Метрики?:/iu],
+  ];
+  for(const [q,yes,no] of cases){
+    const text=await chooseRoleReport(name,{q});
+    assert.match(text,yes,q);
+    assert.doesNotMatch(text,no,q);
+  }
+  assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Measure response time in ms."}),/миллисекундах/u);
+  assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Измерить время ответа в секундах."}),/в секундах/u);
+});
