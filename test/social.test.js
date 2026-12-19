@@ -83,7 +83,7 @@ function group(t){
  let admin=true;
  const api=async(method,b)=>{
    if(method==="getChatAdministrators")return admin?[{user:{id:11},status:"creator"}]:[];
-   if(method==="sendMessage"){posts.push(b);return {message_id:posts.length};}
+   if(method==="sendMessage"){posts.push(b);return {message_id:posts.length,chat:{id:b.chat_id}};}
  };
  const cmd=(text,extra={},time=f.time)=>handleUpdate({message:f.message(11,text,{chat:{type:"supergroup",id:-55},is_topic_message:true,message_thread_id:42,...extra})},f.env,api,time);
  const tick=now=>deliverSocial(f.env.DB,now,api,["11"],f.env.AI);
@@ -218,7 +218,7 @@ test("news accepted with lost reply is UNKNOWN and never repeated in a later slo
     assert.equal(method,"sendMessage");
     post.push(body);
     if(post.length===1)throw new Error("Telegram fixture accepted the post before the response was lost");
-    return {message_id:12345};
+    return {message_id:12345,chat:{id:body.chat_id}};
   };
   await f.cmd("/social новости ии",{},start);
   await deliverSocial(f.env.DB,start+h,api,["11"]);

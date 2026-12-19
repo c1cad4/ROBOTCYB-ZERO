@@ -125,7 +125,7 @@ export async function deliverSocial(db,now,api,allowed,ai){
     try{
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
       if(news){
-        if(!positiveId(sent?.message_id)){await finishNews(db,chat,prompt.id,now,"unknown");continue;}
+        if(!positiveId(sent?.message_id)||sent.chat?.id!==chat){await finishNews(db,chat,prompt.id,now,"unknown");continue;}
         await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
         c.seen=[...(c.seen||[]),prompt.id].slice(-30);
       }

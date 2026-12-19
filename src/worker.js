@@ -210,7 +210,7 @@ function telegram(token) {
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
-    if(data.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return {message_id:data.result?.message_id};
+    if(data.ok===true && response.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return data.result;
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
     if (method === "answerCallbackQuery" && data.error_code === 400) return;
     if (method === "editMessageText" && data.error_code === 400) {
