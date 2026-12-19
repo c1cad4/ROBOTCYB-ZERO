@@ -1194,10 +1194,9 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   return fromMessage(message, store, dialogs, api, ui, now, env);
 }
 
-async function deliverReminders(env, now) {
+export async function deliverReminders(env, now, send = telegram(env.TELEGRAM_BOT_TOKEN)) {
   const items = everydayStore(env.DB);
   const allowed = privateAccess(env);
-  const send = telegram(env.TELEGRAM_BOT_TOKEN);
   const started=Date.now();
   let throttled=false;
   await items.recoverReminderDeliveries(now);

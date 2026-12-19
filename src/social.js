@@ -102,7 +102,7 @@ async function finishNews(db,chat,release,now,state,id){
     .bind(path,JSON.stringify({state,at:now,...(positiveId(id)?{id}:{})}),chat,newsReceiptTitle,path+".state",path+".at",now).run();
 }
 
-export async function deliverSocial(db,now,api,allowed,ai){
+export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews){
   const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
   for(const r of results){
     const c=JSON.parse(r.content),chat=r.owner_id;
@@ -113,7 +113,7 @@ export async function deliverSocial(db,now,api,allowed,ai){
     if(!await move(next))continue;
     const news=c.mode==="новости";
     const seen=news?new Set([...(c.seen??[]),...await newsReceipts(db,chat,now)]):null;
-    const prompt=news?await agentNews({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
+    const prompt=news?await newsSource({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
     if(!prompt)continue;
     if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next)))continue;
     const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
