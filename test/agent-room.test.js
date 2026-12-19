@@ -298,3 +298,28 @@ test("live G2 through Telegram adapter: farm checks stay useful with missing mod
   assert.match(f.posts[4].text,/Роли: 2 из 2/);
   assert.match(f.posts[4].text,/Следующий шаг/);
 });
+
+test("live QR1 regression through Telegram adapters: both quality roles work without a model",async t=>{
+  const f=setup(t);
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const run=m=>sharedChat({message:m},{...f.env},f.api,[],now,f.api);
+  const question="Как проверить, что QR-наклейки читаются после термопечати? SCOUT: как замерить долю успешных сканирований с разных телефонов. BOB: как замерить брак и расход этикеток на один годный отпечаток. Не выдумывай измеренные цифры или порог решения. Тест QR1.";
+  const humanRequest=message(human(11),"/council@robotcyb_bot вопрос "+question,{message_id:11});
+  await Promise.all([run(humanRequest),run(humanRequest)]);
+  assert.equal(f.posts.length,2);
+  const scoutAsk=message(bot(MAIN),f.posts[0].text,{message_id:501});
+  const bobAsk=message(bot(SCOUT),f.posts[1].text,{message_id:502});
+  await handleRoomAsk(scoutAsk,f.env,f.api,SCOUT,now);
+  const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:scoutAsk});
+  const bob=()=>handleRoomAsk(bobAsk,f.env,f.api,BOB,now,undefined,cfg,
+    (p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now));
+  await Promise.all([run(scoutReply),run(scoutReply),bob(),bob()]);
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[2].text,/SCOUT · Качество.*доля успешных попыток/iu);
+  assert.match(f.posts[3].text,/BOB · Брак и потери.*доля брака/iu);
+  const decisions=f.posts.filter(x=>x.text.startsWith("Доставлено:"));
+  assert.equal(decisions.length,1);
+  assert.match(decisions[0].text,/Доставлено: 2 из 2. Роли: 2 из 2/);
+  assert.doesNotMatch(decisions[0].text,/расширени|ферм|несуш/iu);
+});

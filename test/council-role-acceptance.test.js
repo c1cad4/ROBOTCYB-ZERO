@@ -58,3 +58,44 @@ test("live G2 regression: farm demand and cost checks do not depend on AI JSON o
   assert.match(text,/Численный порог пока не установлен/);
   assert.doesNotMatch(text,/500|30%/);
 });
+
+test("QR1 and unrelated quality checks retain different measurable roles offline", async()=>{
+  const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+  const questions=[
+    "Как проверить, что QR-наклейки читаются после термопечати? SCOUT: как замерить долю успешных сканирований с разных телефонов. BOB: как замерить брак и расход этикеток на один годный отпечаток.",
+    "Как проверить импорт таблиц? Сравнить успешные попытки и частоту сбоев на разных устройствах.",
+  ];
+  for(const question of questions){
+    const fail=async()=>{throw Error("provider unavailable");};
+    const s=await chooseRoleReport(names[0],{q:question},fail);
+    const b=await chooseRoleReport(names[1],{q:question},fail);
+    assert.match(s,/успешн.*попыток|доля успешных/iu);
+    assert.match(b,/дефект|брак|потер/iu);
+    assert.notEqual(s,b);
+    const result=isolatedCouncilSummary({question,names,answers:["SCOUT · "+s,"BOB · "+b]});
+    assert.match(result,/Роли: 2 из 2/);
+    assert.doesNotMatch(result,/расширени|плановым|несуш/iu);
+  }
+  const question="Как оценить время ответа приложения и расход памяти на одном устройстве?";
+  const s=await chooseRoleReport(names[0],{q:question});
+  const b=await chooseRoleReport(names[1],{q:question});
+  assert.match(s,/время.*секунд|секунд.*время/iu);
+  assert.match(b,/ресурс|памят/iu);
+});
+
+test("non-farm timeout summary never makes a recommendation about farm expansion",()=>{
+  const result=isolatedCouncilSummary({question:"Как проверить наклейки?",names:["robotcyb_scout_bot","robotcyb_bob_bot"],answers:[null,null]});
+  assert.match(result,/Доставлено: 0 из 2. Роли: 0 из 2/);
+  assert.match(result,/Следующий шаг/);
+  assert.doesNotMatch(result,/расширени|объём с плановым|себестоимость/iu);
+});
+
+test("an unsupported question does not become a useful report just because the model responded",async()=>{
+  const question="Какой вывод сделать без каких-либо измерений?";
+  const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+  const s=await chooseRoleReport(names[0],{q:question},async()=> '{"axis":"none"}');
+  const b=await chooseRoleReport(names[1],{q:question},async()=> '{"axis":"waste","result":"9 из 10"}');
+  const result=isolatedCouncilSummary({question,names,answers:["SCOUT · "+s,"BOB · "+b]});
+  assert.match(result,/Роли: 0 из 2/);
+  assert.doesNotMatch(result,/9 из 10|расширени/iu);
+});
