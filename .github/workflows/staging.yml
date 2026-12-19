@@ -22,11 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test test/bob-pilot-discovery.test.mjs
+      - run: node --test test/bob-pilot-discovery.test.mjs test/bob-pilot-workerd.test.mjs test/news-pilot.test.mjs
       - name: Verify BOB and staging, then send one pinned test issue
         env:
-          PILOT_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PILOT_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          PILOT_STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
-          PILOT_TELEGRAM_BOT_TOKEN: ${{ secrets.BOB_PILOT_TOKEN }}
-        run: node scripts/bob-pilot-discover.mjs
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
+          BOB_PILOT_TOKEN: ${{ secrets.BOB_PILOT_TOKEN }}
+        run: bash scripts/bob-pilot-remote.sh
