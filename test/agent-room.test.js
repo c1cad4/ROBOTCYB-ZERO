@@ -161,3 +161,31 @@ test("Telegram webhook entry rejects unauthenticated calls and accepts both veri
   assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[1,2]);
   assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM agent_room_attempts WHERE state='confirmed'").get().n,2);
 });
+test("SCOUT relays to BOB when the direct Telegram pair is unavailable; one 2/2 summary",async t=>{
+  const f=setup(t);
+  const {recordRelayedCouncil}=await import("../src/council.js");
+  const relayed=[];
+  const scoutApi=async(method,body)=>{
+    if(method==="sendMessage")relayed.push(body);
+    return f.api(method,body);
+  };
+  const run=m=>sharedChat({message:m},f.env,f.api,[],now,scoutApi);
+  await run(message(human(11),"/council@robotcyb_bot вопрос Как проверить датчик температуры?",{message_id:11}));
+  assert.equal(relayed.length,1);
+  assert.match(relayed[0].text,/^\/ask@robotcyb_bob_bot .* \[room-round:[a-f0-9]{32}\]$/u);
+  const m=message(bot(SCOUT),relayed[0].text,{message_id:999});
+  const data=classifyAgentRequest(m,cfg,BOB,now);
+  assert.equal(data.q,"Как проверить датчик температуры?");
+  assert.ok(data.relay);
+  assert.equal(await recordRelayedCouncil(f.stage,null,f.api,cfg,data,"Нет квитанции",777,now),false);
+  await run(message(bot(SCOUT),"Сверить эталонный термометр",{message_id:32,
+    reply_to_message:message(bot(MAIN),f.posts[0].text,{message_id:501})}));
+  const observe=(p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now);
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=> "Черновик: один замер вместе с эталоном",cfg,observe);
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=> "Повтор",cfg,observe);
+  assert.equal(f.posts.length,4);
+  assert.match(f.posts[2].text,/^BOB/);
+  assert.match(f.posts[3].text,/Ответили 2 из 2/);
+  assert.match(f.posts[3].text,/Черновик: один замер/);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE message_id=-9 AND due_at IS NOT NULL").get().n,0);
+});

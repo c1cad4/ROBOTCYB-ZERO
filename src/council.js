@@ -6,6 +6,7 @@ const title="RobotCYB · Совет 1";
 const scope="kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id=?";
 const clean=text=>text.replace(/[\p{C}]+/gu," ").replace(/[@/]/gu," ").replace(/\s+/gu," ").trim();
 const thread=m=>m.is_topic_message?m.message_thread_id:0;
+const bypassRelayName=name=>name==="robotcyb_bob_bot";
 const help="Совет агентов · для администратора пилота\n/council добавить — ответом на сообщение бота (до трёх)\n/council вопрос Как проверить идею? — один публичный раунд. Боты должны поддерживать /ask и отвечать на него в этой ветке. Для итога ответы могут обрабатываться ИИ.\n/council стоп — прервать раунд\n/council очистить — удалить совет";
 const target=(chat,id)=>({chat_id:chat,...(id?{message_thread_id:id}:{}),link_preview_options:{is_disabled:true}});
 async function summary(ai,r){
@@ -23,7 +24,7 @@ async function summary(ai,r){
   }catch{}
   return fallback;
 }
-export async function council(m,env,api,name,allowed,now,preset){
+export async function council(m,env,api,name,allowed,now,preset,relay){
   const chat=m.chat.id,from=m.from,db=env.DB;
   if(!Number.isSafeInteger(chat)||chat>=0||!Number.isSafeInteger(from?.id)||m.sender_chat||m.forward_origin||m.forward_date)return false;
   const cmd=/^\/council(?:@(\w+))?(?:\s+([\s\S]+))?$/iu.exec(m.text?.trim()||"");
@@ -61,7 +62,7 @@ export async function council(m,env,api,name,allowed,now,preset){
     if(!r||r.end<=now||r.thread!==thread(m)||!allowed.includes(String(r.owner)))return true;
     const i=c.bots.findIndex(b=>b.id===from.id &&
       (!preset || (b.name===from.username?.toLowerCase() && preset.some(p=>p.id===b.id&&p.name===b.name))));
-    if(i<0||!r.ids[i]||r.ids[i]!==prior.message_id||r.answers[i])return true;
+    if(i<0||!r.ids[i]||r.ids[i]!==prior.message_id||r.answers[i]||(r.relay&&bypassRelayName(c.bots[i].name)))return true;
     const text=clean(m.text.slice(0,550));
     if(!text)return true;
     r.answers[i]=text;
@@ -101,12 +102,15 @@ export async function council(m,env,api,name,allowed,now,preset){
   if(!question||!c.bots.length||(preset&&c.bots.some(b=>!preset.some(p=>p.id===b.id&&p.name===b.name)))||/[@/]|https?:|\p{Cf}/iu.test(question)){await say(help);return true;}
   if(c.next>now){await say("Лимит — один раунд за 15 минут.");return true;}
   c.next=now+900000;
-  c.round={question,owner:from.id,thread:thread(m),end:now+300000,names:c.bots.map(b=>b.name),ids:c.bots.map(()=>null),answers:c.bots.map(()=>null)};
+  c.round={question,owner:from.id,thread:thread(m),end:now+300000,names:c.bots.map(b=>b.name),ids:c.bots.map(()=>null),answers:c.bots.map(()=>null),...(relay?{relay:crypto.randomUUID().replace(/-/g,"")}:{})};
   if(!await save())return true;
   for(const [i,b] of c.bots.entries()){
     if(JSON.parse((await read())?.content||"{}").last!==m.message_id)break;
     try{
-      const response=await say("/ask@"+b.name+" "+question);
+      const throughScout=relay&&bypassRelayName(b.name);
+      const response=throughScout
+        ? await relay("sendMessage",{...target(chat,thread(m)),text:"/ask@"+b.name+" "+question+" [room-round:"+c.round.relay+"]"})
+        : await say("/ask@"+b.name+" "+question);
       if(!Number.isSafeInteger(response?.message_id))continue;
       const updated=await db.prepare("UPDATE everyday_items SET content=json_set(content,?,?) WHERE id=? AND json_extract(content,'$.last')=? AND due_at=?")
         .bind("$.round.ids["+i+"]",response.message_id,row.id,m.message_id,c.round.end).run();
@@ -114,6 +118,31 @@ export async function council(m,env,api,name,allowed,now,preset){
     }catch{break;}
   }
   return true;
+}
+// Only called after BOB's real Telegram reply has a confirmed D1 receipt.
+export async function recordRelayedCouncil(db, ai, api, room, p, text, messageId, now=Date.now()){
+  if(!/^[a-f0-9]{32}$/u.test(p?.relay??"")||!Number.isSafeInteger(messageId)||messageId<=0)return false;
+  const receipt=await db.prepare("SELECT telegram_message_id FROM agent_room_attempts WHERE chat_id=? AND receiver=? AND telegram_message_id=? AND state='confirmed'")
+    .bind(room.chat,"robotcyb_bob_bot",messageId).first();
+  if(receipt?.telegram_message_id!==messageId)return false;
+  const safe=clean(text.slice(0,550));
+  if(!safe)return false;
+  for(let tries=0;tries<5;tries++){
+    const row=await db.prepare("SELECT id,content FROM everyday_items WHERE "+scope).bind(title,room.chat).first();
+    if(!row)return false;
+    const c=JSON.parse(row.content),r=c.round;
+    if(!r||r.end<=now||r.owner!==room.owner||r.relay!==p.relay||r.question!==p.q||r.thread!==0)return false;
+    const i=c.bots.findIndex(b=>bypassRelayName(b.name)&&b.id===room.bots.robotcyb_bob_bot);
+    if(i<0||r.answers[i])return false;
+    r.answers[i]=safe; const done=r.answers.every(Boolean);
+    if(done)delete c.round;
+    const update=await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=?")
+      .bind(JSON.stringify(c),done?null:r.end,row.id,row.content).run();
+    if(update.meta?.changes!==1)continue;
+    if(done)await api("sendMessage",{...target(room.chat,0),text:await summary(ai,r)});
+    return true;
+  }
+  return false;
 }
 export async function expireCouncils(db,now,api,allowed){
   const {results}=await db.prepare("SELECT id,owner_id,content FROM everyday_items WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();

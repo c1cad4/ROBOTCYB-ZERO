@@ -34,7 +34,7 @@ async function conversationReply(source, context, env, style="") {
   return "Сейчас не получилось ответить. Попробуй ещё раз.";
 }
 
-export async function sharedChat(update, env, api, allowed, now=Date.now()) {
+export async function sharedChat(update, env, api, allowed, now=Date.now(),scoutApi) {
   const guest = update.guest_message;
   const message = guest ?? update.message;
   if (!message) return;
@@ -54,7 +54,7 @@ export async function sharedChat(update, env, api, allowed, now=Date.now()) {
       if(!await verifyAgentRoom(api,room))return;
       const roomApi=scopedRoomApi(api,room);
       if(await council(message,{DB:env.AGENT_ROOM_DB,AI:env.AI},roomApi,MAIN,room.people.map(String),now,
-        [SCOUT,BOB].map(name=>({name,id:room.bots[name]}))))return;
+        [SCOUT,BOB].map(name=>({name,id:room.bots[name]})),scoutApi?scopedRoomApi(scoutApi,room):undefined))return;
     }
     return handleRoomAsk(message,env,api,MAIN,now,undefined,room);
   }

@@ -5,7 +5,7 @@ import {economy,economyText} from "./economy.js";
 import {pro as officeReply} from "./pro.js";
 import {radar} from "./radar.js";
 import {discover,expireDirectory} from "./directory.js";
-import {expireCouncils} from "./council.js";
+import {expireCouncils, recordRelayedCouncil} from "./council.js";
 import {deliverSocial} from "./social.js";
 import {seven} from "./seven.js";
 import {six} from "./six.js";
@@ -1129,7 +1129,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   const user = query ? query.from : message?.from;
   const allowed = privateAccess(env);
   if (update.guest_message || (!query && ["group", "supergroup"].includes(message?.chat?.type))) {
-    return sharedChat(update, env, api, pilotAllowlist(env),now);
+    return sharedChat(update, env, api, pilotAllowlist(env),now,env.SCOUT_BOT_TOKEN?telegram(env.SCOUT_BOT_TOKEN):undefined);
   }
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(user?.id)
       || message.chat.id !== user.id) {
@@ -1418,7 +1418,8 @@ export default {
       track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
       const room=agentRoomConfig(env);
       if(room){
-        if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now));
+        if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now,
+          (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id)));
         if(env.AGENT_ROOM_DB!==env.DB)
           track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
       }

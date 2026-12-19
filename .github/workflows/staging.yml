@@ -1,6 +1,11 @@
 name: Deploy ROBOTCYB ZERO isolated staging
 on:
   workflow_dispatch:
+    inputs:
+      room_db:
+        description: ID of the isolated Agent Room D1
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -9,7 +14,7 @@ concurrency:
 
 jobs:
   prepare-agent-room:
-    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/release/agent-room-closed-pilot' && github.actor == 'c1cad4'
+    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/release/agent-room-scout-relay' && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -29,7 +34,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
-          AGENT_ROOM_RELEASE_PAYLOAD: ${{ secrets.AGENT_ROOM_RELEASE_PAYLOAD }}
+          AGENT_ROOM_D1_ID: ${{ inputs.room_db }}
         shell: bash
         run: |
           set -euo pipefail
@@ -40,24 +45,18 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           import {randomBytes,createHash} from 'node:crypto';
-          import {agentRoomConfig} from './src/agent-room.js';
-          const payload=JSON.parse(process.env.AGENT_ROOM_RELEASE_PAYLOAD||'{}');
+          const database=process.env.AGENT_ROOM_D1_ID;
           const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
           const base=process.env.STAGING_D1_ID;
           const fingerprint=x=>createHash('sha256').update(x).digest('hex');
-          if(!uuid(base)||!uuid(payload.db)||payload.db===base||
+          if(!uuid(base)||!uuid(database)||database===base||
             fingerprint(base)!=='0e698500cc4ac07218b2b094dcc08664c6fdfc908ffbd3ce1396615f273194c2'||
-            fingerprint(payload.db)!=='2ad876e283ed4af87cbd3ab271e8900935e0b40b8e4863070d4eb5889e6d66cf')throw Error('Database identity not verified');
-          const encoded=JSON.stringify(payload.room);
-          if(!agentRoomConfig({AGENT_ROOM_DB:{},AGENT_ROOM_CONFIG:encoded})||
-            typeof payload.bob!=='string'||!/^\d+:[a-z0-9_-]+$/i.test(payload.bob)||
-            !payload.bob.startsWith(payload.room.bots.robotcyb_bob_bot+':'))throw Error('Pilot configuration invalid');
+            fingerprint(database)!=='2ad876e283ed4af87cbd3ab271e8900935e0b40b8e4863070d4eb5889e6d66cf')throw Error('Database identity not verified');
           const key=randomBytes(32).toString('hex');
           console.log('::add-mask::'+key);
           const dir=process.env.PRIVATE_RELEASE_DIR;
           fs.writeFileSync(dir+'/key',key);
           fs.writeFileSync(dir+'/secrets.json',JSON.stringify({
-            AGENT_ROOM_CONFIG:encoded,BOB_PILOT_TOKEN:payload.bob,
             AGENT_ROOM_PREVIEW_KEY:key,AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+20*60*1000),
           }));
           fs.writeFileSync('wrangler.agent-room.release.toml',
@@ -66,9 +65,8 @@ jobs:
             '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n'+
             '\n[ai]\nbinding = "AI"\n'+
             '\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "robotcyb-zero-staging"\ndatabase_id = "'+base+'"\n'+
-            '\n[[d1_databases]]\nbinding = "AGENT_ROOM_DB"\ndatabase_name = "robotcyb-agent-room"\ndatabase_id = "'+payload.db+'"\n');
+            '\n[[d1_databases]]\nbinding = "AGENT_ROOM_DB"\ndatabase_name = "robotcyb-agent-room"\ndatabase_id = "'+database+'"\n');
           JS
-          unset AGENT_ROOM_RELEASE_PAYLOAD
           cfg=wrangler.agent-room.release.toml
           if ! NO_COLOR=1 npx --yes wrangler@4.176.0 versions upload --keep-vars --config "$cfg" --secrets-file "$dir/secrets.json" >"$dir/upload.log" 2>&1; then
             echo 'Candidate upload failed; no version was activated.'

@@ -79,8 +79,10 @@ export function classifyAgentRequest(m,cfg,name,now) {
     }
     if(match[1].toLowerCase()!==name)return null;
   }
-  const q=safeText(match[2]);
-  return q.length>=3&&q.length<=350 ? {q,context:""} : null;
+  const tagged=m.from.is_bot===true && roomName(m.from)===SCOUT && name===BOB
+    ? /^([\s\S]+)\s+\[room-round:([a-f0-9]{32})\]$/u.exec(match[2]) : null;
+  const q=safeText(tagged?tagged[1]:match[2]);
+  return q.length>=3&&q.length<=350 ? {q,context:"",...(tagged?{relay:tagged[2]}:{})} : null;
 }
 
 async function defaultAnswer(name,p,ai) {
@@ -95,7 +97,7 @@ async function defaultAnswer(name,p,ai) {
 }
 const sendSafe = raw => typeof raw==="string" ? safeText(raw).replace(/(?:https?:\/\/|www\.|t\.me\/)[^\s]+/giu,"[ссылка не проверена]").replace(/[@/]/gu," ").replace(/\s+/gu," ").trim().slice(0,750) : "";
 
-export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env)) {
+export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe) {
   if(!cfg || m?.chat?.id!==cfg.chat)return false;
   const p=classifyAgentRequest(m,cfg,name,now);
   if(!p)return false;
@@ -118,13 +120,14 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
     const result=await db.prepare("UPDATE agent_room_attempts SET state='confirmed',telegram_message_id=? WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'")
       .bind(sent.message_id,cfg.chat,name,m.message_id).run();
     if(result.meta?.changes!==1)throw new Error("Unconfirmed receipt");
+    if(p.relay&&observe)try{await observe(p,answerText||"Не удалось подготовить ответ.",sent.message_id);}catch{}
   } catch {
     try { await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'").bind(cfg.chat,name,m.message_id).run(); }catch{}
   }
   return true;
 }
 
-export async function pollBob(env,api,now=Date.now()) {
+export async function pollBob(env,api,now=Date.now(),observe) {
   const cfg=agentRoomConfig(env);
   if(!cfg)return;
   const db=env.AGENT_ROOM_DB;
@@ -137,6 +140,6 @@ export async function pollBob(env,api,now=Date.now()) {
     if(!Number.isSafeInteger(entry.update_id)||entry.update_id<offset)continue;
     const claim=await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
       ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,entry.update_id+1).run();
-    if(claim.meta?.changes===1)await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg);
+    if(claim.meta?.changes===1)await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe);
   }
 }
