@@ -814,7 +814,7 @@ test("photos are queued with their caption and generated images are sent as Tele
 test("a receipt becomes an expense only after its owner confirms the amount", async (t) => {
   const f = fixture(t);
   f.env.AI = { async run() {
-    return { response: "В чеке читается 2 800 ₽.\nПОКУПКА: 2 мешка комбикорма за 2800" };
+    return { response: "Итого 2 800 ₽\nПОКУПКА: 2 мешка комбикорма за 2800" };
   } };
   t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
     ? Response.json({ ok: true, result: { file_path: "photos/r.jpg" } })

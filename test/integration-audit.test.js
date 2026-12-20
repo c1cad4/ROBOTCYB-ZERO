@@ -323,3 +323,27 @@ test("receipt conversion wins even when all vision calls hang",async t=>{
  assert.equal(results.length,1);assert.match(results[0].body.text,/ИТОГ 720/);
  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
+
+test("photo receipts suppress unsafe purchase drafts and accept one matching RUB total",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const photo={photo:[{file_id:"pic"}],caption:"Разбери чек"};
+  for(const [text,valid] of [
+    ["Итого 1400 ₽\nПОКУПКА: корм за 1500",false],
+    ["Итого 1400 USD\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400 ₽\nК оплате 1400 USD\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400 ₽\nВсего 1400 ₽\nПОКУПКА: корм за 1400",false],
+    ["Корм\nПОКУПКА: корм за 1400",false],
+    ["К оплате 1\u202f400,50 руб.\nПОКУПКА: корм за 1400,50",true],
+  ]){
+    f.env.AI={run:async()=>({response:text})};
+    const reply=(await f.sendMessage(11,"",photo)).at(-1).body;
+    const buttons=reply.reply_markup?.inline_keyboard?.flat()??[];
+    assert.equal(buttons.some(b=>b.callback_data?.startsWith("saveitem:")),valid);
+    assert.match(reply.text,valid?/Проверь покупку/u:/Ничего не сохранил.*чёткое фото/u);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='draft'").get().n,1);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});
