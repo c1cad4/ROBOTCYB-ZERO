@@ -29,3 +29,11 @@ ten seconds in one room. Polls use Telegram timestamps, not the batch arrival
 time. Ten joins in one service message or ten join events in a minute start
 temporary link review. Link mismatches and promotions are review signals only.
 Destination checks parse hosts locally. They never open user-supplied links.
+
+## Additional acceptance safeguards
+The observer rejects forum rooms and rooms with visible history before polling.
+Safety warnings and independent credential requests in the same message are
+evaluated separately. A join burst is retained as a raid signal even if it
+includes an unknown bot. The policy tests are simulated labelled cases, not a
+measured production spam-detection rate. Keep observe mode until a separate live
+challenge and false-positive audit has passed.

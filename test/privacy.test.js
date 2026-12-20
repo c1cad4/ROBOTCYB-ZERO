@@ -3458,3 +3458,18 @@ test("scheduler restart converts an abandoned reminder claim to UNKNOWN without 
   const row=f.sqlite.prepare("SELECT due_at,lease_until FROM everyday_items WHERE id=?").get(item.id);
   assert.ok(row.lease_until>item.due_at+6*60000,"legacy scheduler must also refuse a stopped claim");
 });
+
+test("receipt OCR falls through a refusal to a numeric transcription and never auto-saves",async t=>{
+ const f=fixture(t),calls=[];
+ f.env.AI={async run(model){
+   calls.push(model);
+   if(model.includes("gemma"))return {response:"Не могу прочитать этот чек."};
+   return {response:"Итог 450 ₽.\nПОКУПКА: корм за 450"};
+ }};
+ t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")
+   ?Response.json({ok:true,result:{file_path:"photos/r.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+ const [reply]=await f.sendMessage(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"});
+ assert.equal(calls.length,2);
+ assert.match(reply.body.text,/450/);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND title='Покупка'").get().n,0);
+});

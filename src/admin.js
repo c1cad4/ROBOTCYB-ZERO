@@ -60,3 +60,34 @@ export async function ownerReport(db, now) {
     "Напоминания — " + reminders.late + ", проверки Ока — " + eye.late,
   ].join("\n");
 }
+
+export async function acceptanceReport(env,now){
+  const {agentRoomConfig,roomDeliveryStatus}=await import("./agent-room.js");
+  const {newsDeliveryStatus}=await import("./social.js");
+  const {projectQuoteStatus}=await import("./market.js");
+  const room=agentRoomConfig(env);
+  const stamp=t=>Number.isSafeInteger(t)?new Date(t).toLocaleString("ru-RU",{timeZone:"Asia/Vladivostok"}):"—";
+  const states={started:"запущено, итог неизвестен",confirmed:"подтверждено Telegram",unknown:"не подтверждено",failed:"ошибка отправки",
+    paused:"пауза",missed:"слот пропущен", "not-authorized":"нет подтверждённых прав", "no-source-or-release":"нет подходящего релиза или ответа источника",
+    "not-sent":"не отправлено",cancelled:"отменено"};
+  const display=slot=>slot?stamp(slot.slot)+" · "+(states[slot.state]??"неизвестно"):"нет записи";
+  const lines=["RobotCYB · Приёмка","Владивосток · "+stamp(now),"","Закрытая группа агентов"];
+  if(!room)lines.push("Не настроена.");
+  else{
+    try{
+      for(const row of await roomDeliveryStatus(env.AGENT_ROOM_DB,room,now))
+        lines.push(row.receiver+" · за сутки: "+row.confirmed+" подтверждено, "+row.unknown+" неизвестно, "+row.started+" в работе");
+    }catch{lines.push("Квитанции агентов недоступны.");}
+    try{
+      const news=await newsDeliveryStatus(env.AGENT_ROOM_DB,room.chat);
+      lines.push("Новости · "+news.mode+" · следующий слот "+stamp(news.next),"Последний обычный слот: "+display(news.daily),"Воскресный слот: "+display(news.sunday));
+    }catch{lines.push("Состояние новостей недоступно.");}
+    lines.push("Реакции в пилоте · "+(env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off"?"разрешены настройкой":"выключены"));
+  }
+  lines.push("","Котировки · свежесть последнего сохранённого снимка");
+  const quoteStates={disabled:"нет привязки",missing:"нет снимка",fresh:"до 5 минут",archival:"архивный",expired:"старше суток",invalid:"некорректный",unavailable:"недоступно"};
+  for(const row of await projectQuoteStatus(env.MARKET_DB,now))
+    lines.push(row.name+" · "+quoteStates[row.state]+(row.age==null?"":" · "+Math.floor(row.age/60000)+" мин"));
+  lines.push("","GUARD: отдельная служба; проверяется по собственному журналу.","Квитанции не подтверждают прочтение сообщения или точность распознавания изображения.");
+  return lines.join("\n");
+}

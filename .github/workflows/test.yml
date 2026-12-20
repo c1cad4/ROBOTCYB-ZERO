@@ -3,7 +3,7 @@ on:
   push:
     branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration]
   pull_request:
-    branches: [main]
+    branches: [main, pilot/cron-acceptance]
 permissions:
   contents: read
 jobs:

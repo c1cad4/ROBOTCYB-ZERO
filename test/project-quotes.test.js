@@ -19,3 +19,21 @@ test("Both token snapshots remain independent on partial outages, old polls, inv
    assert.equal(sql.prepare("select fetched_at from project_quotes where mint=?").get(token.mint).fetched_at,now);
  }
 });
+
+test("quote diagnostics distinguish disabled, missing, fresh, archival, expired and invalid",async t=>{
+ const {projectQuoteStatus}=await import("../src/market.js");
+ const sql=new DatabaseSync(":memory:");t.after(()=>sql.close());
+ sql.exec(readFileSync(new URL("../pilot/market.sql",import.meta.url),"utf8"));
+ const db={prepare(s){const stmt=sql.prepare(s);return {bind(...v){return {first:()=>stmt.get(...v),run:()=>stmt.run(...v)}}}}};
+ const now=Date.now();
+ const a={mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",source:"GeckoTerminal",price:1,reserve:100,fetchedAt:now};
+ const states=async(db,at)=> (await projectQuoteStatus(db,at)).map(r=>r.state);
+ assert.deepEqual(await states(null,now),["disabled","disabled"]);
+ assert.deepEqual(await states(db,now),["missing","missing"]);
+ await refreshProjectQuotes(db,now,async()=>[a]);
+ assert.deepEqual(await states(db,now),["fresh","missing"]);
+ assert.deepEqual(await states(db,now+600000),["archival","missing"]);
+ assert.deepEqual(await states(db,now+86400000),["expired","missing"]);
+ sql.prepare("UPDATE project_quotes SET fetched_at=?").run(now+1);
+ assert.deepEqual(await states(db,now+60000),["invalid","missing"]);
+});

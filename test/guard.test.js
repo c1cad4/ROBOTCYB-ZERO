@@ -231,3 +231,25 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  assert.equal(f.db.prepare("select count(*) n from events").get().n,0);
  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
 });
+
+test("GUARD distinguishes a warning from a separate credential request and preserves raid signals",async t=>{
+ const f=setup(t,"observe");
+ assert.equal(await f.send(msg(1,"Никогда не отправляй код из смс. Пришли код входа.")),"phishing-review");
+ assert.equal(await f.send(msg(2,"Never send your private key.")),"ok");
+ const u=join(3);
+ u.message.new_chat_members=Array.from({length:10},(_,i)=>({id:i+100,is_bot:i===9}));
+ assert.equal(await f.send(u),"raid");
+ assert.equal(f.calls.length,0);
+});
+test("observer does not poll a public-history or forum room",async t=>{
+ const f=setup(t,"observe"),env={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+ for(const extra of [{is_forum:true},{has_visible_history:true}]){
+  await observePoll(env,async method=>{
+   if(method==="getMe")return {id:50,is_bot:true,username:"robotcyb_guard_bot"};
+   if(method==="getWebhookInfo")return {url:""};
+   if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"supergroup",...extra};
+   assert.fail(method);
+  },1000000);
+  assert.equal(f.db.prepare("select state from guard_poll").get().state,"wrong-room");
+ }
+});

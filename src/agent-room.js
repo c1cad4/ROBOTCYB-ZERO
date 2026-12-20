@@ -1,3 +1,4 @@
+import {react} from "./reactions.js";
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
 import {councilScoutSuffix,chooseRoleReport} from "./council-roles.js";
@@ -44,7 +45,7 @@ export async function verifyAgentRoom(api,cfg) {
 
 export function scopedRoomApi(api,cfg) {
   return async (method,body) => {
-    if(body?.chat_id!==cfg.chat || !["getChatAdministrators","sendMessage"].includes(method))return;
+    if(body?.chat_id!==cfg.chat || !["getChat","getChatAdministrators","sendMessage","setMessageReaction"].includes(method))return;
     if(!await verifyAgentRoom(api,cfg))return;
     return api(method,body);
   };
@@ -138,6 +139,10 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
       .bind(sent.message_id,cfg.chat,name,m.message_id).run();
     if(result.meta?.changes!==1)throw new Error("Unconfirmed receipt");
     if(p.relay&&observe)try{await observe(p,answerText||"Не удалось подготовить ответ.",sent.message_id);}catch{}
+    // Explicit, separately configurable pilot feature. Only after a confirmed
+    // answer and one durable claim; reaction failure cannot change the receipt.
+    if(answerText&&env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off")
+      await react({...m,text:p.q},scopedRoomApi(api,cfg),{vary:true});
   } catch {
     try { await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'").bind(cfg.chat,name,m.message_id).run(); }catch{}
   }
@@ -159,4 +164,24 @@ export async function pollBob(env,api,now=Date.now(),observe) {
       ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,entry.update_id+1).run();
     if(claim.meta?.changes===1)await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe);
   }
+}
+
+// The room stores delivery metadata, not request text. Unknown sends never replay.
+export async function maintainAgentRoom(db,room,now){
+  await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND state='started' AND started_at<=?")
+    .bind(room.chat,now-300000).run();
+  await db.prepare("DELETE FROM agent_room_attempts WHERE chat_id=? AND started_at<?")
+    .bind(room.chat,now-7*86400000).run();
+}
+export async function roomDeliveryStatus(db,room,now){
+  const {results}=await db.prepare(`SELECT receiver,state,count(*) n,
+      count(*) FILTER (WHERE state='confirmed' AND telegram_message_id>0) receipts
+      FROM agent_room_attempts WHERE chat_id=? AND started_at>=? GROUP BY receiver,state`)
+    .bind(room.chat,now-86400000).all();
+  return names.map(receiver=>{
+    const rows=results.filter(r=>r.receiver===receiver);
+    const n=state=>rows.find(r=>r.state===state)?.n??0;
+    return {receiver,confirmed:rows.find(r=>r.state==="confirmed")?.receipts??0,
+      unknown:n("unknown"),started:n("started")};
+  });
 }

@@ -1,4 +1,4 @@
-import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt} from "./agent-room.js";
+import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -46,7 +46,7 @@ import { internetReply } from "./internet.js";
 import { planRequest, routineDelivery } from "./routines.js";
 import { voiceReply, documentReply } from "./media-replies.js";
 import { fields, personalMemory, memoryContext } from "./personal-memory.js";
-import { ownerReport } from "./admin.js";
+import { ownerReport, acceptanceReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
 import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
@@ -205,7 +205,7 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
-    if(data.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
+    if(data.ok===true && response.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
     if(data.ok===true && response.ok && method==="sendMessage" && body[reminderReceipt]===true) return data.result;
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
@@ -1166,6 +1166,10 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
       ].join("\n");
       return api("sendMessage",{chat_id:user.id,text,protect_content:true});
     }
+    if (/^\/admin(?:@robotcyb_bot)?\s+acceptance\s*$/iu.test(message.text)) {
+      const text=await acceptanceReport(env,now).catch(()=>"Диагностика временно недоступна.");
+      return api("sendMessage",{chat_id:user.id,text,protect_content:true});
+    }
     const text = await ownerReport(env.DB, now).catch(() => {
       console.warn("owner_report_failed");
       return "Сводка временно недоступна. Попробуй через минуту.";
@@ -1435,8 +1439,12 @@ export default {
       if(room){
         if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now,
           (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id)));
-        if(env.AGENT_ROOM_DB!==env.DB)
+        if(env.AGENT_ROOM_DB!==env.DB){
           track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
+          if(now%300000<60000)
+            track("agent_room_news",deliverSocial(env.AGENT_ROOM_DB,Date.now(),scopedRoomApi(api,room),[String(room.owner)],undefined,undefined,room));
+          if(now%3600000<60000)track("agent_room_retention",maintainAgentRoom(env.AGENT_ROOM_DB,room,now));
+        }
       }
       track("agents",deliverAgents(env.DB,now,api,access));
       track("projectReminders", deliverProjects(env.DB,now,api,access));
@@ -1445,7 +1453,7 @@ export default {
       if (now % 300_000 < 60_000) {
         if(env.MARKET_DB)track("quotes",refreshProjectQuotes(env.MARKET_DB,Date.now()));
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
-        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI));
+        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,room?.chat??null));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));

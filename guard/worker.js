@@ -35,7 +35,8 @@ export function policy(m,{count,locked,trusted,verified}){
   const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
   const warnings=/(?:не|никогда не)\s+(?:вводите|вводи|присылай|отправляй|отправьте|передавай)|\b(?:never|do not|don't)\s+(?:send|enter|share)\b/iu;
   const request=/(?:введи|отправь|пришли|сообщи|укажи|send|enter|share).{0,55}(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
-  if(request.test(s)&&(link||!warnings.test(s)))return "phishing-review";
+  if(s.split(/[.!?;\n]+/u).some(clause=>request.test(clause)&&!warnings.test(clause)))return "phishing-review";
+  if(link&&request.test(s)&&!warnings.test(s))return "phishing-review";
   if(link&&/(?:получи(?:те)? приз|удвоим вклад|гарантированн.{0,5} прибыль|claim your airdrop|verify your wallet)/iu.test(s))return "scam-review";
   if(link&&locked&&!verified)return "link-review";
   return "ok";
@@ -73,7 +74,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       let result=raid?"raid":"join";
       for(const member of m.new_chat_members){
         if(!id(member.id))continue;
-        if(member.is_bot){if(!trusted(member.id))result="unknown-agent";continue}
+        if(member.is_bot){if(!trusted(member.id)&&!raid)result="unknown-agent";continue}
         if(!active||raid||m.new_chat_members.length>3||await verified(member.id))continue;
         const nonce=crypto.randomUUID().replaceAll("-",""),a=crypto.getRandomValues(new Uint8Array(2));
         const x=1+a[0]%4,y=1+a[1]%5;
@@ -146,7 +147,7 @@ export async function observePoll(env,api,now){
     const hook=await call("getWebhookInfo");
     if(hook?.url!==""){state="webhook-present";return}
     const group=await call("getChat",{chat_id:chat});
-    if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||
+    if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
        !["group","supergroup"].includes(group.type)){state="wrong-room";return}
     const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
     if(member?.user?.id!==me.id||member.status!=="member"){state="membership-required";return}
@@ -155,9 +156,9 @@ export async function observePoll(env,api,now){
     if(!Array.isArray(updates))throw Error("telegram-json");
     let processed=0;
     for(const update of updates){
-      if(!Number.isSafeInteger(update.update_id)||update.update_id<cursor)continue;
+      if(!Number.isSafeInteger(update?.update_id)||update.update_id<cursor||update.update_id<0)continue;
       const m=update.message||update.edited_message;
-      const timestamp=update.edited_message?m.edit_date:m?.date;
+      const timestamp=update.edited_message?m?.edit_date:m?.date;
       // Do not collapse a minute of legitimate traffic into a ten-second burst.
       const at=timestamp*1000;
       if(m?.chat?.id===chat&&id(timestamp)&&at<=now+15000&&now-at<=300000){

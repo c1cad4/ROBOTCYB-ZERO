@@ -63,7 +63,7 @@ export async function socialCommand(m,env,api,name,now){
   return true;
 }
 // Group-specific news receipts outlive stop/start (settings are a separate row).
-// Release eligibility is 72h. Keep receipts 96h so an ambiguous send cannot be replayed.
+// Daily release eligibility is 72h. Keep receipts 96h; Sunday slots have distinct day IDs so an ambiguous send cannot be replayed.
 const newsReceiptTitle="RobotCYB · Доставка новостей 1";
 const newsReceiptScope="owner_id=? AND message_id=-12 AND kind='note' AND title=? AND state='saved'";
 const receiptRetention=96*hour;
@@ -97,44 +97,73 @@ async function claimNews(db,chat,release,now,row,next){
 
 async function finishNews(db,chat,release,now,state,id){
   const path='$."'+release+'"';
-  await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
+  const result=await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
     WHERE ${newsReceiptScope} AND json_extract(content,?)='started' AND json_extract(content,?)=?`)
     .bind(path,JSON.stringify({state,at:now,...(positiveId(id)?{id}:{})}),chat,newsReceiptTitle,path+".state",path+".at",now).run();
+  return result.meta.changes===1;
 }
 
-export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews){
-  const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
+const runTitle="RobotCYB · Слоты новостей 1";
+const slotScope="owner_id=? AND message_id=-13 AND kind='note' AND title=? AND state='saved'";
+async function newsSlot(db,chat,slot,mode,state){
+  const weekly=mode==="дайджест"&&new Date(slot+10*hour).getUTCDay()===0&&new Date(slot+10*hour).getUTCHours()===19;
+  const path=weekly?"$.sunday":"$.daily";
+  const data=JSON.stringify({slot,state});
+  await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-13,'note',?,'{}','saved',?)")
+    .bind(crypto.randomUUID(),chat,runTitle,slot).run();
+  await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
+    WHERE ${slotScope} AND (json_type(content,?) IS NULL OR json_extract(content,?)<? OR
+       (json_extract(content,?)=? AND json_extract(content,?)='started'))`)
+    .bind(path,data,chat,runTitle,path,path+".slot",slot,path+".slot",slot,path+".state").run();
+}
+export async function newsDeliveryStatus(db,chat){
+  const row=await db.prepare("SELECT content,due_at FROM everyday_items WHERE "+scope).bind(chat,title).first();
+  const stats=await db.prepare("SELECT content FROM everyday_items WHERE "+slotScope).bind(chat,runTitle).first();
+  return {mode:row?JSON.parse(row.content).mode:"off",next:row?.due_at??null,...JSON.parse(stats?.content??"{}")};
+}
+
+export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews,room=null,excludedChat=null){
+  const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? AND (? IS NULL OR owner_id=?) AND (? IS NULL OR owner_id<>?) ORDER BY due_at LIMIT 5").bind(title,now,room?.chat??null,room?.chat??null,excludedChat,excludedChat).all();
   for(const r of results){
     const c=JSON.parse(r.content),chat=r.owner_id;
+    if(room&&(chat!==room.chat||c.user!==room.owner||c.thread!==0||c.topic!=="ии"||
+      !["новости","дайджест"].includes(c.mode)))continue;
     const next=nextSlot(now,c.mode);
     const move=async due=>(await db.prepare("UPDATE everyday_items SET due_at=? WHERE id=? AND due_at=? AND content=?").bind(due,r.id,r.due_at,r.content).run()).meta.changes;
-    if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
-    if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
-    if(!await move(next))continue;
     const news=["новости","дайджест"].includes(c.mode);
+    const slotState=state=>news?newsSlot(db,chat,r.due_at,c.mode,state):Promise.resolve();
+    if(!allowed.includes(String(c.user))||c.silent>=2){if(await move(null))await slotState("paused");continue;}
+    if(now-r.due_at>=15*60000){if(await move(next))await slotState("missed");continue;}
+    if(!await admin(api,chat,c.user)){if(await move(next))await slotState("not-authorized");continue;}
+    if(!await move(next))continue;
+    await slotState("started");
     const seen=news?new Set([...(c.seen??[]),...await newsReceipts(db,chat,now)]):null;
     const prompt=news?await newsSource({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
-    if(!prompt)continue;
-    if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next)))continue;
+    if(!prompt){await slotState("no-source-or-release");continue;}
+    if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next))){await slotState("not-sent");continue;}
     const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
     if(!current){
       if(news)await finishNews(db,chat,prompt.id,now,"failed");
+      await slotState("cancelled");
       continue;
     }
     const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
     try{
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
       if(news){
-        if(!positiveId(sent?.message_id)||sent.chat?.id!==chat){await finishNews(db,chat,prompt.id,now,"unknown");continue;}
-        await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
+        if(!positiveId(sent?.message_id)||sent.chat?.id!==chat){await finishNews(db,chat,prompt.id,now,"unknown");await slotState("unknown");continue;}
+        const recorded=await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
+        if(!recorded){await slotState("unknown");continue;}
+        await slotState("confirmed");
         c.seen=[...(c.seen||[]),prompt.id].slice(-30);
       }
       else recordPrompt(c,prompt);
       c.index++;if(c.mode!=="дайджест")c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
     }catch(error){
-      if(news)await finishNews(db,chat,prompt.id,now,
-        Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown");
+      const state=Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown";
+      if(news)await finishNews(db,chat,prompt.id,now,state);
+      await slotState(state);
       console.warn("social_post_failed");
     }
   }

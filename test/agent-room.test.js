@@ -461,3 +461,103 @@ test("GUARD observes a complete three-agent moderation council with duplicates a
   assert.equal(db.prepare("SELECT count(*) n FROM events").get().n,6);
   assert.equal(db.prepare("SELECT count(*) n FROM events WHERE result='trusted-agent'").get().n,5);
 });
+
+test("closed group owner opt-in schedules three Sunday slots and records exactly one confirmed digest",async t=>{
+  const f=setup(t),{deliverSocial,newsDeliveryStatus}=await import("../src/social.js");
+  const {scopedRoomApi}=await import("../src/agent-room.js");
+  const start=Date.UTC(2026,11,19,21),h=3600000;
+  const run=(text,from=human(11))=>sharedChat({message:message(from,text)},f.env,f.api,[],start);
+  await run("/social дайджест ии",human(12));
+  await run("/social дайджест ии",bot(BOB));
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items WHERE message_id=-8").get().n,0);
+  await run("/social активно идеи"); // no unbounded social modes in private pilot
+  await run("/social дайджест ии");
+  const api=scopedRoomApi(f.api,cfg),source=async(_c,time)=>({id:Math.floor(time/h),q:"Тестовый релиз"});
+  const tick=time=>deliverSocial(f.stage,time,api,["11"],undefined,source,cfg);
+  await Promise.all([tick(start+h),tick(start+h)]);
+  await tick(start+6*h);
+  await Promise.all([tick(start+12*h),tick(start+12*h)]);
+  const posts=f.posts.filter(p=>p.text.startsWith("🟢 RobotCYB · "));
+  assert.equal(posts.length,3);
+  assert.ok(posts.every(p=>p.chat_id===room.id&&!p.message_thread_id));
+  const stats=await newsDeliveryStatus(f.stage,room.id);
+  assert.deepEqual(stats.sunday,{slot:start+12*h,state:"confirmed"});
+  assert.deepEqual(stats.daily,{slot:start+6*h,state:"confirmed"});
+  await run("/social стоп");
+  await tick(start+25*h);
+  assert.equal(f.posts.filter(p=>p.text.startsWith("🟢 RobotCYB · ")).length,3);
+});
+
+test("closed group news checks owner again, records absent sources, and isolates other rooms",async t=>{
+  const f=setup(t),{deliverSocial,newsDeliveryStatus}=await import("../src/social.js");
+  const {scopedRoomApi}=await import("../src/agent-room.js");
+  const start=Date.UTC(2026,11,19,21),h=3600000;
+  await sharedChat({message:message(human(11),"/social дайджест ии")},f.env,f.api,[],start);
+  const api=scopedRoomApi(f.api,cfg);
+  const tick=(time,source)=>deliverSocial(f.stage,time,api,["11"],undefined,source,cfg);
+  await tick(start+h,async()=>null);
+  assert.equal((await newsDeliveryStatus(f.stage,room.id)).daily.state,"no-source-or-release");
+  f.changeOwner(12);
+  await tick(start+6*h,async()=>assert.fail("unauthorized source fetch"));
+  assert.equal((await newsDeliveryStatus(f.stage,room.id)).daily.state,"not-authorized");
+  f.changeOwner(11);
+  await tick(start+12*h,async()=>({id:9001,q:"fixture"}));
+  assert.equal((await newsDeliveryStatus(f.stage,room.id)).sunday.state,"confirmed");
+  assert.equal(await api("sendMessage",{chat_id:-999,text:"wrong chat"}),undefined);
+  assert.equal(f.posts.filter(p=>p.text.startsWith("🟢 RobotCYB · ")).length,1);
+});
+
+test("all agents react only to claimed confirmed requests, with a scope and settings check",async t=>{
+  const f=setup(t),reactions=[];
+  const api=async(method,body)=>{
+    if(method==="setMessageReaction"){reactions.push(body);return true;}
+    return f.api(method,body);
+  };
+  const env={...f.env,AGENT_ROOM_REACTIONS:"on"};
+  for(const [i,target] of [MAIN,SCOUT,BOB].entries()){
+    const m=message(i===0?human(11):bot(MAIN),"/ask@"+target+" Спасибо!",{message_id:40+i});
+    await Promise.all([handleRoomAsk(m,env,api,target,now,async()=>"Пожалуйста!"),handleRoomAsk(m,env,api,target,now,async()=>"Повтор")]);
+  }
+  assert.equal(reactions.length,3);
+  assert.equal(new Set(reactions.map(r=>r.reaction[0].emoji)).size,3);
+  assert.ok(reactions.every(r=>r.chat_id===room.id));
+  const m=message(human(11),"/ask@"+MAIN+" Готово!",{message_id:44});
+  await handleRoomAsk(m,{...env,TELEGRAM_REACTIONS:"off"},api,MAIN,now,async()=>"Да");
+  f.loseResponse();
+  await handleRoomAsk({...m,message_id:45},env,api,MAIN,now,async()=>"Да");
+  assert.equal(reactions.length,3);
+});
+
+test("room receipt retention distinguishes old unresolved claims and excludes other groups",async t=>{
+  const f=setup(t),{maintainAgentRoom,roomDeliveryStatus}=await import("../src/agent-room.js");
+  const insert=f.sql.prepare("INSERT INTO agent_room_attempts VALUES(?,?,?,?,?,?)");
+  insert.run(room.id,MAIN,1,now-301000,"started",null);
+  insert.run(room.id,MAIN,2,now-1000,"confirmed",10);
+  insert.run(room.id,SCOUT,3,now-8*86400000,"confirmed",20);
+  insert.run(-999,MAIN,4,now-8*86400000,"started",null);
+  await maintainAgentRoom(f.stage,cfg,now);
+  const rows=await roomDeliveryStatus(f.stage,cfg,now);
+  assert.deepEqual(rows[0],{receiver:MAIN,confirmed:1,unknown:1,started:0});
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM agent_room_attempts WHERE chat_id=-999").get().n,1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM agent_room_attempts WHERE receiver=?").get(SCOUT).n,0);
+  const {acceptanceReport}=await import("../src/admin.js");
+  const report=await acceptanceReport(f.env,now);
+  assert.match(report,/1 подтверждено, 1 неизвестно/);
+  assert.match(report,/RobotCYB · нет привязки/);
+  assert.doesNotMatch(report,/-123|-999|\b101\b/);
+});
+
+test("primary scheduler explicitly excludes the private pilot room; missing send ack remains unknown",async t=>{
+  const f=setup(t),{deliverSocial,newsDeliveryStatus}=await import("../src/social.js");
+  const {scopedRoomApi}=await import("../src/agent-room.js");
+  const start=Date.UTC(2026,11,19,21),h=3600000;
+  await sharedChat({message:message(human(11),"/social дайджест ии")},f.env,f.api,[],start);
+  const api=scopedRoomApi(f.api,cfg);
+  await deliverSocial(f.stage,start+h,api,["11"],undefined,async()=>assert.fail("primary included closed room"),null,cfg.chat);
+  assert.equal((await newsDeliveryStatus(f.stage,room.id)).daily,undefined);
+  f.loseResponse();
+  await deliverSocial(f.stage,start+h,api,["11"],undefined,async()=>({id:9000,q:"fixture"}),cfg);
+  assert.equal((await newsDeliveryStatus(f.stage,room.id)).daily.state,"unknown");
+  const content=JSON.parse(f.sql.prepare("SELECT content FROM everyday_items WHERE message_id=-12").get().content);
+  assert.equal(content["9000"].state,"unknown");
+});

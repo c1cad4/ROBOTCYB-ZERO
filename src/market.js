@@ -392,3 +392,19 @@ export async function storedQuote(db,token,now=Date.now()){
     return row?sampleCard([JSON.parse(row.payload)],token,now):null;
   }catch{return null}
 }
+
+// An accepted stale snapshot is not a successful quote refresh.
+export async function projectQuoteStatus(db,now=Date.now()){
+  return Promise.all(Object.values(tokens).map(async token=>{
+    if(!db)return {name:token.name,state:"disabled"};
+    try{
+      const data=await db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
+      if(!data)return {name:token.name,state:"missing"};
+      const row=JSON.parse(data.payload);
+      const age=now-row.fetchedAt;
+      if(row.fetchedAt!==data.fetched_at||!Number.isSafeInteger(row.fetchedAt)||age<0||
+        !sampleCard([row],token,row.fetchedAt))return {name:token.name,state:"invalid"};
+      return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age};
+    }catch{return {name:token.name,state:"unavailable"}}
+  }));
+}

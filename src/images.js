@@ -142,7 +142,11 @@ async function inspectPhoto(message, env, ru) {
       const request=Promise.resolve().then(()=>env.AI.run(model,input)).then(response=>{
         const value=[response?.choices?.[0]?.message?.content,response?.response,response?.answer]
           .find(x=>typeof x==="string"&&x.trim());
-        if (!value) throw Error("No text");
+        // Do not accept an empty/general refusal as a successful OCR result.
+        // A useful numeric transcription still needs the owner's confirmation.
+        if (!value || !/\d/u.test(value) ||
+            /^(?:не (?:могу|удалось|смог|получилось)|изображение недоступно|i (?:can.?t|cannot)|unable to)/iu.test(value.trim()))
+          throw Error("No receipt text");
         return value.trim().slice(0,3200);
       });
       pending.add(request);
