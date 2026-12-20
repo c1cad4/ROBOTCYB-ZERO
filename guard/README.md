@@ -1,0 +1,16 @@
+# RobotCYB GUARD
+
+This Worker is separate from the Telegram assistant. Use a dedicated test bot, D1 database and webhook. Never point RobotCYB, SCOUT or BOB at this handler.
+
+## Isolated staging
+1. Bind a new empty D1 as GUARD_DB and apply guard/schema.sql. Set GUARD_TOKEN and a random GUARD_SECRET of at least 32 characters as Worker secrets. Set GUARD_USERNAME in lower case without @. Set GUARD_CHATS to comma-separated negative numeric chat IDs and GUARD_TRUSTED_IDS to comma-separated numeric bot IDs. No spaces. Keep these out of git.
+2. Use a dedicated staging route ending in /guard. The template disables public routes. Configure Telegram setWebhook with secret_token matching GUARD_SECRET and allowed_updates message, edited_message and callback_query. Check getMe, getWebhookInfo and membership before sending. Telegram only exposes permitted updates.
+3. Start in observe mode. No messages, bans or permission edits. Inspect counts with SELECT kind,result,count(*) FROM events GROUP BY kind,result. Investigate uncertain or stale claimed rows manually. Do not replay ambiguous sends. Check daily retention cleanup.
+4. Only in a private pilot with the intended participants, set GUARD_MODE to challenge for interactive checks. Join service messages trigger a 60-second arithmetic prompt for up to three new humans. Three attempts, seven days of verification within that chat. Successful prompts are deleted. Expired buttons stop working. This is a soft check, not an admission gate. During a join burst prompts are suppressed.
+5. /guard, /stats, /lockdown and /unlock check live creator or restrict-members privileges. Lockdown flags links from unverified accounts for ten minutes. It never changes group permissions. /report and /appeal record event categories only. No case handling or automatic sanction yet. No transcript is stored. Signals remain in D1 for seven days plus the cleanup interval.
+6. To stop interactive behavior, set GUARD_MODE to observe. For full rollback remove the dedicated webhook without dropping pending updates and disable the staging route. Keep Shieldy unchanged.
+
+## Assistant integration
+- Use the existing minute trigger and optional isolated MARKET_DB binding with pilot/market.sql to enable five-minute quote refresh. Verify both rows and timestamps. Cached data is labeled archival and expires after 24 hours.
+- In an authorized pilot topic, /social дайджест ии selects 08, 13 and 19 Vladivostok time with a Sunday roundup at 19. Only validated public release links are eligible. No eligible source means no post. /social стоп turns it off. Existing opt-ins are unchanged.
+- Verify with npm test on Node 24. The prebuilt delivery and Cron bundles remain separate fixed experiments and do not deploy this branch.

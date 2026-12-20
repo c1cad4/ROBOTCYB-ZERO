@@ -20,6 +20,17 @@ const farmReports=Object.freeze({
   [scout]:"Спрос · 14 дней по одной объявленной цене. Отмечать повторные и подтверждённые заявки, считать подтверждённый объём в десятках за неделю. Не считать устный интерес заказом. Нужны плановый выпуск и объём подтверждённых заявок.",
   [bob]:"Расходы · Замерить стоимость пробной партии и доставки за 14 дней. Записать корм, упаковку и маршрут, разделить переменные расходы на объём в десятках. Метрика: рублей на десяток. Нужны цена продажи, фактические расходы и допустимая себестоимость.",
 });
+const pilotProtocols=[
+  {match:/антиспам|спам.{0,30}(?:guard|модерац)|(?:guard|модерац).{0,30}спам|anti.spam/iu,
+   [scout]:"Защита · На размеченной выборке измерить долю обнаруженного спама среди всех спам-сообщений.",
+   [bob]:"Ошибки модерации · Измерить долю ошибочно отмеченных обычных сообщений среди всех обычных. При ложной блокировке оставить режим наблюдения."},
+  {match:/распозна.{0,32}чек|чек.{0,32}распозна|receipt OCR/iu,
+   [scout]:"Чеки · Сверить валюту и итог с эталоном на наборе обезличенных фотографий. Метрика — доля точных совпадений среди всех чеков.",
+   [bob]:"Тайм-ауты · Записать время каждой попытки и число ответов по тайм-ауту. Сравнить долю тайм-аутов до и после изменения на одном наборе."},
+  {match:/доставк.{0,35}(?:новост|дайджест)|(?:новост|дайджест).{0,35}доставк|news delivery/iu,
+   [scout]:"Доставка · Сопоставить слоты с подтверждениями Telegram в нужной группе и теме. Метрика — доля подтверждённых выпусков.",
+   [bob]:"Дубли · Для одного слота посчитать лишние сообщения с разными ID. Не повторять отправку с неизвестным результатом."}
+];
 function farmDemandCheck(q){
   if(typeof q!=="string")return false;
   const egg=/\b(?:eggs?|layers?)\b|(?:^|[^\p{L}])(?:яйц[\p{L}]*|яиц|несуш[\p{L}]*)(?=$|[^\p{L}])/iu;
@@ -69,6 +80,8 @@ export async function chooseRoleReport(name,p,request) {
   const options=Object.hasOwn(reports,name)?reports[name]:null;
   if(!options)return missingRoleReport;
   if(farmDemandCheck(p?.q))return farmReports[name];
+  const protocol=typeof p?.q==="string"&&pilotProtocols.find(rule=>rule.match.test(p.q));
+  if(protocol)return protocol[name];
   const implied=evidenceAxis(name,p?.q);
   if(name===scout&&implied==="latency"&&milliseconds.test(p.q))return latencyMs;
   if(name===bob&&implied!=="waste"){
@@ -103,7 +116,7 @@ export function isolatedCouncilSummary(r) {
   const expected=[scout,bob];
   const answers=expected.map(name=>r.answers[r.names.indexOf(name)]||"");
   const variants=[[latencyMs],Object.values(resourceReports)];
-  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]]]
+  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]],...pilotProtocols.filter(rule=>typeof r.question==="string"&&rule.match.test(r.question)).map(rule=>rule[expected[i]])]
     .find(text=>answer===names[expected[i]]+" · "+text)||"");
   const farm=typeof r.question==="string"?farmDemandCheck(r.question)
     :valid.some((report,i)=>report===farmReports[expected[i]]);

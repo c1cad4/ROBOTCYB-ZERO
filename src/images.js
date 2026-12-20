@@ -147,10 +147,10 @@ async function inspectPhoto(message, env, ru) {
       });
       pending.add(request);
       request.catch(()=>{pending.delete(request);console.warn("receipt_provider_failed",{model});});
-      const result=await bounded(Promise.any([...pending]),model.includes("gemma")?11000:5000).catch(()=>null);
+      const result=await bounded(Promise.any([...pending]),model.includes("gemma")?4500:3000).catch(()=>null);
       if(result) return receiptResult(result);
     }
-    const timedOut=pending.size>0;
+    let timedOut=pending.size>0;
     // Independent conversion path. Converted text cannot create a purchase.
     if (env.AI.toMarkdown) {
       const ext=source.mime==="image/png"?"png":"jpg";
@@ -163,6 +163,7 @@ async function inspectPhoto(message, env, ru) {
       const late=Promise.any([...pending]).then(value=>({value}));
       const winner=await bounded(Promise.any([conversion,late]),5000).catch(()=>null);
       if(winner?.value) return receiptResult(winner.value);
+      if(!winner&&pending.size)timedOut=true;
       const text=winner?.data?.data;
       if(text){
         return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);

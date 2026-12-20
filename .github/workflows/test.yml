@@ -1,7 +1,7 @@
 name: ROBOTCYB ZERO tests
 on:
   push:
-    branches: [main, fix/privacy-export-delete-pilot]
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration]
   pull_request:
     branches: [main]
 permissions:

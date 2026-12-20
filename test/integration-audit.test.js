@@ -299,7 +299,7 @@ test("late primary receipt response remains valid during fallback",async t=>{
   t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
     ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
   const real=globalThis.setTimeout;
-  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,ms===11000?5:ms,...args));
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,ms===4500?5:ms,...args));
   let release,calls=0;
   f.env.AI={run:async()=>{
     calls++;
@@ -311,4 +311,15 @@ test("late primary receipt response remains valid during fallback",async t=>{
   assert.equal(calls,2);
   assert.equal(results.length,1);
   assert.match(results[0].body.text,/Проверь покупку/);
+});
+test("receipt conversion wins even when all vision calls hang",async t=>{
+ const f=fixture(t);
+ t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+   ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+ const real=globalThis.setTimeout;
+ t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,[4500,3000].includes(ms)?3:ms,...args));
+ f.env.AI={run:()=>new Promise(()=>{}),toMarkdown:async()=>({data:"ИТОГ 720 ₽"})};
+ const results=await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"});
+ assert.equal(results.length,1);assert.match(results[0].body.text,/ИТОГ 720/);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });

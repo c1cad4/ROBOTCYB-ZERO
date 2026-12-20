@@ -297,7 +297,7 @@ export async function marketReply(source, env) {
         chain ??= reserveCards();
         const row=(await chain).find(r=>r.mint===token.mint);
         if(row) return reserveText(row,token);
-        const sample=sampleCard(samples,token);
+        const sample=await storedQuote(env?.MARKET_DB,token)??sampleCard(samples,token);
         if(sample) return sample;
         const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
           Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
@@ -364,4 +364,31 @@ export function sampleCard(rows,token,now=Date.now()){
     "Ликвидность: "+money(row.reserve),
     "Объём за предшествующие 24 ч: "+money(row.volume),
     "https://www.geckoterminal.com/ru/solana/pools/"+row.address].join("\n");
+}
+
+// Separate D1 binding. Partial feed failures must not erase the other quote.
+export async function refreshProjectQuotes(db,now,collect=collectPublicPools){
+  const rows=await collect();
+  let accepted=0;
+  for(const token of Object.values(tokens)){
+    const row=rows.find(r=>r.mint===token.mint);
+    if(!row||!sampleCard([row],token,now+30000)||row.fetchedAt-now>30000||now-row.fetchedAt>300000||
+       !Number.isFinite(row.price)||!Number.isFinite(row.reserve)||typeof row.source!=="string")continue;
+    const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
+      source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
+      volume:Number.isFinite(row.volume)?row.volume:null};
+    await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
+      ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
+      WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();
+    accepted++;
+  }
+  if(accepted!==2)console.warn("incomplete_project_quotes",{accepted});
+  return accepted;
+}
+export async function storedQuote(db,token,now=Date.now()){
+  if(!db)return null;
+  try{
+    const row=await db.prepare("SELECT payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
+    return row?sampleCard([JSON.parse(row.payload)],token,now):null;
+  }catch{return null}
 }

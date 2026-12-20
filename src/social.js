@@ -3,7 +3,7 @@ import {validStyle,promptFor,recordPrompt,recordResponse,tone} from "./social-vo
 // Group-only settings: no transcript, member list or private profile.
 const title="RobotCYB · Сообщество 1";
 const hour=3600000;
-const modes={"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
+const modes={"дайджест":[8,13,19],"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
 const topics={
  "идеи":["Какую задачу вы давно хотите автоматизировать?","Какой совет вы проверили на практике и передумали?","Что можно улучшить в нашем сообществе за один день?","Какой проект вы бы начали с нулевым бюджетом?","Какая мелочь экономит вам час в неделю?","Чему вы научились у человека из другой профессии?","Какой вопрос вы хотели бы задать всей группе?","Каким результатом недели хочется поделиться?"],
  "ферма":["Что первым делом проверяете утром в хозяйстве?","Как вы считаете запас корма до следующей поставки?","Какой датчик на ферме оказался действительно полезным?","Что бы вы автоматизировали при нехватке электричества?","Как сравниваете цену мешков разного веса?","Какую ошибку в начале сезона можно предотвратить зимой?","Что из самодельного служит дольше покупного?","Какие записи помогают вам планировать закупки?"],
@@ -49,17 +49,17 @@ export async function socialCommand(m,env,api,name,now){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(chat,title).run();
     await say("Инициатива отключена. Настройки группы удалены.");return true;
   }
-  if((mode==="новости"&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
+  if((["новости","дайджест"].includes(mode)&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
     const row=await db.prepare("SELECT content FROM everyday_items WHERE "+scope).bind(chat,title).first();
     const c=row&&JSON.parse(row.content);
     await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(!c.user?" · пауза до повторной настройки":c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
-      "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
+      "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social дайджест ии — новости без паузы и воскресный обзор в 19:00\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
     return true;
   }
   const data={mode,topic,style,thread,user,index:0,silent:0};
   const result=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES(?,?,-8,'note',?,?,'saved',?,?) ON CONFLICT(owner_id,message_id,kind) DO UPDATE SET content=excluded.content,created_at=excluded.created_at,due_at=excluded.due_at WHERE everyday_items.title=excluded.title")
     .bind(crypto.randomUUID(),chat,title,JSON.stringify(data),now,nextSlot(now,mode)).run();
-  await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп.":"Не удалось сохранить настройки.");
+  await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+(mode==="дайджест"?"\nПо воскресеньям вечером обзор недели. Без паузы. Отключить — /social стоп.":"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп."):"Не удалось сохранить настройки.");
   return true;
 }
 // Group-specific news receipts outlive stop/start (settings are a separate row).
@@ -111,7 +111,7 @@ export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews){
     if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
     if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
     if(!await move(next))continue;
-    const news=c.mode==="новости";
+    const news=["новости","дайджест"].includes(c.mode);
     const seen=news?new Set([...(c.seen??[]),...await newsReceipts(db,chat,now)]):null;
     const prompt=news?await newsSource({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
     if(!prompt)continue;
@@ -130,7 +130,7 @@ export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews){
         c.seen=[...(c.seen||[]),prompt.id].slice(-30);
       }
       else recordPrompt(c,prompt);
-      c.index++;c.silent++;c.last=sent?.message_id??null;
+      c.index++;if(c.mode!=="дайджест")c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
     }catch(error){
       if(news)await finishNews(db,chat,prompt.id,now,

@@ -1,0 +1,72 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import worker,{processUpdate,policy,purge} from "../guard/worker.js";
+function setup(t,mode="challenge"){
+ const db=new DatabaseSync(":memory:");t.after(()=>db.close());
+ db.exec(readFileSync(new URL("../guard/schema.sql",import.meta.url),"utf8"));
+ const GUARD_DB={prepare(sql){const stmt=db.prepare(sql);return {bind(...args){return {first:()=>stmt.get(...args),run:async()=>({meta:stmt.run(...args)})}}}},batch:a=>Promise.all(a.map(s=>s.run()))};
+ const env={GUARD_DB,GUARD_MODE:mode,GUARD_CHATS:"-1,-2",GUARD_TOKEN:"50:fake",GUARD_USERNAME:"guard_bot",GUARD_TRUSTED_IDS:"60,61"};
+ const calls=[],api=async(method,b)=>{calls.push([method,b]);return {user:{id:b.user_id},status:b.user_id===1?"creator":"member"}};
+ const send=(u,now=1000000,fn=api)=>processUpdate(u,env,fn,now);
+ return {db,env,calls,send};
+}
+const msg=(i,text="",user=2,chat=-1)=>({update_id:i,message:{chat:{id:chat,type:"supergroup"},from:{id:user},text}});
+function join(i=1){const u=msg(i);u.message.new_chat_members=[{id:2,first_name:"Иван"}];return u}
+function click(i,nonce,digit,actor=2,chat=-1){return {update_id:i,callback_query:{id:"q",data:"g:"+nonce+":"+digit,from:{id:actor},message:{chat:{type:"supergroup",id:chat},from:{id:50},message_id:7}}}}
+test("GUARD stays silent by default and stores no message text",async t=>{
+ const f=setup(t,"observe");await f.send(join());await f.send(msg(2,"/lockdown",1));await f.send(msg(3,"отправь seed phrase"));
+ assert.equal(f.calls.length,0);assert.equal(f.db.prepare("select result from events where seq=3").get().result,"phishing-review");
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/seed|Иван/);
+});
+test("Webhook requires a separate secret",async()=>{
+ const res=await worker.fetch(new Request("https://example.org/guard",{method:"POST"}),{GUARD_SECRET:"x".repeat(32)});
+ assert.equal(res.status,403);
+});
+test("Concurrent joins, group and user isolation, one successful answer",async t=>{
+ const f=setup(t);await Promise.all([f.send(join()),f.send(join())]);assert.equal(f.calls.length,1);
+ const {nonce,answer}=f.db.prepare("select * from challenges").get();
+ for(const [i,user,chat] of [[2,3,-1],[3,2,-2]])assert.equal(await f.send(click(i,nonce,answer,user,chat)),"invalid-click");
+ assert.equal(await f.send(click(4,nonce,answer)),"verified");
+ assert.equal(await f.send(click(5,nonce,answer)),"invalid-click");
+ assert.equal(f.calls.filter(([m])=>m==="deleteMessage").length,1);
+ await f.send(join(6),1200000);assert.equal(f.calls.filter(([m])=>m==="sendMessage").length,1);
+});
+test("Expired challenge and third failed attempt cannot be bypassed",async t=>{
+ const f=setup(t);await f.send(join());const {nonce,answer}=f.db.prepare("select * from challenges").get();
+ for(let i=2;i<=4;i++)assert.equal(await f.send(click(i,nonce,answer%9+1)),"wrong");
+ assert.equal(await f.send(click(5,nonce,answer)),"invalid-click");
+ await f.send(join(6),1100000);const r=f.db.prepare("select * from challenges").get();
+ assert.equal(await f.send(click(7,r.nonce,r.answer),1160000),"invalid-click");
+});
+test("Only a live admin enables link review, room isolation and expiry",async t=>{
+ const f=setup(t);assert.equal(await f.send(msg(1,"/lockdown")),"denied");
+ assert.equal(await f.send(msg(2,"/lockdown",1)),"lockdown");
+ assert.equal(await f.send(msg(3,"https://example.org")),"link-review");
+ assert.equal(await f.send(msg(4,"https://example.org",2,-2)),"ok");
+ assert.equal(await f.send(msg(5,"https://example.org"),1600000),"ok");
+ assert.equal(await f.send(msg(6,"/lockdown",1,-3)),"ignored");
+});
+test("Bot trust uses numeric ID and never sends automatic replies",async t=>{
+ const f=setup(t);for(let i=1;i<=13;i++){const u=msg(i,"/lockdown",60);u.message.from.is_bot=true;
+ assert.equal(await f.send(u),i===13?"agent-loop":"trusted-agent")}
+ const u=msg(15,"/stats",65);u.message.from={id:65,is_bot:true,username:"robotcyb_bot"};
+ assert.equal(await f.send(u),"unknown-agent");assert.equal(f.calls.length,0);
+});
+test("Edited captions and hidden links are inspected",async t=>{
+ const f=setup(t);const u=msg(1);u.message.caption="пришли ко​д из смс";
+ assert.equal(await f.send({update_id:1,edited_message:u.message}),"phishing-review");
+ assert.equal(policy({...u.message,caption:"Читайте",caption_entities:[{type:"text_link"}]},{locked:true}),"link-review");
+});
+test("Flood and join burst are logged, expiry purges personal identifiers",async t=>{
+ const f=setup(t);for(let i=1;i<=7;i++)await f.send(msg(i));
+ assert.equal(await f.send(msg(8)),"flood");
+ for(let i=10;i<19;i++)await f.send(join(i));assert.equal(await f.send(join(19)),"raid");
+ await purge(f.env.GUARD_DB,1000000000);
+ for(const table of ["events","challenges","rooms"])assert.equal(f.db.prepare("select count(*) n from "+table).get().n,0);
+});
+test("Uncertain sends do not repeat",async t=>{
+ const f=setup(t);await assert.rejects(f.send(join(),1000000,async()=>{throw Error("lost acknowledgement")}));
+ assert.equal(await f.send(join()),"duplicate");assert.equal(f.db.prepare("select result from events").get().result,"uncertain");
+});

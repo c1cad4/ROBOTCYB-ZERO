@@ -56,7 +56,7 @@ import { weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybMode
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
-import { marketReply } from "./market.js";
+import { marketReply, refreshProjectQuotes } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
@@ -1443,6 +1443,7 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
+        if(env.MARKET_DB)track("quotes",refreshProjectQuotes(env.MARKET_DB,Date.now()));
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
         track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI));
         track("watches", checkWatches(env.DB, now, api, access));

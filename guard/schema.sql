@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS events (
+ chat INTEGER NOT NULL, seq INTEGER NOT NULL, actor INTEGER NOT NULL,
+ at INTEGER NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL DEFAULT 'claimed',
+ PRIMARY KEY(chat,seq)
+);
+CREATE INDEX IF NOT EXISTS actor_events ON events(chat,actor,kind,at);
+CREATE INDEX IF NOT EXISTS room_events ON events(chat,kind,at);
+CREATE TABLE IF NOT EXISTS rooms(chat INTEGER PRIMARY KEY, locked_until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS challenges (
+ chat INTEGER NOT NULL, actor INTEGER NOT NULL, nonce TEXT NOT NULL,
+ answer INTEGER NOT NULL, expires INTEGER NOT NULL, tries INTEGER NOT NULL,
+ verified_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat,actor)
+);

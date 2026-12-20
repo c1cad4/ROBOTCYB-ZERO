@@ -131,3 +131,11 @@ test("resource measures recognize Russian and English without turning device men
   assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Measure response time in ms."}),/миллисекундах/u);
   assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Измерить время ответа в секундах."}),/в секундах/u);
 });
+for(const question of ["Как проверить антиспам GUARD?","Как проверить распознавание чеков?","Как проверить доставку новостей?"]){
+ test("Offline council requires two matching protocols: "+question,async()=>{
+  const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+  const answers=await Promise.all(names.map(async(name,i)=>(i?"BOB":"SCOUT")+" · "+await chooseRoleReport(name,{q:question})));
+  assert.match(isolatedCouncilSummary({names,answers,question}),/Роли: 2 из 2/);
+  assert.match(isolatedCouncilSummary({names,answers,question:"Другое"}),/Роли: 0 из 2/);
+ });
+}
