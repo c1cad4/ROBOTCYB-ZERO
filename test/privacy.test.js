@@ -3581,3 +3581,29 @@ test("market report suppresses uncontrolled link previews",async t=>{
   const [reply]=await f.sendMessage(11,"Покажи наши токены");
   assert.equal(reply.body.link_preview_options?.is_disabled,true);
 });
+
+test("receipt provider outage retries the durable job without sending a false final message",async t=>{
+  const f=fixture(t),sent=[];let current=Date.now(),offline=true;
+  t.mock.method(Date,"now",()=>current);
+  f.env.AI={run:async()=>{if(offline)throw Error("provider unavailable");return {response:"Овёс 60 руб.\nИТОГО 60 ₽"}}};
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const url=String(raw);
+    if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"photos/r.jpg"}});
+    if(url.endsWith("/sendMessage")){sent.push(JSON.parse(options.body).text);return Response.json({ok:true,result:{message_id:501,chat:{id:11}}})}
+    if(url.includes("/file/bot"))return new Response(Uint8Array.of(255,216,255,217));
+    return Response.json({ok:true,result:{}});
+  });
+  const update={message:f.message(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"})};
+  const request=()=>new Request("https://worker.test/telegram",{method:"POST",
+    headers:{"X-Telegram-Bot-Api-Secret-Token":f.env.TELEGRAM_WEBHOOK_SECRET},body:JSON.stringify(update)});
+  const tasks=[];assert.equal((await worker.fetch(request(),f.env,{waitUntil:p=>tasks.push(p)})).status,200);
+  await Promise.all(tasks);
+  const row=()=>f.sqlite.prepare("SELECT state,payload,ready_at,attempts FROM media_jobs").get();
+  assert.equal(row().state,"pending");assert.equal(row().attempts,1);assert.equal(sent.length,1);
+  assert.match(sent[0],/Файл получил/);
+  offline=false;current=row().ready_at+1;const jobs=[];
+  worker.scheduled({cron:"* * * * *",scheduledTime:current},f.env,{waitUntil:p=>jobs.push(p)});
+  await Promise.all(jobs);
+  assert.equal(row().state,"done");assert.equal(row().attempts,2);assert.equal(row().payload,null);
+  assert.equal(sent.length,2);assert.match(sent[1],/Итог распознан/);
+});

@@ -98,3 +98,15 @@ Earlier baseline `de8da873` remains available for rollback.
 
 Do not infer production readiness from a route delivery receipt or from the
 unit suite. Use explicit environment, candidate, timestamp and receipt evidence.
+
+Final round 963 aggregate was posted at 22:25:33, and D1 marked all
+six receipts and the aggregate as confirmed. Candidate `97ab53e0` passed
+[staging run 50625023730](https://github.com/c1cad4/ROBOTCYB-ZERO/actions/runs/50625023730)
+with 412 tests passing, the isolated quote schema checked through the protected
+preview, and was promoted to staging. The same receipt sent again at
+22:29:09 received an acknowledgment at 22:29:11 but timed out at 22:29:27.
+Thus the OCR stability gate remains open. The next revision defers a
+transient receipt-provider failure through the existing durable media retry
+queue (at most three attempts, no interim failure result; no automatic expense).
+Local retry recovery test passed. The market D1 returned zero snapshots after
+the first interval; no successful market refresh can be asserted.

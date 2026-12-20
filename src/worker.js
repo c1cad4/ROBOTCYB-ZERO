@@ -593,7 +593,7 @@ async function answerFromNotes(env, owner, question, render, now, hasPriceIntent
     `[${index + 1}] ${entry.title.slice(0,100)}${entry.topic?" · возможная связь по теме «"+entry.topic+"»":""} · ${localDate(entry.created_at)}\n${entry.content.slice(0, 600)}`).join("\n\n"));
 }
 
-async function fromMessage(message, store, dialogs, api, t, now, env) {
+async function fromMessage(message, store, dialogs, api, t, now, env, mediaAttempt=0) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   message=voiceRequest(message);
@@ -710,8 +710,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     }
     return true;
   };
-  const image = await handleImages(message, env, api, render, t === copy.ru, offerReceipt);
-  if (image) return image === "failed" ? { mediaFailed: true } : undefined;
+  const image = await handleImages(message, env, api, render, t === copy.ru, offerReceipt,{retryReceipt:mediaAttempt>0&&mediaAttempt<3});
+  if (image) return image === "retry" ? { mediaRetry: true } : image === "failed" ? { mediaFailed: true } : undefined;
   const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
   if (song) {
     if (!song[1]?.trim()) return render("Опиши тему песни, настроение и голоса. Например: «Сделай песню о зимней тайге, поют мужчина и женщина».");
@@ -1127,7 +1127,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   return showCard(render, item, t);
 }
 
-export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now()) {
+export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now(), mediaAttempt=0) {
   if (update?.message?.chat?.type==="private" && update.message.from?.is_bot) return;
   if (update?.inline_query) return inlineDemo(update.inline_query, api);
   const query = update?.callback_query;
@@ -1203,7 +1203,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
   if (query) return fromCallback(query, store, dialogs, api, ui, now, env);
   if(message.from.is_bot===false)env.queueReaction?.(message,api);
-  return fromMessage(message, store, dialogs, api, ui, now, env);
+  return fromMessage(message, store, dialogs, api, ui, now, env, mediaAttempt);
 }
 
 export async function deliverReminders(env, now, send = telegram(env.TELEGRAM_BOT_TOKEN)) {
@@ -1286,9 +1286,14 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
 
   let outcome = "done",processed=false;
   try {
-    const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
-    if (result?.mediaFailed) outcome = "failed";
-    processed=true;
+    const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at,job.attempts);
+    if(result?.mediaRetry){
+      outcome="retry";
+      await jobs.retry(job,clock());
+    }else{
+      if (result?.mediaFailed) outcome = "failed";
+      processed=true;
+    }
   } catch (error) {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {

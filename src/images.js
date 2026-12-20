@@ -173,7 +173,7 @@ async function inspectPhoto(message, env, ru) {
         return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);
       }
     }
-    throw Object.assign(new Error("Receipt reading unavailable"),{stage:timedOut?"timeout":"vision"});
+    throw Object.assign(new Error("Receipt reading unavailable"),{stage:timedOut?"timeout":"vision",retryableReceipt:true});
   }
   const answer = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
     messages: [
@@ -295,7 +295,7 @@ async function comparePhotos(message, env, instruction) {
   return answer.trim().slice(0, 3600);
 }
 
-export async function handleImages(message, env, api, render, ru, offerPurchase) {
+export async function handleImages(message, env, api, render, ru, offerPurchase, {retryReceipt=false}={}) {
   const photos = (Array.isArray(message.photo) && message.photo.length) || imageDocument(message.document);
   const command = getImageRequest(message);
   if (!photos && command === null) return false;
@@ -336,7 +336,8 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
       else if (!await offerPurchase(result.candidate, result.text)) await render(result.text || "Проверь сумму и продиктуй покупку отдельно.");
     } catch (error) {
       console.warn("image_inspection_failed", { stage: error?.stage ?? "vision", code: Number.isSafeInteger(error?.code) ? error.code : undefined });
-      if (/(?:чек|покупк|расход)/iu.test(instruction)) {
+      if (/(?:чек|покупк|расход|накладн)/iu.test(instruction)) {
+        if(retryReceipt&&error?.retryableReceipt===true)return "retry";
         const reason=error?.stage==="timeout"?"Модель не успела разобрать чек.":error?.stage?.startsWith("telegram_")?"Не удалось скачать фото из Telegram.":"Не смог прочитать чек.";
         await render(reason+" Ничего не сохранил. Пришли более чёткое фото чека, PDF с текстом и подписью «Разбери чек» или напиши товар и сумму вручную.");
         return "failed";
