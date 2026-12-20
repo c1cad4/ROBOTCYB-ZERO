@@ -1,3 +1,4 @@
+import {networkCommand} from "./agent-network.js";
 import {agentRoomConfig, handleRoomAsk, scopedRoomApi, privateRoom, verifyAgentRoom, MAIN, SCOUT, BOB} from "./agent-room.js";
 import {team} from "./team.js";
 import {directoryGroup} from "./directory.js";
@@ -47,6 +48,7 @@ export async function sharedChat(update, env, api, allowed, now=Date.now(),scout
   if (room && message.chat.id===room.chat) {
     // Opt-in room does not fall through to legacy handlers, tools or the live database.
     if(!privateRoom(message.chat,room)||message.is_topic_message||message.message_thread_id!=null)return;
+    if(await networkCommand(message,env,api,room,now))return;
     // News is opt-in by the verified creator, and never uses the primary DB.
     if(/^\/social(?:@\w+)?(?:\s|$)/iu.test(message.text?.trim()??"")){
       if(message.from?.is_bot!==false||!room.people.includes(message.from.id)||

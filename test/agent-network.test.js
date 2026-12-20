@@ -1,0 +1,133 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync,mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {networkCommand,networkTick,networkStatus,maintainNetwork} from "../src/agent-network.js";
+import {MAIN,SCOUT,BOB,roomReceipt} from "../src/agent-room.js";
+import {sharedChat} from "../src/shared-chat.js";
+
+const time=Date.UTC(2026,11,20,7);
+const chat={id:-123,title:"robotcyb agent",type:"group"};
+const botIds={[MAIN]:101,[SCOUT]:102,[BOB]:103};
+const cfg={chat:chat.id,owner:11,people:[11,12],bots:botIds};
+const human=id=>({id,is_bot:false});
+const message=(text,opts={})=>({text,chat,date:time/1000,message_id:7,from:human(12),...opts});
+const fixture=t=>{
+  const dir=mkdtempSync(join(tmpdir(),"agent-network-"));
+  const file=join(dir,"test.db");
+  let sql=new DatabaseSync(file);
+  sql.exec(readFileSync(new URL("../migrations/0004_everyday.sql",import.meta.url),"utf8"));
+  t.after(()=>{sql.close();rmSync(dir,{recursive:true,force:true})});
+  const db={prepare(q){return {bind(...args){return {first:async()=>sql.prepare(q).get(...args),run:async()=>({meta:sql.prepare(q).run(...args)}),all:async()=>({results:sql.prepare(q).all(...args)})}}}}};
+  const env={DB:{prepare(){assert.fail("primary DB accessed")}},AGENT_ROOM_DB:db,
+    AGENT_ROOM_NETWORK:"on",AGENT_ROOM_CONFIG:JSON.stringify(cfg)};
+  let owner=11,room=chat,seq=400,lose=null,spoof=null;
+  const posts=[],calls=[];
+  const apis=Object.fromEntries([MAIN,SCOUT,BOB].map(name=>[name,async(method,b)=>{
+    calls.push({name,method,b});
+    if(method==="getChat")return room;
+    if(method==="getChatAdministrators")return [{status:"creator",user:human(owner)}];
+    if(method==="getMe")return {id:spoof===name?999:botIds[name],is_bot:true,username:name};
+    if(method==="getChatMember")return {status:"member",user:{id:b.user_id}};
+    if(method==="sendMessage"){
+      assert.equal(b.chat_id,cfg.chat);
+      posts.push({name,b});
+      if(lose===name)throw Error("lost acknowledgement");
+      return {message_id:++seq,chat};
+    }
+    assert.fail(method);
+  }]));
+  return {env,db,apis,posts,calls,get sql(){return sql;},row:()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items ORDER BY created_at DESC LIMIT 1").get().content),
+    run:(m,t=time,e=env)=>networkCommand(m,e,apis[MAIN],cfg,t),
+    tick:(t=time,answer=async task=>"Ответ для "+task.receiver)=>networkTick(env,apis,t,answer),
+    changeOwner:id=>owner=id,changeRoom:r=>room=r,lose:name=>lose=name,spoof:name=>spoof=name,
+    restart:()=>{sql.close();sql=new DatabaseSync(file)}};
+};
+
+test("six directed internal routes send once from verified recipient identities after durable claims",async t=>{
+  const f=fixture(t);
+  await Promise.all([f.run(message("/network@robotcyb_bot test")),f.run(message("/network@robotcyb_bot test"))]);
+  assert.equal(f.posts.length,1);
+  const routes=[];
+  for(let i=0;i<7;i++){
+    const step=time+i*60000;
+    await Promise.all([f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "Ответ без ссылок";}),f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "Ответ без ссылок";})]);
+    f.restart();
+  }
+  assert.equal(new Set(routes).size,6);
+  assert.equal(routes.length,6);
+  assert.deepEqual(f.posts.slice(1,7).map(p=>p.name),[SCOUT,BOB,MAIN,BOB,SCOUT,MAIN]);
+  assert.ok(f.posts.slice(1).every(p=>p.b[roomReceipt]===true&&p.b.reply_parameters.message_id===7));
+  const result=await networkStatus(f.env,cfg);
+  assert.deepEqual(result,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed"});
+  assert.ok(f.row().tasks.every(t=>t.attempts===1&&t.receipt>0&&!t.question&&!t.answer));
+  await f.tick(time+600000);await f.run(message("/network test",{message_id:8}),time+600000);
+  assert.equal(f.posts.length,8);
+});
+test("closed group routing; disabled, forwarded, stale, unauthorized, public or transferred room fails closed",async t=>{
+  const f=fixture(t);
+  const cmd=message("/network test");
+  for(const m of [message("/network test",{from:human(99)}),message("/network test",{from:{id:11,is_bot:true}}),message("/network test",{forward_origin:{}}),message("/network test",{via_bot:{}}),message("/network test",{date:time/1000-250}),message("/network test",{is_topic_message:true}),message("/network test",{chat:{...chat,username:"public"}})])
+    await f.run(m);
+  await f.run(cmd,time,{...f.env,AGENT_ROOM_NETWORK:"off"});
+  f.changeOwner(99);await f.run(cmd);
+  f.changeOwner(11);f.changeRoom({...chat,has_visible_history:true});await f.run(cmd);
+  assert.equal(f.posts.length,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+  f.changeRoom(chat);
+  await sharedChat({message:cmd},f.env,f.apis[MAIN],[],time);
+  assert.equal(f.posts.length,1);
+});
+test("owner council carries verified preceding result, suppresses unsupported links and commands; private payload removed",async t=>{
+  const f=fixture(t),q="/network council Как проверить качество ответа?";
+  await f.run(message(q));assert.equal(f.posts.length,0);
+  await f.run(message(q,{from:human(11)}));
+  const seen=[];
+  for(let i=0;i<4;i++)await f.tick(time+i*60000,async(task,job)=>{
+    seen.push(job.tasks.filter(t=>t.answer).map(t=>t.answer));
+    return "Проверка "+task.receiver+" https://fake.invalid/x /ask@bot";
+  });
+  assert.deepEqual(seen.map(a=>a.length),[0,1,2]);
+  assert.ok(f.posts.slice(1).every(p=>!p.b.text.includes("fake.invalid")&&!p.b.text.includes("/ask@")));
+  assert.ok(!JSON.stringify(f.row()).includes("Как проверить"));
+  assert.deepEqual(await networkStatus(f.env,cfg),{mode:"council",confirmed:3,total:3,finished:true,report:"confirmed"});
+});
+test("unknown delivery is not replayed; council never claims review of missing result",async t=>{
+  const f=fixture(t);await f.run(message("/network council Как проверить скорость?",{from:human(11)}));
+  f.lose(SCOUT);
+  await f.tick();f.restart();await f.tick(time+60000);await f.tick(time+120000);
+  assert.equal(f.posts.filter(p=>p.name===SCOUT).length,1);
+  assert.equal(f.posts.filter(p=>p.name===BOB).length,0);
+  assert.deepEqual(f.row().tasks.map(t=>t.state),["unknown","cancelled","cancelled"]);
+  assert.equal(f.row().report,"confirmed");
+});
+test("identity mismatch and model failure never pass as successful route",async t=>{
+  const f=fixture(t);await f.run(message("/network test"));
+  f.spoof(SCOUT);await f.tick();f.spoof(null);
+  await f.tick(time+60000,async()=>{throw Error("provider down")});
+  assert.deepEqual(f.row().tasks.slice(0,2).map(t=>t.state),["failed","failed"]);
+  assert.equal(f.posts.length,1);
+});
+test("expired running claim settles as unknown without new send; cancellation scrubs payload",async t=>{
+  const f=fixture(t);await f.run(message("/network test"));
+  const job=f.row();
+  Object.assign(job.tasks[0],{state:"running",lease:time+120000,attempts:1});
+  f.sql.prepare("UPDATE everyday_items SET content=?").run(JSON.stringify(job));
+  await f.tick(time+60000);assert.equal(f.row().tasks[0].state,"running");
+  await f.tick(time+121000);assert.equal(f.row().tasks[0].state,"unknown");
+  assert.equal(f.posts.length,1);
+  await f.run(message("/network stop",{from:human(11),message_id:8,date:(time+122000)/1000}),time+122000);
+  assert.ok(f.row().finished);
+  assert.equal(f.row().tasks[0].state,"unknown");
+  assert.ok(f.row().tasks.slice(1).every(t=>t.state==="cancelled"&&!t.question));
+  await maintainNetwork(f.db,cfg,time+8*86400000);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+test("owner change during model computation suppresses send",async t=>{
+  const f=fixture(t);await f.run(message("/network test"));
+  await f.tick(time,async()=>{f.changeOwner(42);return "result"});
+  assert.equal(f.posts.length,1);
+  assert.equal(f.row().tasks[0].state,"failed");
+});

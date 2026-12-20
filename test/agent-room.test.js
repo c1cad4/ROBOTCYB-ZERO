@@ -584,7 +584,7 @@ test("live regression: latency metric, deduplicated sending, greeting after unre
 test("inactive candidate readiness is read-only and requires correct membership, routes and reactions",async t=>{
  const f=setup(t),{default:worker}=await import("../src/worker.js");
  const env={...f.env,AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
-   TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on"};
+   TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on",AGENT_ROOM_NETWORK:"on"};
  let bobHook="",badMember=false;const calls=[];
  t.mock.method(globalThis,"fetch",async(address,options)=>{
    const match=/^https:\/\/api\.telegram\.org\/bot(101|102|103):fixture\/(\w+)$/u.exec(String(address));

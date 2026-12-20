@@ -82,6 +82,13 @@ export async function acceptanceReport(env,now){
       const news=await newsDeliveryStatus(env.AGENT_ROOM_DB,room.chat);
       lines.push("Новости · "+news.mode+" · следующий слот "+stamp(news.next),"Последний обычный слот: "+display(news.daily),"Воскресный слот: "+display(news.sunday));
     }catch{lines.push("Состояние новостей недоступно.");}
+    if(env.AGENT_ROOM_NETWORK==="on"){
+      try{
+        const {networkStatus}=await import("./agent-network.js");
+        const n=await networkStatus(env,room);
+        lines.push(n?"Внутренняя сеть · "+n.confirmed+" из "+n.total+" · итог "+n.report:"Внутренняя сеть · нет запусков");
+      }catch{lines.push("Внутренняя сеть · состояние недоступно");}
+    }
     lines.push("Реакции в пилоте · "+(env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off"?"разрешены настройкой":"выключены"));
   }
   lines.push("","Котировки · свежесть последнего сохранённого снимка");

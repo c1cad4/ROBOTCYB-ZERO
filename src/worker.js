@@ -1,3 +1,4 @@
+import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
 import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
@@ -1366,7 +1367,7 @@ export default {
         return new Response(null,{status:404});
       try{
         const room=agentRoomConfig(env);
-        if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+        if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
         const [_tables,...bots]=await Promise.all([
           Promise.all([
@@ -1451,7 +1452,12 @@ export default {
           track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
           if(now%300000<60000)
             track("agent_room_news",deliverSocial(env.AGENT_ROOM_DB,Date.now(),scopedRoomApi(api,room),[String(room.owner)],undefined,undefined,room));
-          if(now%3600000<60000)track("agent_room_retention",maintainAgentRoom(env.AGENT_ROOM_DB,room,now));
+          if(networkEnabled(env)&&env.SCOUT_BOT_TOKEN&&env.BOB_PILOT_TOKEN)
+            track("agent_network",networkTick(env,{robotcyb_bot:api,robotcyb_scout_bot:telegram(env.SCOUT_BOT_TOKEN),robotcyb_bob_bot:telegram(env.BOB_PILOT_TOKEN)},Date.now()));
+          if(now%3600000<60000){
+            track("agent_room_retention",maintainAgentRoom(env.AGENT_ROOM_DB,room,now));
+            if(networkEnabled(env))track("agent_network_retention",maintainNetwork(env.AGENT_ROOM_DB,room,now));
+          }
         }
       }
       track("agents",deliverAgents(env.DB,now,api,access));
