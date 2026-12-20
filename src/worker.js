@@ -230,10 +230,11 @@ function telegram(token) {
 }
 
 function makeView(api, chatId, messageId) {
-  return (text, rows = []) => api(messageId ? "editMessageText" : "sendMessage", {
+  return (text, rows = [], {disablePreview=false}={}) => api(messageId ? "editMessageText" : "sendMessage", {
     chat_id: chatId,
     ...(messageId ? { message_id: messageId } : {}),
     text,
+    ...(disablePreview?{link_preview_options:{is_disabled:true}}:{}),
     reply_markup: { inline_keyboard: rows },
   });
 }
@@ -828,7 +829,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const subscription = await subscriptionReply(source, message.reply_to_message?.text ?? "", env, message.from.id);
     if (subscription !== null) return render(subscription);
     const market = await marketReply(source, env);
-    if (market !== null) return render(market);
+    if (market !== null) return render(market,[],{disablePreview:true});
     const post = await publicPostReply(source, env);
     if (post !== null) return render(post);
   }
@@ -1368,6 +1369,10 @@ export default {
       try{
         const room=agentRoomConfig(env);
         if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+        if(env.AGENT_ROOM_MARKET_REQUIRED==="on"){
+          if(!env.MARKET_DB||env.MARKET_DB===env.DB||env.MARKET_DB===env.AGENT_ROOM_DB)return new Response(null,{status:503});
+          await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
+        }
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
         const [_tables,...bots]=await Promise.all([
           Promise.all([

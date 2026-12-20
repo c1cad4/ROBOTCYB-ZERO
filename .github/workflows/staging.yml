@@ -6,6 +6,10 @@ on:
         description: ID of the isolated Agent Room D1
         required: true
         type: string
+      market_db:
+        description: ID of the isolated public quote cache D1
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -34,6 +38,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           STAGING_D1_ID: ${{ secrets.STAGING_D1_ID }}
           AGENT_ROOM_D1_ID: ${{ inputs.room_db }}
+          MARKET_D1_ID: ${{ inputs.market_db }}
         shell: bash
         run: |
           set -euo pipefail
@@ -47,10 +52,12 @@ jobs:
           const database=process.env.AGENT_ROOM_D1_ID;
           const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
           const base=process.env.STAGING_D1_ID;
+          const market=process.env.MARKET_D1_ID?.trim();
           const fingerprint=x=>createHash('sha256').update(x).digest('hex');
           if(!uuid(base)||!uuid(database)||database===base||
             fingerprint(base)!=='0e698500cc4ac07218b2b094dcc08664c6fdfc908ffbd3ce1396615f273194c2'||
             fingerprint(database)!=='2ad876e283ed4af87cbd3ab271e8900935e0b40b8e4863070d4eb5889e6d66cf')throw Error('Database identity not verified');
+          if(market&&(!uuid(market)||market===base||market===database||fingerprint(market)!=='5303ef566639fa75b4eb85c1990e97f05607313411950b26aadd119ac30aff2c'))throw Error('Market database identity not verified');
           const key=randomBytes(32).toString('hex');
           console.log('::add-mask::'+key);
           const dir=process.env.PRIVATE_RELEASE_DIR;
@@ -60,11 +67,12 @@ jobs:
           }));
           fs.writeFileSync('wrangler.agent-room.release.toml',
             'name = "robotcyb-zero-staging"\nmain = "src/worker.js"\ncompatibility_date = "2026-12-10"\nkeep_vars = true\n'+
-            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\nAGENT_ROOM_REACTIONS = "on"\nAGENT_ROOM_NETWORK = "on"\n'+
+            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\nAGENT_ROOM_REACTIONS = "on"\nAGENT_ROOM_NETWORK = "on"\nAGENT_ROOM_MARKET_REQUIRED = "'+(market?'on':'off')+'"\n'+
             '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n'+
             '\n[ai]\nbinding = "AI"\n'+
             '\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "robotcyb-zero-staging"\ndatabase_id = "'+base+'"\n'+
-            '\n[[d1_databases]]\nbinding = "AGENT_ROOM_DB"\ndatabase_name = "robotcyb-agent-room"\ndatabase_id = "'+database+'"\n');
+            '\n[[d1_databases]]\nbinding = "AGENT_ROOM_DB"\ndatabase_name = "robotcyb-agent-room"\ndatabase_id = "'+database+'"\n'+
+            (market?'\n[[d1_databases]]\nbinding = "MARKET_DB"\ndatabase_name = "robotcyb-market-staging"\ndatabase_id = "'+market+'"\n':''));
           JS
           cfg=wrangler.agent-room.release.toml
           if ! NO_COLOR=1 npx --yes wrangler@4.176.0 versions upload --keep-vars --config "$cfg" --secrets-file "$dir/secrets.json" >"$dir/upload.log" 2>&1; then

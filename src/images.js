@@ -248,6 +248,7 @@ function receiptResult(result) {
   const amount=totals.length===1&&/^(?:итого?|к оплате|всего)[:\s]+(\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:\.|л(?:ь|я|ей))?|RUB)[.]?$/iu.exec(totals[0]);
   const total=amount?parsePurchase("товар за "+amount[1].replace(/[ \u00a0\u202f]/gu,"")):null;
   if(candidate&&total&&parsePurchase(candidate)?.total===total.total) return {text,candidate};
+  if(total&&!candidates.length) return [text,"Итог распознан. Отдельная покупка не выделена; проверь позиции по оригиналу. Ничего не сохранил."].filter(Boolean).join("\n\n");
   return [text,"Не подтвердил однозначную сумму покупки в рублях. Ничего не сохранил. Пришли более чёткое фото чека или напиши товар и сумму вручную."].filter(Boolean).join("\n\n");
 }
 
@@ -331,6 +332,7 @@ export async function handleImages(message, env, api, render, ru, offerPurchase)
         return true;
       }
       if (typeof result === "string") await render(result);
+      else if (/(?:не\s+(?:сохраняй|записывай|вноси)|без\s+(?:сохранения|записи|уч[её]та)|(?:do not|don.t)\s+(?:save|record))/iu.test(instruction)) await render([result.text,"Ничего не сохранил."].filter(Boolean).join("\n\n"));
       else if (!await offerPurchase(result.candidate, result.text)) await render(result.text || "Проверь сумму и продиктуй покупку отдельно.");
     } catch (error) {
       console.warn("image_inspection_failed", { stage: error?.stage ?? "vision", code: Number.isSafeInteger(error?.code) ? error.code : undefined });

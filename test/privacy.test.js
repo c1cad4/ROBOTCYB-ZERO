@@ -3556,3 +3556,28 @@ test("weekly fiction never republishes model prices, old commands or invented pr
   assert.doesNotMatch(sent.text,/200000|BTC|\/admin|abc123|старый секрет/u);
   assert.equal((await f.store.read(11)).weeklyReceipt.messageId,501);
 });
+
+
+test("receipt recognition separates confirmed total from expense drafts and obeys no-save",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/r.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async()=>({response:"Овёс 2 кг 60,00 руб.\nПшеница 3 кг 120,00 руб.\nИТОГО 180,00 ₽"})};
+  const multi=(await f.sendMessage(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"}))[0].body;
+  assert.match(multi.text,/Итог распознан/);
+  assert.doesNotMatch(multi.text,/Не подтвердил однозначную/);
+  assert.equal(Boolean(multi.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data)),false);
+  f.env.AI.run=async()=>({response:"ИТОГО 180 ₽\nПОКУПКА: овёс за 180"});
+  const noSave=(await f.sendMessage(11,"",{photo:[{file_id:"receipt2"}],caption:"Разбери чек, не сохраняй в учёт"}))[0].body;
+  assert.match(noSave.text,/Ничего не сохранил/);
+  assert.equal(Boolean(noSave.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data)),false);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Покупка'").get().n,0);
+});
+
+
+test("market report suppresses uncontrolled link previews",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:429}));
+  const [reply]=await f.sendMessage(11,"Покажи наши токены");
+  assert.equal(reply.body.link_preview_options?.is_disabled,true);
+});

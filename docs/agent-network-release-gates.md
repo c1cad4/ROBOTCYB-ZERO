@@ -56,3 +56,45 @@ It preserves the preflight, OCR, Sunday-story and BOB cursor fixes from this
 candidate. The synthetic six-direction test verifies real outgoing bot
 identities separately from Telegram-native incoming bot-to-bot delivery.
 See pilot/agent-room/README.md for the activation and rollback contract.
+
+## Live acceptance, 20 December 2026 (Asia/Vladivostok UTC+10)
+
+The candidate `6ca2b6b8-10a0-4399-a229-09644417a9d0` was verified by
+[staging run 50623991843](https://github.com/c1cad4/ROBOTCYB-ZERO/actions/runs/50623991843)
+(410 pass, 1 optional OCR fixture skipped; health 200, unsigned webhook 403,
+public preview 404, authenticated preview 204) and activated in staging only.
+Earlier baseline `de8da873` remains available for rollback.
+
+- First live run 958: 3/6 confirmed; 3 unknown before the standalone-send fix.
+  No resend of ambiguous deliveries. Run 963 started at 22:18:32; 6/6 real
+  Telegram outgoing receipts checked in isolated D1:
+  MAIN→SCOUT 63, SCOUT→BOB 48, BOB→MAIN 970, MAIN→BOB 49,
+  BOB→SCOUT 64, SCOUT→MAIN 971. Internal task processing was 346–871 ms;
+  one dispatch per minute. All six messages were visible in the closed room.
+  This proves internal transport and actual bot identity sends, not native
+  Telegram bot-to-bot receipt, independent runtimes, or semantic quality.
+  MAIN refused a harmless method question and SCOUT confused accuracy with
+  error rate; both are real content-quality failures. Keep quality gate open.
+- GUARD received an addressed live command in OBSERVE at 22:11; permissions
+  and Shieldy unchanged. WARN/PROTECT/LOCKDOWN are not cleared.
+- Private Sunday story delivered at 19:00:35, but raw generated content
+  contained unsupported prices and old prompts. Replaced with validated
+  fictional themes and static safe text; next scheduled delivery is still
+  required to verify the corrected content. Group Sunday digest is separate.
+- Live synthetic Cyrillic receipt (two items, expected 180 RUB) was sent
+  at 22:19:36. Acknowledgment 22:19:39, correct item totals and 180 RUB
+  returned at 22:19:52; no saving. Improve correct-total text and no-save
+  handling, then repeat; this is one positive real image, not all OCR cases.
+- Private live dual-market request returned 429-related unavailability for
+  both verified mints, no provider price. The Telegram link preview displayed
+  an uncontrolled snapshot; disable previews for market answers. An empty
+  staging-only D1 `robotcyb-market-staging` with `project_quotes` schema was
+  created within the existing free limit. Explicit staging workflow input
+  validates its identity; no production binding. Scheduled fresh data still
+  depends on actual providers. No fabricated or seeded prices.
+- The second human account, owner-only Council and scheduled group digests,
+  full bot-to-bot native mode, GUARD moderation, full stress tests and
+  72-hour observation remain mandatory release blockers.
+
+Do not infer production readiness from a route delivery receipt or from the
+unit suite. Use explicit environment, candidate, timestamp and receipt evidence.
