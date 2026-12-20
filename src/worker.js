@@ -1144,7 +1144,13 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
 
   const t = /[а-яё]/iu.test(message.text??message.caption??"") || /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
   if (!query && /^\/admin(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text ?? "")) {
-    if (message.forward_origin || message.forward_date || String(user.id) !== env.ROBOTCYB_OWNER_ID) {
+    const acceptance=/^\/admin(?:@robotcyb_bot)?\s+acceptance\s*$/iu.test(message.text);
+    const room=acceptance?agentRoomConfig(env):null;
+    // The verified closed-room creator may see only aggregate pilot acceptance.
+    // Other admin commands continue to require the explicitly configured owner.
+    const roomOwner=acceptance&&room?.owner===user.id&&await verifyAgentRoom(api,room);
+    if (message.forward_origin || message.forward_date || message.sender_chat || message.via_bot ||
+        (String(user.id) !== env.ROBOTCYB_OWNER_ID&&!roomOwner)) {
       return api("sendMessage", { chat_id: user.id, text: "Команда доступна владельцу." });
     }
     if (/^\/admin(?:@robotcyb_bot)?\s+telegram\s*$/iu.test(message.text)) {
@@ -1166,7 +1172,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
       ].join("\n");
       return api("sendMessage",{chat_id:user.id,text,protect_content:true});
     }
-    if (/^\/admin(?:@robotcyb_bot)?\s+acceptance\s*$/iu.test(message.text)) {
+    if (acceptance) {
       const text=await acceptanceReport(env,now).catch(()=>"Диагностика временно недоступна.");
       return api("sendMessage",{chat_id:user.id,text,protect_content:true});
     }
@@ -1360,7 +1366,7 @@ export default {
         return new Response(null,{status:404});
       try{
         const room=agentRoomConfig(env);
-        if(!room)return new Response(null,{status:503});
+        if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
         const [_tables,...bots]=await Promise.all([
           Promise.all([
@@ -1370,9 +1376,11 @@ export default {
           ]),
           ...calls.map(async ([name,token])=>{
             if(!token)throw Error("missing");
-            const [me,hook]=await Promise.all([telegram(token)("getMe",{}),telegram(token)("getWebhookInfo",{})]);
+            const botApi=telegram(token);
+            const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
+              botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
             const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
-            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected;
+            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&member?.user?.id===room.bots[name]&&member.status==="member";
           })
         ]);
         if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});

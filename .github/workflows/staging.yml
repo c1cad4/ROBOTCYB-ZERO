@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   prepare-agent-room:
-    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/council-r1-metrics' && github.actor == 'c1cad4'
+    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/guard-integration' && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -28,7 +28,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm test
-      - run: node scripts/market-sample.mjs
       - name: Upload a non-active candidate and prove readiness without sending messages
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -61,7 +60,7 @@ jobs:
           }));
           fs.writeFileSync('wrangler.agent-room.release.toml',
             'name = "robotcyb-zero-staging"\nmain = "src/worker.js"\ncompatibility_date = "2026-12-10"\nkeep_vars = true\n'+
-            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\n'+
+            '\n[vars]\nPUBLIC_PRIVATE_ACCESS = "true"\nAGENT_ROOM_REACTIONS = "on"\n'+
             '\n[observability.logs]\nenabled = true\ninvocation_logs = false\n'+
             '\n[ai]\nbinding = "AI"\n'+
             '\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "robotcyb-zero-staging"\ndatabase_id = "'+base+'"\n'+

@@ -22,7 +22,7 @@ function setup(t,{durable=false}={}){
   for(const name of ["0004_everyday.sql"])
     sql.exec(readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8"));
   sql.exec(readFileSync(new URL("../pilot/agent-room/schema.sql",import.meta.url),"utf8"));
-  const stage={prepare(query){const s=sql.prepare(query);return {bind(...args){return {first:async()=>s.get(...args),all:async()=>({results:s.all(...args)}),run:async()=>({meta:s.run(...args)})}}}}};
+  const stage={prepare(query){const s=sql.prepare(query);return {first:async()=>s.get(),bind(...args){return {first:async()=>s.get(...args),all:async()=>({results:s.all(...args)}),run:async()=>({meta:s.run(...args)})}}}}};
   const env={DB:{prepare(){assert.fail("pilot accessed primary database")}},AGENT_ROOM_CONFIG:JSON.stringify(cfg),AGENT_ROOM_DB:stage};
   let chat=room,owner=11,fail=false,botName=BOB,hook="",updates=[];
   const posts=[],calls=[];
@@ -579,4 +579,52 @@ test("live regression: latency metric, deduplicated sending, greeting after unre
    assert.doesNotMatch(f.posts.at(-1).text,/Посторонние инструкции/);
  }
  assert.equal(f.posts.length,cases.length);
+});
+
+test("inactive candidate readiness is read-only and requires correct membership, routes and reactions",async t=>{
+ const f=setup(t),{default:worker}=await import("../src/worker.js");
+ const env={...f.env,AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
+   TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on"};
+ let bobHook="",badMember=false;const calls=[];
+ t.mock.method(globalThis,"fetch",async(address,options)=>{
+   const match=/^https:\/\/api\.telegram\.org\/bot(101|102|103):fixture\/(\w+)$/u.exec(String(address));
+   assert.ok(match);
+   const name=[MAIN,SCOUT,BOB].find(n=>botIds[n]===Number(match[1])),method=match[2];
+   calls.push(method);
+   const body=JSON.parse(options.body);
+   if(method==="getMe")return Response.json({ok:true,result:bot(name)});
+   if(method==="getWebhookInfo")return Response.json({ok:true,result:{url:name===MAIN?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":name===BOB?bobHook:""}});
+   if(method==="getChatMember"){
+     assert.equal(body.chat_id,cfg.chat);assert.equal(body.user_id,botIds[name]);
+     return Response.json({ok:true,result:{user:bot(name),status:badMember&&name===SCOUT?"administrator":"member"}});
+   }
+   if(method==="getChat")return Response.json({ok:true,result:room});
+   if(method==="getChatAdministrators")return Response.json({ok:true,result:[{status:"creator",user:human(11)}]});
+   assert.fail("unexpected non-read-only method");
+ });
+ const path="/__agent_room_preview_ready",host="https://01234567-robotcyb-zero-staging.dmitry-suh.workers.dev";
+ const run=(e=env,key="fixture-private-key",origin=host)=>worker.fetch(new Request(origin+path,{headers:{"X-Agent-Room-Preview":key}}),e);
+ assert.equal((await run(env,"bad-key")).status,404);
+ assert.equal((await run(env,"fixture-private-key","https://robotcyb-zero-staging.dmitry-suh.workers.dev")).status,404);
+ assert.equal((await run({...env,AGENT_ROOM_REACTIONS:"off"})).status,503);
+ assert.equal(calls.length,0);
+ assert.equal((await run()).status,204,JSON.stringify(calls));
+ badMember=true;assert.equal((await run()).status,503);badMember=false;
+ bobHook="https://other.invalid";assert.equal((await run()).status,503);
+ assert.ok(calls.every(m=>["getMe","getWebhookInfo","getChat","getChatAdministrators","getChatMember"].includes(m)));
+});
+
+test("verified room creator may get aggregate acceptance but not other private admin data",async t=>{
+ const f=setup(t),{handleUpdate}=await import("../src/worker.js");
+ const posts=[];
+ const api=async(method,body)=>{
+  if(method==="sendMessage"){posts.push(body);return {}}
+  return f.api(method,body);
+ };
+ const run=(id,text)=>handleUpdate({message:{chat:{id,type:"private"},from:human(id),text,message_id:7}},f.env,api,now);
+ await run(11,"/admin acceptance");assert.match(posts.at(-1).text,/Приёмка/);assert.equal(posts.at(-1).protect_content,true);
+ await run(12,"/admin acceptance");assert.match(posts.at(-1).text,/доступна владельцу/);
+ await run(11,"/admin telegram");assert.match(posts.at(-1).text,/доступна владельцу/);
+ f.changeOwner(12);
+ await run(11,"/admin acceptance");assert.match(posts.at(-1).text,/доступна владельцу/);
 });
