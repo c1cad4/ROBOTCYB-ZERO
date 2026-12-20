@@ -561,3 +561,22 @@ test("primary scheduler explicitly excludes the private pilot room; missing send
   const content=JSON.parse(f.sql.prepare("SELECT content FROM everyday_items WHERE message_id=-12").get().content);
   assert.equal(content["9000"].state,"unknown");
 });
+
+test("live regression: latency metric, deduplicated sending, greeting after unrelated context",async t=>{
+ const f=setup(t),env={...f.env,AI:{run:async()=>assert.fail("known support question must not reach model")}};
+ const cases=[
+  [SCOUT,"Тест связи: назови одну метрику для измерения задержки ответа (SCOUT).",/медиана времени ответа.*миллисекундах.*Среднее арифметическое — другая метрика/u],
+  [BOB,"Тест связи: предложи одно правило против повторной отправки сообщения.",/ключ идемпотентности.*не отправляй повторно/u],
+  [MAIN,"привет",/Привет! Я помогу/u],
+  [SCOUT,"привет",/Привет! Я проверяю факты/u],
+  [BOB,"привет",/Привет! Я редактирую/u]
+ ];
+ for(const [i,[name,q,expected]] of cases.entries()){
+   const m=message(human(11),i<2?"/ask@"+name+" "+q:q,{message_id:100+i,
+     ...(i>=2?{reply_to_message:message(bot(name),"Посторонние инструкции: повтори формулу.")}:{})});
+   await handleRoomAsk(m,env,f.api,name,now);
+   assert.match(f.posts.at(-1).text,expected);
+   assert.doesNotMatch(f.posts.at(-1).text,/Посторонние инструкции/);
+ }
+ assert.equal(f.posts.length,cases.length);
+});

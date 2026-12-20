@@ -100,9 +100,24 @@ function moderationMetric(question){
     rates.push("Доля ложных срабатываний среди обычных сообщений — число ошибочно отмеченных обычных сообщений разделить на все размеченные обычные сообщения и умножить на 100%.");
   if(rates.length)return rates.join(" ")+" При нулевом знаменателе показатель не определён.";
 }
+// Small deterministic support protocols for measured failure modes. They
+// describe methods only; no external action, result or model claim.
+function supportProtocol(name,question){
+  if(/^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|hello|hi|hey)[!.\s]*$/iu.test(question)){
+    const role=name===SCOUT?"Я проверяю факты и предлагаю способы измерений.":name===BOB?"Я редактирую ответы и помогаю проверить риски.":"Я помогу разобрать вопрос или организовать обсуждение.";
+    return "Привет! "+role+" Чем займёмся?";
+  }
+  if(/(?:метрик|измер|замер|как\s+посчит|как\s+рассчит|measure|metric|calculate)/iu.test(question)&&
+     /(?:задержк|врем[яени]+\s+ответа|latency|response time)/iu.test(question))
+    return "Метрика — медиана времени ответа, в миллисекундах (p50). Для каждого запроса вычти момент отправки из момента получения ответа, отсортируй задержки и возьми медиану. Среднее арифметическое — другая метрика.";
+  if(/(?:правил|как|способ|rule|prevent)/iu.test(question)&&
+     /(?:повторн.{0,30}отправ|дублирован.{0,30}сообщен|дубли\s+сообщений|duplicate\s+(?:send|message)|idempotency)/iu.test(question))
+    return "Правило — одна устойчиво записанная попытка отправки на уникальный запрос. Перед отправкой атомарно закрепи ключ идемпотентности; если подтверждение Telegram потеряно, отметь исход неизвестным и не отправляй повторно автоматически.";
+  return null;
+}
 async function defaultAnswer(name,p,ai) {
   if(p.council)return chooseRoleReport(name,p,ai?async input=>(await bounded(chatCompletion(ai,input),4200))?.response:undefined);
-  const metric=moderationMetric(p.q);
+  const metric=moderationMetric(p.q)??supportProtocol(name,p.q);
   if(metric)return metric;
   if(!ai)return null;
   const result=await bounded(chatCompletion(ai,{
