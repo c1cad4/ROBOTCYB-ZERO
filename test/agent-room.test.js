@@ -414,3 +414,18 @@ test("ordinary room member cannot start a council or read another owner's memory
   assert.equal(modelInputs.length,0);
   assert.equal(f.posts.length,1);
 });
+test("GUARD live questions use the correct labelled denominator despite Telegram slash filtering",async t=>{
+  const f=setup(t);
+  for(const [name,q,expected] of [
+    [SCOUT,"Как измерить долю обнаруженного спама в тесте GUARD?",/на все размеченные спам-сообщения, включая пропущенные/],
+    [BOB,"Как посчитать долю ложных срабатываний GUARD на обычных сообщениях?",/на все размеченные обычные сообщения/]
+  ]){
+    const req=message(human(12),"/ask@"+name+" "+q);
+    await handleRoomAsk(req,f.env,f.api,name,now);
+    const reply=f.posts.at(-1).text;
+    assert.match(reply,expected);
+    assert.match(reply,/нулевом знаменателе/);
+    assert.doesNotMatch(reply,/[@/]/);
+  }
+  assert.equal(f.posts.length,2);
+});
