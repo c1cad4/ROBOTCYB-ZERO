@@ -17,3 +17,15 @@ This Worker is separate from the Telegram assistant. Use a dedicated test bot, D
 
 ## Optional closed observation transport
 Instead of a webhook, use GUARD_TRANSPORT=poll, GUARD_MODE=observe, GUARD_CHATS set to the one private numeric pilot room ID and a dedicated GUARD_TOKEN secret. Apply the complete schema including guard_poll. Add the minute trigger alongside the daily cleanup only when authorized. Never run two consumers for the same bot. The poll checks identity, empty webhook, exact private room title and ordinary membership. It blocks HTTP ingress and never sends. Only updates visible under Telegram privacy rules are processed. Check SELECT state,updated_at FROM guard_poll and aggregated event counts. Disable the minute trigger to stop observation.
+
+## Observation acceptance
+Run `node --test test/guard.test.js test/agent-room.test.js` on Node 24.
+The council fixture feeds simulated Telegram deliveries to a separate GUARD
+database. Real visibility still depends on Telegram permissions. No moderation
+decision can be inferred from an event that never reached GUARD.
+
+A flood is more than seven human messages or edits from one account within
+ten seconds in one room. Polls use Telegram timestamps, not the batch arrival
+time. Ten joins in one service message or ten join events in a minute start
+temporary link review. Link mismatches and promotions are review signals only.
+Destination checks parse hosts locally. They never open user-supplied links.

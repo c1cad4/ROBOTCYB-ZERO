@@ -429,3 +429,35 @@ test("GUARD live questions use the correct labelled denominator despite Telegram
   }
   assert.equal(f.posts.length,2);
 });
+test("GUARD observes a complete three-agent moderation council with duplicates and SQLite restart",async t=>{
+  const f=setup(t,{durable:true});
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const {processUpdate}=await import("../guard/worker.js");
+  const db=new DatabaseSync(":memory:");t.after(()=>db.close());
+  db.exec(readFileSync(new URL("../guard/schema.sql",import.meta.url),"utf8"));
+  const guard={GUARD_MODE:"observe",GUARD_CHATS:String(room.id),GUARD_TRUSTED_IDS:Object.values(botIds).join(","),
+    GUARD_DB:{prepare(sql){const stmt=db.prepare(sql);return {bind(...v){return {first:()=>stmt.get(...v),run:async()=>({meta:stmt.run(...v)})}}}}}};
+  const run=m=>sharedChat({message:m},f.env,f.api,[],now,f.api);
+  const request=message(human(11),"/council@robotcyb_bot вопрос Как проверить антиспам GUARD?",{message_id:11});
+  await Promise.all([run(request),run(request)]);
+  const [toScout,toBob]=f.posts.map((x,i)=>message(bot(i===0?MAIN:SCOUT),x.text,{message_id:501+i}));
+  await handleRoomAsk(toScout,f.env,f.api,SCOUT,now);
+  const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:toScout});
+  f.restart();
+  const onBob=(p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now);
+  const bob=()=>handleRoomAsk(toBob,f.env,f.api,BOB,now,undefined,cfg,onBob);
+  await Promise.all([run(scoutReply),run(scoutReply),bob(),bob()]);
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[4].text,/Роли: 2 из 2/);
+  assert.match(f.posts[4].text,/среди всех спам-сообщений/);
+  assert.match(f.posts[4].text,/среди всех обычных/);
+  const send=()=>assert.fail("observer tried to call Telegram");
+  for(const entry of [request,toScout,toBob,scoutReply,message(bot(BOB),f.posts[3].text,{message_id:504}),message(bot(MAIN),f.posts[4].text,{message_id:505})]){
+    const update={update_id:entry.message_id,message:entry};
+    assert.equal(await processUpdate(update,guard,send,now),entry.from.is_bot?"trusted-agent":"ok");
+    assert.equal(await processUpdate(update,guard,send,now),"duplicate");
+  }
+  assert.equal(db.prepare("SELECT count(*) n FROM events").get().n,6);
+  assert.equal(db.prepare("SELECT count(*) n FROM events WHERE result='trusted-agent'").get().n,5);
+});

@@ -128,3 +128,81 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  assert.equal(f.db.prepare("select count(*) n from events").get().n,0);
  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
 });
+
+test("GUARD distinguishes safe labels and concealed destinations in edited captions with emoji",async t=>{
+ const f=setup(t,"observe");
+ const label="https://robotcyb.ai",caption="🛡️ "+label;
+ for(const [index,url,expected] of [
+   [1,"https://other.invalid/login","link-mismatch"],
+   [2,"https://www.robotcyb.ai/news","ok"],
+   [3,"https://robotcyb.ai.other.invalid","link-mismatch"],
+   [4,"https://robotcyb.ai@other.invalid","link-mismatch"]
+ ]){
+   const m=msg(index).message;
+   m.caption=caption;m.caption_entities=[{type:"text_link",offset:caption.indexOf(label),length:label.length,url}];
+   assert.equal(await f.send({update_id:index,edited_message:m}),expected);
+ }
+ assert.equal(f.calls.length,0);
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/https|invalid/);
+});
+test("GUARD flags suspicious promotions and protects legitimate safety warnings",async t=>{
+ const f=setup(t,"observe");
+ const cases=[
+  ["Никогда не отправляй код из смс","ok"],
+  ["Never send your private key","ok"],
+  ["Пришли код входа","phishing-review"],
+  ["Введи фразу восстановления","phishing-review"],
+  ["Claim your airdrop https://example.invalid","scam-review"],
+  ["Получи приз","ok"],
+  ["Обновление https://example.org","ok"]
+ ];
+ for(const [i,[text,result]] of cases.entries())assert.equal(await f.send(msg(i+1,text)),result);
+ assert.equal(f.calls.length,0);
+});
+test("One batch of ten joins enables review without a CAPTCHA storm",async t=>{
+ const f=setup(t),u=join();
+ u.message.new_chat_members=Array.from({length:10},(_,i)=>({id:i+10}));
+ assert.equal(await f.send(u),"raid");
+ assert.equal(f.calls.length,0);
+ assert.equal(await f.send(msg(2,"https://example.org")),"link-review");
+ assert.equal(await f.send(msg(3,"https://example.org"),1600000),"ok");
+});
+test("Forwarded CAPTCHA and forged bot identity do not consume an attempt",async t=>{
+ const f=setup(t);await f.send(join());
+ const {nonce,answer}=f.db.prepare("select * from challenges").get();
+ for(const [i,extra] of [{forward_origin:{}},{from:{id:99}},{via_bot:{id:1}},{message_id:0}].entries()){
+   const u=click(i+2,nonce,answer);Object.assign(u.callback_query.message,extra);
+   assert.equal(await f.send(u),"invalid-click");
+ }
+ assert.equal(f.db.prepare("select tries from challenges").get().tries,3);
+ assert.equal(await f.send(click(7,nonce,answer)),"verified");
+});
+test("GUARD receives mixed deliveries for RobotCYB, SCOUT, BOB and two people without sending",async t=>{
+ const f=setup(t,"observe"),me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+ const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1",GUARD_TRUSTED_IDS:"60,61,62,50",GUARD_USERNAME:me.username};
+ const updates=[];
+ const add=(uid,time,text,edit=false)=>{
+   const m=msg(updates.length+1,text,uid).message;
+   m.from.is_bot=uid>=50;m.date=edit?1:time;if(edit)m.edit_date=time;
+   updates.push({update_id:updates.length+1,[edit?"edited_message":"message"]:m});
+ };
+ for(let i=0;i<8;i++)add(2,1000+i*7,"обычный вопрос");
+ for(const uid of [60,61,62])add(uid,1050,"ответ");
+ for(let i=0;i<8;i++)add(3,1051+i,"реплика",i%2===1);
+ add(2,1059,"/guard@robotcyb_guard_bot");add(3,1200,"future");
+ let cursor=0;
+ const api=async(method,b)=>{
+   if(method==="getMe")return me;
+   if(method==="getChat")return {id:-1,type:"group",title:"robotcyb agent"};
+   if(method==="getChatMember")return {user:me,status:"member"};
+   if(method==="getWebhookInfo")return {url:""};
+   assert.equal(method,"getUpdates");
+   assert.equal(b.offset,cursor);cursor+=20;
+   return updates.filter(u=>u.update_id>=b.offset).slice(0,20);
+ };
+ await observePoll(cfg,api,1060000);cursor=21;await observePoll(cfg,api,1120000);
+ const tally=Object.fromEntries(f.db.prepare("select result,count(*) as n from events group by result").all().map(row=>[row.result,row.n]));
+ assert.deepEqual(tally,{ok:15,"trusted-agent":3,flood:1,"observe-command":1});
+ assert.equal(f.db.prepare("select actor from events where result='flood'").get().actor,3);
+ assert.equal(f.calls.length,0);
+});

@@ -3,13 +3,40 @@ const id=x=>Number.isSafeInteger(x)&&x>0;
 const bind=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const changed=async stmt=>(await stmt.run()).meta.changes>0;
 const command=/^\/(guard|lockdown|unlock|stats|report|appeal)(?:@([a-z0-9_]+))?(?:\s|$)/i;
+// Compare displayed and actual destinations locally. Never fetch user URLs.
+function host(value){
+  if(typeof value!=="string"||!value||/\s/u.test(value))return "";
+  try{
+    const url=new URL(/^[a-z][\w+.-]*:\/\//i.test(value)?value:"https://"+value);
+    const h=url.hostname.toLowerCase().replace(/^www\./,"").replace(/\.$/,"");
+    return /^https?:$/.test(url.protocol)&&h.includes(".")?h:"";
+  }catch{return ""}
+}
+function suspiciousDestination(text,entities){
+  for(const e of entities){
+    if(e.type!=="text_link"||!Number.isInteger(e.offset)||!Number.isInteger(e.length)||
+       e.offset<0||e.length<1||e.offset+e.length>text.length)continue;
+    // Telegram offsets are UTF-16 code units. Slice before normalizing.
+    const label=text.slice(e.offset,e.offset+e.length).trim();
+    const shown=host(label),actual=host(e.url);
+    if(shown&&actual&&shown!==actual)return true;
+  }
+  return false;
+}
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
-  if(m.from.is_bot)return trusted?(count>12?"agent-loop":"trusted-agent"):"unknown-agent";
-  const s=(m.text||m.caption||"").normalize("NFKC").replace(/[\u200b-\u200f\ufeff]/g,"");
+  if(m.from.is_bot&&!trusted)return "unknown-agent";
+  const text=m.text||m.caption||"";
+  const entities=m.text?m.entities||[]:m.caption_entities||[];
+  const s=text.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\s+/gu," ").trim();
+  if(suspiciousDestination(text,entities))return "link-mismatch";
+  if(m.from.is_bot)return count>12?"agent-loop":"trusted-agent";
   if(count>7)return "flood";
-  if(/(?:введи|отправь|пришли|send|enter).{0,35}(?:seed phrase|сид.?фраз|код из (?:смс|телеграм)|private key)/iu.test(s))return "phishing-review";
-  const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||[...(m.entities||[]),...(m.caption_entities||[])].some(e=>["url","text_link"].includes(e.type));
+  const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
+  const warnings=/(?:не|никогда не)\s+(?:вводите|вводи|присылай|отправляй|отправьте|передавай)|\b(?:never|do not|don't)\s+(?:send|enter|share)\b/iu;
+  const request=/(?:введи|отправь|пришли|сообщи|укажи|send|enter|share).{0,55}(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
+  if(request.test(s)&&(link||!warnings.test(s)))return "phishing-review";
+  if(link&&/(?:получи(?:те)? приз|удвоим вклад|гарантированн.{0,5} прибыль|claim your airdrop|verify your wallet)/iu.test(s))return "scam-review";
   if(link&&locked&&!verified)return "link-review";
   return "ok";
 }
@@ -26,13 +53,13 @@ export async function processUpdate(u,env,api,now=Date.now()){
   const active=env.GUARD_MODE==="challenge";
   const trusted=uid=>String(env.GUARD_TRUSTED_IDS||"").split(",").includes(String(uid));
   const say=(text,extra={})=>api("sendMessage",{chat_id:chat,...(m.is_topic_message?{message_thread_id:m.message_thread_id}:{}),text,...extra});
-  const count=async (type,ms,uid=null)=>(await q("SELECT count(*) n FROM events WHERE chat=? AND kind=? AND at>? AND (? IS NULL OR actor=?)",chat,type,now-ms,uid,uid).first()).n;
+  const count=async (type,ms,uid=null)=>(await q("SELECT count(*) n FROM events WHERE chat=? AND kind=? AND at>? AND at<=? AND (? IS NULL OR actor=?)",chat,type,now-ms,now,uid,uid).first()).n;
   const verified=async uid=>!!await q("SELECT 1 FROM challenges WHERE chat=? AND actor=? AND verified_until>?",chat,uid,now).first();
   const lock=until=>q("INSERT INTO rooms VALUES(?,?) ON CONFLICT(chat) DO UPDATE SET locked_until=excluded.locked_until",chat,until).run();
   async function handle(){
     if(callback){
       const parts=/^g:([a-f0-9]{32}):([1-9])$/.exec(callback.data||"");
-      if(!active||!parts||actor.is_bot||String(m.from?.id)!==env.GUARD_TOKEN.split(":")[0])return "invalid-click";
+      if(!active||!parts||actor.is_bot||!id(m.message_id)||m.forward_origin||m.forward_date||m.via_bot||String(m.from?.id)!==env.GUARD_TOKEN.split(":")[0])return "invalid-click";
       const [,nonce,digit]=parts;
       const row=await q("UPDATE challenges SET tries=tries-1,verified_until=CASE WHEN answer=? THEN ? ELSE 0 END WHERE chat=? AND actor=? AND nonce=? AND expires>? AND tries>0 AND verified_until=0 RETURNING verified_until,tries",+digit,now+7*1440*minute,chat,user,nonce,now).first();
       const ok=row?.verified_until>now;
@@ -41,7 +68,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       return ok?"verified":row?"wrong":"invalid-click";
     }
     if(kind==="join"){
-      const raid=await count("join",minute)>=10;
+      const raid=m.new_chat_members.length>=10||await count("join",minute)>=10;
       if(raid)await lock(now+10*minute);
       let result=raid?"raid":"join";
       for(const member of m.new_chat_members){
@@ -56,7 +83,8 @@ export async function processUpdate(u,env,api,now=Date.now()){
       }
       return result;
     }
-    const n=await count(kind,10000,user);
+    // Edits and new messages share one window. Exclude later events.
+    const n=(await q("SELECT count(*) n FROM events WHERE chat=? AND actor=? AND kind IN ('message','edit') AND at>? AND at<=?",chat,user,now-10000,now).first()).n;
     const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.via_bot&&command.exec(m.text||"");
     if(cmd&&(!cmd[2]||cmd[2].toLowerCase()===env.GUARD_USERNAME)){
       if(n>7)return "flood";
@@ -67,7 +95,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       if(role?.user?.id!==user||!(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members))return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
       const room=await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first();
-      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','unknown-agent','link-review','agent-loop','raid','report','appeal')",chat,now-1440*minute).first();
+      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal')",chat,now-1440*minute).first();
       await say("🛡 GUARD · Проверка входа. Усиленный анализ ссылок: "+(room?.locked_until>now?"вкл":"выкл")+". Сигналов за сутки: "+stats.n+". Автоблокировки отключены.");
       return op;
     }
@@ -114,8 +142,11 @@ export async function observePoll(env,api,now){
     for(const update of updates){
       if(!Number.isSafeInteger(update.update_id)||update.update_id<cursor)continue;
       const m=update.message||update.edited_message;
-      if(m?.chat?.id===chat&&Number.isSafeInteger(m.date)&&Math.abs(now-(m.edit_date||m.date)*1000)<=300000){
-        const result=await processUpdate(update,env,async()=>{throw Error("observer cannot send")},now);
+      const timestamp=update.edited_message?m.edit_date:m?.date;
+      // Do not collapse a minute of legitimate traffic into a ten-second burst.
+      const at=timestamp*1000;
+      if(m?.chat?.id===chat&&id(timestamp)&&at<=now+15000&&now-at<=300000){
+        const result=await processUpdate(update,env,async()=>{throw Error("observer cannot send")},at);
         if(!["ignored","duplicate"].includes(result))processed++;
       }
       cursor=update.update_id+1;
