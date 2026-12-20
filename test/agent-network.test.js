@@ -154,3 +154,13 @@ test("Telegram explicit rejection is distinguished from lost receipt; no reply t
   await f.tick(time+60000);
   assert.equal(f.posts.filter(p=>p.name===SCOUT).length,1);
 });
+test("safe role answers preserve arithmetic and strip command-like text; task metadata is correlated",async t=>{
+  const f=fixture(t);await f.run(message("/network test"));
+  await f.tick(time,async()=>"Доля = ошибки / все примеры * 100. /ask@robotcyb_bot https://example.invalid/");
+  const text=f.posts.at(-1).b.text;
+  assert.match(text,/ошибки ÷ все примеры/);
+  assert.doesNotMatch(text,/\/ask|example.invalid|@robotcyb_bot/);
+  const task=f.row().tasks[0];
+  assert.equal(task.task_id,"7:0");assert.equal(task.correlation_id,"7");
+  assert.equal(task.started_at,time);assert.ok(task.finished_at>=time&&task.elapsed_ms>=0);
+});
