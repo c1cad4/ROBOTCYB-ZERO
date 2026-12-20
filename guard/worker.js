@@ -81,15 +81,27 @@ export async function processUpdate(u,env,api,now=Date.now()){
 export async function purge(db,now){
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
-function telegram(token){
+const observerMethods = new Set(["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"]);
+export function telegram(token,{fetcher=globalThis.fetch,readOnly=false}={}){
   return async(method,body={})=>{
-    const r=await fetch("https://api.telegram.org/bot"+token+"/"+method,{
-      method:"POST",redirect:"error",headers:{"content-type":"application/json"},
-      body:JSON.stringify(body),signal:AbortSignal.timeout(6000)
-    });
-    const data=await r.json();
-    if(!r.ok||!data.ok)throw Error("Telegram failed");
-    return data.result;
+    if(readOnly&&!observerMethods.has(method))throw Error("observer-method");
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),6000);
+    try{
+      let response;
+      try{
+        response=await fetcher("https://api.telegram.org/bot"+token+"/"+method,{
+          method:"POST",redirect:"manual",headers:{"content-type":"application/json"},
+          body:JSON.stringify(body),signal:controller.signal
+        });
+      }catch{throw Error(controller.signal.aborted?"telegram-timeout":"telegram-transport")}
+      if(response.status>=300&&response.status<400)throw Error("telegram-redirect");
+      if(!response.ok)throw Error("telegram-http-"+response.status);
+      let data;
+      try{data=await response.json()}catch{throw Error("telegram-json")}
+      if(data?.ok!==true)throw Error("telegram-api");
+      return data.result;
+    }finally{clearTimeout(timer)}
   };
 }
 export async function observePoll(env,api,now){
@@ -97,19 +109,22 @@ export async function observePoll(env,api,now){
      !/^-[1-9]\d*$/.test(env.GUARD_CHATS)||!Number.isSafeInteger(Number(env.GUARD_CHATS)))return;
   const db=env.GUARD_DB,chat=Number(env.GUARD_CHATS);
   const old=await bind(db,"SELECT cursor FROM guard_poll WHERE singleton=?",1).first();
-  let cursor=old?.cursor||0,state="unavailable";
+  let cursor=old?.cursor||0,state="unavailable",stage="preflight";
+  const call=(method,body)=>{stage=method;return api(method,body)};
   try{
-    const me=await api("getMe");
+    const me=await call("getMe");
     if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
        String(me.id)!==env.GUARD_TOKEN.split(":")[0]){state="wrong-bot";return}
-    const hook=await api("getWebhookInfo");
+    const hook=await call("getWebhookInfo");
     if(hook?.url!==""){state="webhook-present";return}
-    const group=await api("getChat",{chat_id:chat});
+    const group=await call("getChat",{chat_id:chat});
     if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||
        !["group","supergroup"].includes(group.type)){state="wrong-room";return}
-    const member=await api("getChatMember",{chat_id:chat,user_id:me.id});
+    const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
     if(member?.user?.id!==me.id||member.status!=="member"){state="membership-required";return}
-    const updates=await api("getUpdates",{offset:cursor,timeout:0,limit:20,allowed_updates:["message","edited_message"]});
+    const updates=await call("getUpdates",{offset:cursor,timeout:0,limit:20,allowed_updates:["message","edited_message"]});
+    stage="events";
+    if(!Array.isArray(updates))throw Error("telegram-json");
     let processed=0;
     for(const update of updates){
       if(!Number.isSafeInteger(update.update_id)||update.update_id<cursor)continue;
@@ -121,6 +136,9 @@ export async function observePoll(env,api,now){
       cursor=update.update_id+1;
     }
     state=processed?"observed":"idle";
+  }catch(error){
+    const reason=/^telegram-(timeout|transport|redirect|http-[1-5][0-9]{2}|json|api)$/.test(error?.message??"")?error.message:"failed";
+    state="unavailable:"+stage+":"+reason;
   }finally{
     await bind(db,`INSERT INTO guard_poll VALUES(1,?,?,?)
       ON CONFLICT(singleton) DO UPDATE SET cursor=max(cursor,excluded.cursor),updated_at=excluded.updated_at,state=excluded.state
@@ -130,7 +148,7 @@ export async function observePoll(env,api,now){
 export default {
   scheduled(event,env,ctx){
     if(event.cron==="17 2 * * *")ctx.waitUntil(purge(env.GUARD_DB,event.scheduledTime));
-    if(event.cron==="* * * * *")ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN),event.scheduledTime));
+    if(event.cron==="* * * * *")ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime));
   },
   async fetch(req,env){
     if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});

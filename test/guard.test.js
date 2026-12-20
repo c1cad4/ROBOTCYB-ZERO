@@ -98,3 +98,28 @@ test("Closed observer never sends, rejects webhook and public rooms, deduplicate
  assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,1);
  assert.equal((await worker.fetch(new Request("https://example.org/guard",{method:"POST"}),cfg)).status,404);
 });
+
+test("GUARD transport rejects redirects without following and polling cannot send",async()=>{
+ const {telegram}=await import("../guard/worker.js");
+ const calls=[];
+ const api=telegram("50:fixture",{readOnly:true,fetcher:async(url,opts)=>{
+   calls.push({url,redirect:opts.redirect,signal:opts.signal});
+   return new Response(null,{status:302,headers:{Location:"https://example.test/never"}});
+ }});
+ await assert.rejects(api("sendMessage"),{message:"observer-method"});
+ await assert.rejects(api("getMe"),{message:"telegram-redirect"});
+ assert.equal(calls.length,1);assert.equal(calls[0].redirect,"manual");
+ assert.ok(calls[0].signal instanceof AbortSignal);
+});
+
+test("Poll diagnostics identify the failed stage without persisting exception details",async t=>{
+ const f=setup(t,"observe"),cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+ const {telegram}=await import("../guard/worker.js");
+ const api=telegram("50:fixture",{readOnly:true,fetcher:async()=>{throw Error("private diagnostic detail")}});
+ await observePoll(cfg,api,1000000);
+ const poll=f.db.prepare("select * from guard_poll").get();
+ assert.equal(poll.state,"unavailable:getMe:telegram-transport");
+ assert.doesNotMatch(JSON.stringify(poll),/private diagnostic detail|fixture/);
+ assert.equal(poll.cursor,0);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,0);
+});
