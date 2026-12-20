@@ -131,3 +131,15 @@ test("owner change during model computation suppresses send",async t=>{
   assert.equal(f.posts.length,1);
   assert.equal(f.row().tasks[0].state,"failed");
 });
+test("no active job means no unnecessary calls; expired job clears payload even if room changed",async t=>{
+  const f=fixture(t);
+  await f.tick();
+  assert.equal(f.calls.length,0);
+  await f.run(message("/network council Как проверить качество?",{from:human(11)}));
+  f.changeOwner(55);
+  const oldCalls=f.calls.length;
+  await f.tick(time+16*60000);
+  assert.equal(f.calls.length,oldCalls);
+  assert.equal(f.row().report,"expired");
+  assert.ok(f.row().tasks.every(t=>t.state==="expired"&&!t.question));
+});

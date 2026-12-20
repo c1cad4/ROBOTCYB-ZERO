@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   prepare-agent-room:
-    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/guard-integration' && github.actor == 'c1cad4'
+    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && (github.ref == 'refs/heads/pilot/guard-integration' || github.ref == 'refs/heads/pilot/agent-network-readiness' || github.ref == 'refs/heads/pilot/council-role-preflight') && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -78,10 +78,12 @@ jobs:
           echo "Inactive Worker Version: $version"
           status() { curl --silent --show-error --max-time 25 --output /dev/null --write-out '%{http_code}' "$@"; }
           for i in {1..5}; do
-            if [[ $(status "$preview/health" || true) == 200 ]] &&
-               [[ $(status -H 'Content-Type: application/json' --data '{}' "$preview/telegram" || true) == 403 ]] &&
-               [[ $(status "$preview/__agent_room_preview_ready" || true) == 404 ]] &&
-               [[ $(status -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__agent_room_preview_ready" || true) == 204 ]]; then
+            health=$(status "$preview/health" || true)
+            webhook_guard=$(status -H 'Content-Type: application/json' --data '{}' "$preview/telegram" || true)
+            preview_public=$(status "$preview/__agent_room_preview_ready" || true)
+            preview_authorized=$(status -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__agent_room_preview_ready" || true)
+            printf 'Readiness HTTP statuses: health=%s webhook_guard=%s preview_public=%s preview_authorized=%s\n' "$health" "$webhook_guard" "$preview_public" "$preview_authorized"
+            if [[ "$health" == 200 && "$webhook_guard" == 403 && "$preview_public" == 404 && "$preview_authorized" == 204 ]]; then
               echo 'READY: inactive candidate verified; no webhook, scheduler or active deployment was changed.'
               exit 0
             fi

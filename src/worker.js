@@ -53,7 +53,7 @@ import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { inlineDemo, publicDemo } from "./demo.js";
-import { weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
+import {weeklyReceipt,  weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
@@ -207,7 +207,7 @@ function telegram(token) {
     });
     const data = await response.json();
     if(data.ok===true && response.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
-    if(data.ok===true && response.ok && method==="sendMessage" && body[reminderReceipt]===true) return data.result;
+    if(data.ok===true && response.ok && method==="sendMessage" && (body[reminderReceipt]===true || body[weeklyReceipt]===true)) return data.result;
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;

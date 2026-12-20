@@ -402,6 +402,31 @@ test("live R1 through the isolated Telegram adapters: CPU and RAM plus latency i
   assert.doesNotMatch(f.posts[4].text,/расширени|ферм|несуш/iu);
 });
 
+test("synthetic farm council: two roles, replay and restart, one read-only result",async t=>{
+  const f=setup(t,{durable:true});
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const question="Учёт яиц за 7 дней: 15, 14, 0, пропуск, 16, 15, 17.";
+  const m=message(human(11),"/council@robotcyb_bot вопрос "+question,{message_id:11});
+  const run=m=>sharedChat({message:m},{...f.env},f.api,[],now,f.api);
+  await Promise.all([run(m),run(m)]);
+  const [toScout,toBob]=f.posts.map((x,i)=>message(bot(i===0?MAIN:SCOUT),x.text,{message_id:501+i}));
+  assert.ok(toScout&&toBob);
+  await handleRoomAsk(toScout,f.env,f.api,SCOUT,now);
+  const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:toScout});
+  f.restart();
+  const onBob=(p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now);
+  const bob=()=>handleRoomAsk(toBob,{...f.env},f.api,BOB,now,undefined,cfg,onBob);
+  await Promise.all([run(scoutReply),run(scoutReply),bob(),bob()]);
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[2].text,/SCOUT · Полнота.*Дни с нулём: 3.*Дни без данных: 4/u);
+  assert.match(f.posts[3].text,/BOB · Расчёт.*77 яиц/u);
+  assert.match(f.posts[4].text,/Доставлено: 2 из 2\. Роли: 2 из 2/u);
+  assert.match(f.posts[4].text,/Итог: 77 яиц за 6 из 7 дней/u);
+  assert.equal(f.posts.filter(x=>x.text.includes("Итог: 77 яиц")).length,1);
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM everyday_items WHERE message_id<>-9").get().n,0);
+});
+
 test("ordinary room member cannot start a council or read another owner's memory",async t=>{
   const f=setup(t);
   const run=(text,id)=>sharedChat({message:message(human(12),text,{message_id:id})},f.env,f.api,[],now,f.api);
@@ -627,4 +652,66 @@ test("verified room creator may get aggregate acceptance but not other private a
  await run(11,"/admin telegram");assert.match(posts.at(-1).text,/доступна владельцу/);
  f.changeOwner(12);
  await run(11,"/admin acceptance");assert.match(posts.at(-1).text,/доступна владельцу/);
+});
+
+test("BOB does not acknowledge the batch before transient room verification recovers",async t=>{
+  const f=setup(t);
+  const updates=[71,72].map(id=>({update_id:id,message:message(bot(SCOUT),"/ask@"+BOB+" Как посчитать запас корма?",{message_id:id})}));
+  f.setUpdates([...updates].reverse());
+  let fault=true;
+  const api=async(method,body)=>{
+    if(method==="getChat"&&fault){fault=false;throw Error("temporary");}
+    return f.api(method,body);
+  };
+  await assert.rejects(pollBob(f.env,api,now),/temporary/);
+  assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get(),undefined);
+  assert.equal(f.posts.length,0);
+  await pollBob(f.env,api,now);
+  await pollBob(f.env,api,now);
+  assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[71,72]);
+  assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get().next_update,73);
+});
+
+test("BOB acknowledges a replay without duplicate send when cursor write failed after delivery",async t=>{
+  const f=setup(t,{durable:true});
+  f.setUpdates([{update_id:73,message:message(bot(SCOUT),"/ask@"+BOB+" Как посчитать запас корма?",{message_id:73})}]);
+  let fault=true;
+  const withFault={...f.env,AGENT_ROOM_DB:{prepare(sql){
+    if(sql.startsWith("INSERT INTO agent_room_cursors")&&fault){fault=false;throw Error("cursor commit unavailable");}
+    return f.stage.prepare(sql);
+  }}};
+  await assert.rejects(pollBob(withFault,f.api,now),/cursor commit unavailable/);
+  assert.equal(f.posts.length,1);
+  assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get(),undefined);
+  f.restart();
+  await pollBob(f.env,f.api,now+1000);
+  assert.equal(f.posts.length,1);
+  assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get().next_update,74);
+});
+
+test("council permission preflight reports only the caller's live role and never starts a round",async t=>{
+  const f=setup(t);
+  const cmd=(member,id)=>({message:message(human(member),"/council@robotcyb_bot проверка",{message_id:id})});
+  await sharedChat(cmd(11,46),f.env,f.api,[],now,f.api);
+  await sharedChat(cmd(12,47),f.env,f.api,[],now,f.api);
+  await sharedChat(cmd(99,48),f.env,f.api,[],now,f.api);
+  assert.equal(f.posts.length,2);
+  assert.match(f.posts[0].text,/подтвердил твои права.*Раунд не запущен/u);
+  assert.match(f.posts[1].text,/не видит этот аккаунт среди администраторов.*Раунд не запущен/u);
+  assert.ok(f.posts.every(p=>!p.text.includes("@")&&!p.text.includes("/ask")));
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM agent_room_attempts").get().n,0);
+});
+
+test("a second Telegram admin lookup failure is not presented as an account lacking rights",async t=>{
+  const f=setup(t);
+  let lookups=0;
+  const api=async(method,body)=>{
+    if(method==="getChatAdministrators"&&++lookups===3)throw Error("temporary list failure");
+    return f.api(method,body);
+  };
+  await sharedChat({message:message(human(11),"/council@robotcyb_bot вопрос Где проверить выпуск?",{message_id:49})},f.env,api,[],now,api);
+  assert.equal(f.posts.length,1);
+  assert.match(f.posts[0].text,/Не удалось проверить права администратора.*Совет не запущен/u);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });

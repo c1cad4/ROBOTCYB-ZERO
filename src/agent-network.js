@@ -111,7 +111,6 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
   if(!networkEnabled(env))return;
   const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
   const mainApi=apis[MAIN];
-  if(!await verifiedApi(mainApi,room,MAIN))return;
   const row=await read(db,room);if(!row)return;
   const job=JSON.parse(row.content);if(job.finished||job.version!==1)return;
   // Duplicate scheduler invocations within the same minute cannot drain
@@ -135,6 +134,7 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
     job.finished=now;job.report="expired";scrub(job);
     await update(db,row,job);return;
   }
+  if(!await verifiedApi(mainApi,room,MAIN))return;
   // Council never presents BOB or MAIN as having reviewed a missing result.
   if(job.mode==="council"&&job.tasks.some(t=>["unknown","failed"].includes(t.state))){
     for(const t of job.tasks)if(t.state==="queued")t.state="cancelled";

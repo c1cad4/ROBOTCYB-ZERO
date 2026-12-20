@@ -814,7 +814,7 @@ test("photos are queued with their caption and generated images are sent as Tele
 test("a receipt becomes an expense only after its owner confirms the amount", async (t) => {
   const f = fixture(t);
   f.env.AI = { async run() {
-    return { response: "В чеке читается 2 800 ₽.\nПОКУПКА: 2 мешка комбикорма за 2800" };
+    return { response: "Итого 2 800 ₽\nПОКУПКА: 2 мешка комбикорма за 2800" };
   } };
   t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
     ? Response.json({ ok: true, result: { file_path: "photos/r.jpg" } })
@@ -2448,8 +2448,8 @@ test("weekly respects retry_after and shows confirmed Telegram time to owner onl
   await f.store.remember(11,10,"пример",sun79-1000);
   let count=0;
   const api=async()=>{
-    if(++count===1) throw Object.assign(Error(),{telegramCode:429,retryAfter:1800});
-    return {date:sun79/1000+1802};
+    if(++count===1) throw Object.assign(Error(),{telegramCode:429,confirmedThrottle:true,retryAfter:1800});
+    return {date:sun79/1000+1802,message_id:321,chat:{id:11}};
   };
   await f.deliver(api);await f.deliver(api,15);assert.equal(count,1);
   await f.deliver(api,30);await f.deliver(api,35);assert.equal(count,2);
@@ -3472,4 +3472,75 @@ test("receipt OCR falls through a refusal to a numeric transcription and never a
  assert.equal(calls.length,2);
  assert.match(reply.body.text,/450/);
  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND title='Покупка'").get().n,0);
+});
+
+test("weekly does not retry or report success after an ambiguous Telegram response",async t=>{
+  for(const send of [
+    async()=>({date:sun79/1000}),
+    async()=>({message_id:7,chat:{id:12},date:sun79/1000}),
+    async()=>({message_id:0,chat:{id:11}}),
+    async()=>{throw Error("transport closed after submission");},
+  ]){
+    const f=await weeklyFixture(t);
+    await f.store.remember(11,10,"пример",sun79-1000);
+    let attempts=0;
+    const api=async()=>{attempts++;return send();};
+    await f.deliver(api);
+    await f.deliver(api,20);
+    assert.equal(attempts,1);
+    const p=await f.store.read(11);
+    assert.equal(p.weeklyAccepted,undefined);
+    assert.equal(p.weeklyReceipt,undefined);
+    assert.equal(p.weeklyAttempt.week,Date.UTC(2026,11,13));
+    assert.match(await f.status(),/Доставка не подтверждена.*не повторяется/u);
+    assert.doesNotMatch(await f.status(),/Telegram принял выпуск/u);
+  }
+});
+
+test("weekly durable send marker survives a lost finalization and blocks replay after lease expires",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  const week=Date.UTC(2026,11,13);
+  assert.equal(await f.store.claim(11,week-1,week,sun79),true);
+  assert.equal(await f.store.beginSend(11,week,sun79,null),true);
+  // New worker instance after process death. The previous call may have sent.
+  const second=personalityStore(f.env.DB);
+  assert.equal(await second.claim(11,sun79+1200000,week,sun79+1200000),false);
+  let attempts=0;
+  await f.deliver(()=>attempts++,20);
+  assert.equal(attempts,0);
+  assert.match(await f.status(),/Доставка не подтверждена/u);
+});
+
+test("weekly ignores a legacy accepted timestamp without a Telegram message ID",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.patch(11,{weeklyAccepted:sun79},sun79);
+  assert.doesNotMatch(await f.status(),/Telegram принял выпуск/u);
+});
+
+test("weekly Cloudflare scheduler stores the correlated Telegram receipt end-to-end",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  let attempts=0;
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const target=new URL(raw);
+    assert.equal(target.hostname,"api.telegram.org");
+    assert.ok(target.pathname.endsWith("/sendMessage"));
+    const request=JSON.parse(options.body);
+    assert.equal(request.chat_id,11);
+    assert.match(request.text,/^Упущенная возможность/u);
+    assert.equal(Reflect.ownKeys(request).every(key=>typeof key==="string"),true);
+    attempts++;
+    return Response.json({ok:true,result:{message_id:501,chat:{id:11},date:sun79/1000+23}});
+  });
+  const tick=async time=>{
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:time},f.env,{waitUntil:p=>jobs.push(p)});
+    await Promise.all(jobs);
+  };
+  await tick(sun79+23000);
+  await tick(sun79+323000);
+  assert.equal(attempts,1);
+  assert.deepEqual((await f.store.read(11)).weeklyReceipt,{messageId:501,week:sun79-9*3600000,at:sun79+23000});
+  assert.match(await f.status(),/Telegram принял выпуск/u);
 });
