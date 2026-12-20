@@ -1,7 +1,7 @@
 name: ROBOTCYB ZERO tests
 on:
   push:
-    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness]
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight]
   pull_request:
     branches: [main, pilot/cron-acceptance]
 permissions:

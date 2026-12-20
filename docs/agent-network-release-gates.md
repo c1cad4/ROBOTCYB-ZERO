@@ -37,3 +37,14 @@ depends on the mode, permissions and message context. Do not equate any current
 six-pair fixture with a live capability. Use Telegram as an interface; do not
 make durable task state or replay safety depend on Telegram conversation history.
 Webhooks and long polling cannot coexist for the same bot.
+
+### Preflight for the live council operator
+
+In the authorized closed pilot, `/council@robotcyb_bot проверка` checks only
+the sender's current Telegram administrator status. It never creates a round,
+changes permissions, saves an item, or asks SCOUT/BOB to act. It distinguishes
+a confirmed administrator, a caller absent from a successful administrator
+response, and an unavailable/malformed lookup. A failed room-owner or
+participant gate is still fail-closed. Confirm the status from the same
+operator before authorizing a new one-shot live round. A generic admin refusal
+from an older version does not prove which of the two causes occurred.

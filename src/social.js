@@ -10,11 +10,16 @@ const topics={
  "ии":["Какую задачу вы бы доверили двум ИИ с разными мнениями?","По чему вы замечаете ошибку в уверенном ответе ИИ?","Как проверить полезность агента за пять минут?","Какой навык вы хотите оставить только людям?","Какой вопрос вы задали бы ИИ через десять лет?","Что помощник должен забывать сразу после разговора?","Где локальная модель оказалась удобнее облачной?","Какую повторяющуюся работу пора передать роботу?"]
 };
 const scope="owner_id=? AND message_id=-8 AND kind='note' AND title=? AND state='saved'";
-export async function admin(api,chat,id){
+export async function adminStatus(api,chat,id){
   try{
     const list=await api("getChatAdministrators",{chat_id:chat});
-    return Array.isArray(list)&&list.some(a=>a.user?.id===id&&["administrator","creator"].includes(a.status));
-  }catch{return false;}
+    const valid=a=>Number.isSafeInteger(a?.user?.id)&&a.user.id>0&&["administrator","creator"].includes(a.status);
+    if(!Array.isArray(list)||!list.length||!list.every(valid))return "unavailable";
+    return list.some(a=>a.user.id===id)?"admin":"not-admin";
+  }catch{return "unavailable";}
+}
+export async function admin(api,chat,id){
+  return await adminStatus(api,chat,id)==="admin";
 }
 export function nextSlot(now,mode){
   const day=Math.floor((now+10*hour)/(24*hour))*24*hour-10*hour;

@@ -688,3 +688,30 @@ test("BOB acknowledges a replay without duplicate send when cursor write failed 
   assert.equal(f.posts.length,1);
   assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get().next_update,74);
 });
+
+test("council permission preflight reports only the caller's live role and never starts a round",async t=>{
+  const f=setup(t);
+  const cmd=(member,id)=>({message:message(human(member),"/council@robotcyb_bot проверка",{message_id:id})});
+  await sharedChat(cmd(11,46),f.env,f.api,[],now,f.api);
+  await sharedChat(cmd(12,47),f.env,f.api,[],now,f.api);
+  await sharedChat(cmd(99,48),f.env,f.api,[],now,f.api);
+  assert.equal(f.posts.length,2);
+  assert.match(f.posts[0].text,/подтвердил твои права.*Раунд не запущен/u);
+  assert.match(f.posts[1].text,/не видит этот аккаунт среди администраторов.*Раунд не запущен/u);
+  assert.ok(f.posts.every(p=>!p.text.includes("@")&&!p.text.includes("/ask")));
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM agent_room_attempts").get().n,0);
+});
+
+test("a second Telegram admin lookup failure is not presented as an account lacking rights",async t=>{
+  const f=setup(t);
+  let lookups=0;
+  const api=async(method,body)=>{
+    if(method==="getChatAdministrators"&&++lookups===3)throw Error("temporary list failure");
+    return f.api(method,body);
+  };
+  await sharedChat({message:message(human(11),"/council@robotcyb_bot вопрос Где проверить выпуск?",{message_id:49})},f.env,api,[],now,api);
+  assert.equal(f.posts.length,1);
+  assert.match(f.posts[0].text,/Не удалось проверить права администратора.*Совет не запущен/u);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
