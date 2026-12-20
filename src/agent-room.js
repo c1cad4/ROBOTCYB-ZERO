@@ -87,8 +87,22 @@ export function classifyAgentRequest(m,cfg,name,now) {
   return q.length>=3&&q.length<=350 ? {q,context:"",...(tagged?{relay:tagged[2]}:{}),...(scoutRound||tagged?{council:true}:{})} : null;
 }
 
+// Use words for division: outgoing Telegram text strips slash commands.
+function moderationMetric(question){
+  if(!/(?:\bguard\b|антиспам|модераци)/iu.test(question) ||
+     !/дол[яию]|процент|формул|recall|false positive rate|полнот[ау]/iu.test(question))return;
+  const rates=[];
+  if(/обнаруженн[а-яё]*\s+спам|выявленн[а-яё]*\s+спам|recall|полнот[ау]/iu.test(question))
+    rates.push("Полнота обнаружения спама — число верно обнаруженных спам-сообщений разделить на все размеченные спам-сообщения, включая пропущенные, и умножить на 100%.");
+  if(/ложн[а-яё]*\s+срабатыван|false positive rate/iu.test(question)&&
+     /обычн|нормальн|безопасн|false positive rate/iu.test(question))
+    rates.push("Доля ложных срабатываний среди обычных сообщений — число ошибочно отмеченных обычных сообщений разделить на все размеченные обычные сообщения и умножить на 100%.");
+  if(rates.length)return rates.join(" ")+" При нулевом знаменателе показатель не определён.";
+}
 async function defaultAnswer(name,p,ai) {
   if(p.council)return chooseRoleReport(name,p,ai?async input=>(await bounded(chatCompletion(ai,input),4200))?.response:undefined);
+  const metric=moderationMetric(p.q);
+  if(metric)return metric;
   if(!ai)return null;
   const result=await bounded(chatCompletion(ai,{
     messages:[

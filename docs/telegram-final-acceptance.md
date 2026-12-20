@@ -69,3 +69,20 @@ conflicting totals, and cropped total), routes the OCR text to the normal
 RobotCYB Telegram handler, and intercepts the Telegram transport. It permits
 exactly one confirmation draft, for 1,400 RUB, and zero saved purchases.
 This is not a benchmark or acceptance of the live Workers AI provider.
+
+## Reconciled candidate: weekly private story receipt gate
+
+The private Sunday story “Упущенная возможность · вымышленная развилка” is not
+the group digest. Record a durable attempt before sending. Telegram success
+requires a positive message ID correlated to the intended private chat. A
+timestamp alone, a wrong recipient, a missing response, or a worker restart
+after an attempt does not authorize another send for that week. Only an
+authenticated Telegram rate-limit response with retry timing reopens a retry.
+No-material skips are separately identified.
+
+Evidence in this candidate: combined council/GUARD suites; exact scheduler tick
+through a mocked Telegram transport; receipt validation and restart recovery;
+and four synthetic JPEGs with real Russian Tesseract through the application
+handler. The running Worker, live trigger, live Workers AI, live receipt, and
+the reported GUARD reply are separate checks. This candidate does not change
+the checked-in main trigger configuration or authorize a deployment.

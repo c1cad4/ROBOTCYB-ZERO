@@ -6,4 +6,4 @@ preview_urls = false
 [vars]
 GUARD_MODE = "observe"
 [triggers]
-crons = ["17 2 * * *"]
+crons = ["17 2 * * *", "* * * * *"]
