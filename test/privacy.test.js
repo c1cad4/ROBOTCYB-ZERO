@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 50553)
-Total output lines: 3558
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -1120,7 +1117,1424 @@ test("forwarded supplier promise needs confirmation and only its owner can close
   assert.match(draft.at(-1).body.text, /Тебя просят: «Скажи до пятницы/u);
   const save = draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
   assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет/u);
-  assert.match((await f.click…20553 tokens truncated… доставка 300 ₽");
+  assert.match((await f.click(12, save)).at(-1).body.text, /уже обработано/u);
+  assert.match((await f.click(11, save)).at(-1).body.text, /Поставил на контроль/u);
+  const listing = await f.sendMessage(11, "/waiting");
+  const close = listing.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(listing.at(-1).body.text, /пришлю новую цену/u);
+  assert.match((await f.click(11, close)).at(-1).body.text, /Ответ получен/u);
+  assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет/u);
+});
+
+test("non-pilot Domino is fixed public content with no model or database access", async (t) => {
+  const f = fixture(t);
+  const start = await f.sendMessage(13, "/start domino");
+  const action = start.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  const demo = await f.click(13, action);
+  assert.match(demo.at(-1).body.text, /вымышленная история/u);
+  assert.match(demo.at(-1).body.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t.me\/share\/url/u);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items").get().n, 0);
+});
+
+test("incoming supplier reply suggests only the owner's matching promise and shows missing fields", async (t) => {
+  const f = fixture(t);
+  const from = (id) => ({ forward_origin: { type: "user", sender_user: { id } } });
+  for (const id of [88, 89]) {
+    const draft = await f.sendMessage(11, "В четверг пришлю новую цену на комбикорм и дату доставки.", from(id));
+    await f.click(11, draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  const partial = (await f.sendMessage(11, "Комбикорм стоит 1 400 ₽.", from(88))).at(-1).body;
+  assert.match(partial.text, /Пока не вижу: дата или время/u);
+  assert.deepEqual(partial.reply_markup.inline_keyboard.flat().map(({ callback_data }) => callback_data), ["watchkeep"]);
+  const complete = (await f.sendMessage(11, "Комбикорм стоит 1 400 ₽. Доставка в пятницу.", from(88))).at(-1).body;
+  assert.match(complete.text, /все ожидаемые данные есть/u);
+  assert.doesNotMatch(complete.text, /несколько похожих/u);
+  const close = complete.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match((await f.click(12, close)).at(-1).body.text, /уже обработано/u);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE kind = 'reminder' AND state = 'saved'").get().n, 2);
+  await f.click(11, close);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM everyday_items WHERE kind = 'reminder' AND state = 'saved'").get().n, 1);
+});
+
+test("supplier reproach distinguishes the sender and recipient without inventing consequences", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => { throw Error("model unavailable"); } };
+  const reached = (await f.sendMessage(11, "/subtext Поставщик написал: «Если тебе это важно, мог бы ответить и раньше»")).at(-1).body.text;
+  assert.match(reached, /Автор говорит адресату, что тот мог ответить раньше/u);
+  assert.match(reached, /предыстория неизвестна/u);
+});
+
+test("supplier follow-up sends a single due notification and drafts privately only while open", async (t) => {
+  const f = fixture(t);
+  const draft = await f.sendMessage(11, "/watch сегодня в 10:02 пришлю цену на комбикорм и дату доставки.");
+  const save = draft.at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  const draftAction = save.replace("watchsave:", "watchdraft:");
+  await f.click(11, save);
+  assert.match((await f.click(11, draftAction)).at(-1).body.text, /доступен после срока/u);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/sendMessage")) sent.push(JSON.parse(options.body));
+    return Response.json({ ok: true, result: {} });
+  });
+  const due = f.time + 120_000;
+  async function tick(now) {
+    const tasks = [];
+    worker.scheduled({ cron: "* * * * *", scheduledTime: now }, f.env, { waitUntil(task) { tasks.push(task); } });
+    await Promise.all(tasks);
+  }
+  await tick(due - 60_000);
+  assert.equal(sent.length, 0);
+  await tick(due);
+  await tick(due);
+  await tick(due + 60_000);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, 11);
+  const [compose, close] = sent[0].reply_markup.inline_keyboard[0];
+  assert.equal(compose.text, "Составить сообщение");
+  assert.match((await f.click(12, compose.callback_data, due)).at(-1).body.text, /Черновик доступен после срока/u);
+  const preview = (await f.click(11, compose.callback_data, due)).at(-1).body.text;
+  assert.match(preview, /Подскажите, пожалуйста, актуальную цену и срок доставки/u);
+  const brief = async id => (await f.sendMessage(id, "План на день", {}, due))[0].body.text;
+  assert.match(await brief(11), /Пора уточнить.*комбикорм/);
+  assert.doesNotMatch(await brief(12), /комбикорм/);
+  await f.click(11, close.callback_data, due);
+  assert.doesNotMatch(await brief(11), /комбикорм/);
+  assert.match((await f.click(11, compose.callback_data, due)).at(-1).body.text, /пока ожидание открыто/u);
+});
+
+test("CicadaFarm scenarios distinguish price, delivery and confirmed orders", async (t) => {
+  const f = fixture(t);
+  const scenarios = [
+    ["В четверг пришлю цену на комбикорм", "Комбикорм стоит 1 400 ₽."],
+    ["В четверг сообщу дату доставки пшеницы", "Пшеницу привезём в пятницу."],
+    ["В четверг подтвержу тестовый заказ овса", "Заказ овса подтверждён."],
+  ];
+  for (const [promise, reply] of scenarios) {
+    const offer = (await f.sendMessage(11, "/watch " + promise)).at(-1).body;
+    await f.click(11, offer.reply_markup.inline_keyboard[0][0].callback_data);
+    const match = (await f.sendMessage(11, "/received " + reply)).at(-1).body;
+    assert.match(match.text, /все ожидаемые данные есть/u);
+    await f.click(11, match.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  assert.match((await f.sendMessage(11, "/waiting")).at(-1).body.text, /Пока нет обещаний/u);
+});
+
+test("inline Domino returns static shareable content without AI or database", async () => {
+  const calls = [];
+  await handleUpdate({ inline_query: { id: "test", query: "кофе", from: { id: 100 } } },
+    {}, async (method, body) => calls.push({ method, body }));
+  assert.equal(calls[0].method, "answerInlineQuery");
+  assert.equal(calls[0].body.results.length, 1);
+  assert.match(calls[0].body.results[0].input_message_content.message_text, /Пролил кофе/u);
+});
+
+test("weekly planner drains 48 subscriptions in bounded batches without duplicate delivery", async (t) => {
+  const f = fixture(t);
+  const sunday = Date.UTC(2026, 11, 13, 9);
+  const profiles = personalityStore(f.env.DB);
+  const owners = Array.from({ length: 48 }, (_, index) => 100 + index);
+  for (const owner of owners) {
+    await profiles.set(owner, "weekly", 1, sunday - 60_000);
+    await profiles.remember(owner, 1, "Тестовое событие недели", sunday - 30_000);
+  }
+  f.env.AI = { run: async () => ({ response: "Вымышленная тестовая развилка." }) };
+  const sent = [];
+  const allowed = owners.map(String);
+  for (let tick = 0; tick < 14; tick++) {
+    const before = sent.length;
+    await deliverWeekly(f.env, sunday + tick * 300_000, async (_, body) => sent.push(body.chat_id), allowed, "Asia/Vladivostok");
+    assert.ok(sent.length - before <= 4);
+  }
+  assert.deepEqual(sent, owners);
+});
+
+test("terminal assets are public while the Telegram launch button is staging-only", async (t) => {
+  const f = fixture(t);
+  const base = "https://robotcyb-zero-staging.dmitry-suh.workers.dev";
+  for (const [path, type] of [["/terminal", "text/html"], ["/terminal/style.css", "text/css"], ["/terminal/game.js", "application/javascript"]]) {
+    const response = await worker.fetch(new Request(base + path), {}, {});
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), new RegExp(type));
+    assert.match(response.headers.get("content-security-policy"), /default-src 'none'/u);
+  }
+  assert.match((await f.sendMessage(11, "/terminal")).at(-1).body.text, /пока недоступен/u);
+  f.env.TERMINAL_APP_URL = base + "/terminal";
+  const launch = (await f.sendMessage(11, "/terminal")).at(-1).body.reply_markup.inline_keyboard[0][0];
+  assert.equal(launch.web_app.url, base + "/terminal");
+});
+
+test("Oracle shares a private journal between Mini App and Telegram and checks outcomes", async (t) => {
+  const { createHmac } = await import("node:crypto");
+  const { deliverOracleChecks, oracleApi } = await import("../src/oracle.js");
+  const f = fixture(t);
+  const base = "https://robotcyb-zero-staging.dmitry-suh.workers.dev";
+  f.env.ORACLE_URL = base + "/oracle";
+  f.env.AI = { run: async () => ({ response: '{"verdict":"Скорее нет","reason":"Ты решил четыре задачи из пяти."}' }) };
+  const signed = (owner,stamp=f.time) => {
+    const user = JSON.stringify({ id:owner });
+    const date = Math.floor(stamp/1000);
+    const key = createHmac("sha256","WebAppData").update(f.env.TELEGRAM_BOT_TOKEN).digest();
+    const hash = createHmac("sha256",key).update("auth_date="+date+"\nuser="+user).digest("hex");
+    return new URLSearchParams({user,auth_date:String(date),hash}).toString();
+  };
+  const rpc = (payload,initData=signed(11)) => oracleApi(new Request(base+"/oracle/api",{
+    method:"POST",body:JSON.stringify({initData,...payload}),
+  }),f.env,["11","12"],f.time);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.equal((await rpc({action:"list"})).status,403,
+    "The public journal requires an independent Telegram signature");
+  delete f.env.PUBLIC_PRIVATE_ACCESS;
+  assert.equal((await rpc({action:"list"},signed(11,f.time-3_700_000))).status,403);
+  assert.equal((await rpc({action:"list"},signed(11).replace("11","12"))).status,403);
+  const launch = (await f.sendMessage(11,"/eye")).find(x=>x.body.reply_markup?.inline_keyboard);
+  assert.equal(launch.body.reply_markup.inline_keyboard[0][0].web_app.url,base+"/oracle");
+  await f.sendMessage(11,"/eye Я завтра получу двойку? Решил четыре задачи из пяти.");
+  const {entries,check} = await (await rpc({action:"list"})).json();
+  assert.equal(entries[0].verdict,"Скорее нет");
+  assert.equal((await rpc({action:"schedule",id:entries[0].id,due:check.due},signed(12))).status,404);
+  assert.equal((await rpc({action:"schedule",id:entries[0].id,due:check.due})).status,200);
+  const sent=[];
+  const send=async(method,body)=>sent.push({method,body});
+  await deliverOracleChecks(f.env,check.due-1,send,["11"]);
+  await Promise.all([deliverOracleChecks(f.env,check.due,send,["11"]),deliverOracleChecks(f.env,check.due,send,["11"])]);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].body.text,/Пора проверить исход/u);
+  await f.click(11,sent[0].body.reply_markup.inline_keyboard[0][1].callback_data,check.due);
+  assert.equal((await (await rpc({action:"list"})).json()).entries[0].outcome,"n");
+  assert.equal((await (await rpc({action:"list"},signed(12))).json()).entries.length,0);
+  const payload={action:"ask",question:"Наудачу: с доставкой повезёт завтра?",requestId:"abcdefabcdef"};
+  const a=await (await rpc(payload)).json();
+  const b=await (await rpc(payload)).json();
+  assert.equal(a.game,true);
+  assert.equal(a.id,b.id);
+  const say = async (question, requestId, id) =>
+    (await rpc({action:"chat",question,requestId,id})).json();
+  assert.match((await say("Привет, как дела?","000000000001")).reply,/RobotCYB/u);
+  const advice = await say("Мне написать первым?","000000000002");
+  assert.equal(advice.verdict,"Скорее да");
+  assert.equal(advice.id,undefined);
+  assert.match((await say("Угадай, сколько яиц собрали сегодня","000000000003")).reply,/догадка/u);
+  const reveal = await (await rpc({action:"chat",question:"На самом деле 15",requestId:"000000000008",
+    history:["Ты: Угадай, сколько яиц", "RobotCYB: Моя догадка — 16 яиц. Близко?"]})).json();
+  assert.match(reveal.reply,/Промах на 1/u);
+  const forecast = await say("Поставщик ответит завтра до 12? Обычно отвечает утром.","000000000004");
+  assert.equal(forecast.verdict,"Скорее да");
+  assert.match(forecast.check.label,/12:00/u);
+  const proposal = await say("Проверь вечером","000000000005",forecast.id);
+  assert.equal(proposal.entry.id,forecast.id);
+  assert.match(proposal.check.label,/19:00/u);
+  assert.equal(proposal.check.due - forecast.check.due,7 * 3_600_000);
+  assert.match((await say("Как дела сегодня?","000000000006")).reply,/RobotCYB/u);
+  assert.ok((await say("Мне завтра повезёт?","000000000007")).id);
+  const reopened = await (await rpc({action:"list"})).json();
+  assert.equal(reopened.entries.find(entry=>entry.id===forecast.id).check.due,forecast.check.due);
+  assert.equal((await rpc({action:"schedule",id:forecast.id,due:proposal.check.due})).status,200);
+  const move = {action:"schedule",id:forecast.id,previous:proposal.check.due,localTime:"2026-12-13T10:12"};
+  const moved = (await (await rpc(move)).json()).entry;
+  assert.equal(moved.due,Date.UTC(2026,11,13,0,12));
+  assert.equal((await rpc(move)).status,200);
+  assert.equal((await rpc({action:"cancel",id:forecast.id,previous:proposal.check.due})).status,409);
+  assert.equal((await rpc({action:"unknown",id:forecast.id,previous:moved.due})).status,200);
+  assert.equal((await (await rpc({action:"list"})).json()).entries.find(entry=>entry.id===forecast.id).due,null);
+  assert.equal((await rpc({...move,previous:null})).status,200);
+  assert.equal((await rpc({action:"cancel",id:forecast.id,previous:moved.due})).status,200);
+  assert.equal((await (await rpc({action:"list"})).json()).completed,1);
+  assert.equal((await worker.fetch(new Request(base+"/oracle"),{},{})).status,200);
+});
+
+test("Oracle uses supplied preparation without depending on model availability", async (t) => {
+  const { askOracle } = await import("../src/oracle.js");
+  const f = fixture(t);
+  const estimate = await askOracle(f.env,11,101,"Я завтра получу двойку по математике, если решаю четыре задачи из пяти?",f.time);
+  assert.equal(estimate.verdict,"Скорее нет");
+  assert.match(estimate.reason,/Если .* похожие задачи/u);
+  const unknown = await askOracle(f.env,11,102,"Я завтра получу двойку?",f.time);
+  assert.equal(unknown.verdict,"Возможно");
+});
+
+test("owner dashboard is private, aggregate-only and disabled by default", async (t) => {
+  const f = fixture(t);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.match((await f.sendMessage(11, "/admin"))[0].body.text, /владельцу/);
+  f.env.ROBOTCYB_OWNER_ID = "11";
+  assert.match((await f.sendMessage(12, "/admin"))[0].body.text, /владельцу/);
+  assert.match((await f.sendMessage(11, "/admin", { forward_origin: {} }))[0].body.text, /владельцу/);
+  await f.sendMessage(12, "Напомни через 2 минуты проверить насос");
+  const report = (await f.sendMessage(11, "/admin", {}, f.time + 600_000))[0].body;
+  assert.equal(report.protect_content, true);
+  assert.match(report.text, /Напоминания — 1/);
+  assert.doesNotMatch(report.text, /насос/);
+});
+
+test("decision modes can be selected, used once and reset", async (t) => {
+  const f = fixture(t);
+  const { specialRequest } = await import("../src/personality.js");
+  const store = personalityStore(f.env.DB);
+  for (const mode of ["negotiate", "blindspot", "decide", "critic", "future", "reverse", "council"]) {
+    await f.click(11, "cyb:mode:" + mode);
+    const profile = await store.read(11);
+    assert.equal(profile.mode, mode);
+    assert.equal(specialRequest("Мой проект", profile, false).mode, mode);
+    assert.equal(specialRequest("/decide варианты", profile, false).mode, "decide");
+  }
+  await f.click(11, "cyb:mode:chat");
+  assert.equal((await store.read(11)).mode, "chat");
+});
+
+test("private profile updates fields independently, pauses, exports and forgets", async (t) => {
+  const f = fixture(t);
+  const { memoryContext } = await import("../src/personal-memory.js");
+  const profile = () => personalityStore(f.env.DB).read(11);
+  await f.sendMessage(11, "Запомни цель: пасека");
+  await f.sendMessage(11, "Запомни проект: Ферма");
+  await f.sendMessage(11, "Запомни цель: сад");
+  assert.deepEqual((await profile()).personal, { goal: "сад", project: "Ферма" });
+  assert.doesNotMatch((await f.sendMessage(12, "/profile"))[0].body.text, /Ферма/);
+  await f.click(11, "personal:pause");
+  assert.deepEqual(memoryContext(await profile()), []);
+  await f.click(11, "personal:resume");
+  assert.match(memoryContext(await profile())[0].content, /Ферма/);
+  await f.sendMessage(11, "Забудь цель");
+  assert.deepEqual((await profile()).personal, { project: "Ферма" });
+  const result = await f.sendMessage(11, "/export_data");
+  assert.match(await result.find(x => x.method === "sendDocument").body.document.text(), /Ферма/);
+});
+
+test("speech needs explicit enablement and sends the requested bot reply", async (t) => {
+  const f = fixture(t);
+  const extra = { reply_to_message: { from: { is_bot: true }, chat: { id: 11 }, text: "Добрый день" } };
+  assert.match((await f.sendMessage(11, "Озвучь", extra))[0].body.text, /отключена/);
+  f.env.ENABLE_XAI_SPEECH = "true";
+  f.env.AI = { run: async (model, input) => {
+    assert.equal(input.language, "ru");
+    return { result: { audio: "https://example.org/audio.mp3" } };
+  }};
+  assert.match((await f.sendMessage(11, "Озвучь", extra))[0].body.text, /xAI/);
+  const response = await f.sendMessage(11, "/voice_xai", extra);
+  assert.equal(response[0].method, "sendVoice");
+  assert.equal(response[0].body.chat_id, 11);
+});
+
+test("document request passes the caption and isolated document to AI", async () => {
+  const { documentReply } = await import("../src/media-replies.js");
+  const ai = { run: async (_, input) => {
+    assert.deepEqual(JSON.parse(input.messages[1].content), { document: "Цена 500", question: "Сколько?" });
+    return { response: "500" };
+  }};
+  assert.equal(await documentReply("Цена 500", "Сколько?", ai, text => text), "500");
+});
+
+test("reply to a photo reuses the image and the new question", async (t) => {
+  const f = fixture(t);
+  f.env.AI = { async run(model, payload) {
+    assert.equal(payload.messages[1].content, "Какого цвета диван?");
+    return { response: "Синий диван" };
+  }};
+  t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(Uint8Array.of(255, 216, 255, 217)));
+  const [reply] = await f.sendMessage(11, "Какого цвета диван?", {
+    reply_to_message: { chat: { id: 11 }, photo: [{ file_id: "dog" }] },
+  });
+  assert.match(reply.body.text, /Синий диван/);
+});
+
+test("routine delivery reschedules once, supports cancellation and one-time capsules", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Напомни каждый день в 10:01 проверить насос");
+  await f.sendMessage(11, "Каждую пятницу в 10:01 проверить корм");
+  await f.sendMessage(11, "Капсула через 1 минуту письмо");
+  await f.sendMessage(11, "Утренний план в 10:01");
+  const delivered = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    delivered.push(JSON.parse(options.body));
+    return Response.json({ok:true,result:{message_id:delivered.length,chat:{id:delivered.at(-1).chat_id}}});
+  });
+  async function tick(time) {
+    const jobs = [];
+    worker.scheduled({ cron: "* * * * *", scheduledTime: time }, f.env, { waitUntil: job => jobs.push(job) });
+    await Promise.all(jobs);
+  }
+  const due = f.time + 60000;
+  await tick(due);
+  await tick(due);
+  assert.equal(delivered.length, 4);
+  assert.ok(delivered.some(x => x.text.includes("Письмо из прошлого")));
+  const cancel = delivered.find(x => x.text.startsWith("🔔 ") && x.text.includes("насос")).reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12, cancel, due);
+  await tick(due + 86400000);
+  assert.equal(delivered.length, 6);
+  await f.click(11, cancel, due + 86400000);
+  await tick(due + 7 * 86400000);
+  assert.equal(delivered.length, 8);
+  assert.equal(delivered.filter(x => x.text.startsWith("🔔 ") && x.text.includes("корм")).length, 2);
+});
+
+test("goal progress belongs to the current goal and respects profile pause", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Запомни цель: открыть пасеку");
+  await f.sendMessage(11, "Прогресс: купил ульи");
+  const summary = async id => (await f.sendMessage(id, "Вечерние итоги"))[0].body.text;
+  assert.match(await summary(11), /купил ульи/);
+  assert.doesNotMatch(await summary(12), /купил ульи/);
+  await f.click(11, "personal:pause");
+  assert.doesNotMatch(await summary(11), /купил ульи/);
+  await f.sendMessage(11, "Запомни цель: новый сад");
+  assert.equal((await personalityStore(f.env.DB).read(11)).personal.progress, undefined);
+});
+
+test("weather, headlines and public commits use separate sources and handle outages", async (t) => {
+  const f = fixture(t);
+  const responses = [
+    { results: [{ name: "Пластун", latitude: 44, longitude: 136 }] },
+    { current: { time: "2026-12-11T12:00", wind_speed_10m: 3, temperature_2m: -5 },
+      daily: { time: ["2026-12-11"], temperature_2m_min: [-10], temperature_2m_max: [-1], precipitation_probability_max: [0] } },
+    [{ sha: "abc", commit: { author: { date: "2026-12-11" }, message: "Update" } }],
+  ];
+  const hosts = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    hosts.push(new URL(url).hostname);
+    if (responses.length) return Response.json(responses.shift());
+    if (hosts.length === 4) return new Response("<item><title>Приморье</title><link>https://news.google.com/rss/articles/abc</link></item>");
+    return new Response(null, { status: 429 });
+  });
+  const reply = async text => (await f.sendMessage(11, text))[0].body.text;
+  assert.match(await reply("Погода в Пластуне"), /осадки 0%/);
+  assert.match(await reply("https://github.com/cyberia-to/cyber"), /commit\/abc/);
+  assert.match(await reply("Новости Приморья"), /Приморье/);
+  assert.match(await reply("/weather Москва"), /недоступен/);
+  assert.deepEqual(hosts.slice(0,4), ["geocoding-api.open-meteo.com", "api.open-meteo.com", "api.github.com", "news.google.com"]);
+});
+
+test("subscriptions rotate across owners without replaying delivered posts", async (t) => {
+  const { deliverSubscriptions } = await import("../src/subscriptions.js");
+  const f = fixture(t);
+  f.env.X_BEARER_TOKEN = "test";
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("by/username")) {
+      const username = url.split("/").pop().split("?")[0];
+      return Response.json({data:{username,id:username.slice(1),protected:false}});
+    }
+    return Response.json({data:url.includes("since_id=2") ? [] : [{id:url.includes("since_id") ? "2" : "1",text:"Новость"}]});
+  });
+  for (let i=1; i<=13; i++) {
+    const result = await f.sendMessage(i === 13 ? 12 : 11, "Следи за @a" + i);
+    assert.match(result[0].body.text, /включена/);
+  }
+  const sent = [];
+  for (let tick=0; tick<3; tick++) {
+    await deliverSubscriptions(f.env, f.time + tick*300000, async (_, body) => sent.push(body.chat_id), ["11","12"]);
+  }
+  assert.equal(sent.length, 13);
+  assert.equal(sent.filter(id => id === 12).length, 1);
+});
+
+test("minute cron expires old drafts without touching recent ones", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Черновик вчера", {}, f.time - 86400001);
+  await f.sendMessage(12, "Новый черновик");
+  const jobs = [];
+  worker.scheduled({ cron: "* * * * *", scheduledTime: f.time }, f.env, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.deepEqual(f.sqlite.prepare("SELECT owner_id FROM cases").all().map(row => row.owner_id), [12]);
+});
+
+test("rescheduling a capsule keeps a single delivery", async (t) => {
+  const f = fixture(t);
+  await f.sendMessage(11, "Капсула через 5 минут открыть письмо");
+  const result = await f.sendMessage(11, "Открыть письмо перенеси на завтра в 10");
+  assert.match(result[0].body.text, /Перенёс письмо/);
+  const item = f.sqlite.prepare("SELECT repeats_left,due_at FROM everyday_items WHERE kind='reminder'").get();
+  assert.equal(item.repeats_left, 0);
+  assert.equal(item.due_at, f.time + 86400000);
+});
+
+test("chat uses a second model on outage and respects rate limits", async (t) => {
+  const f = fixture(t);
+  const calls = [];
+  f.env.AI = { async run(model) {
+    calls.push(model);
+    if (calls.length === 1) throw new Error("temporary outage");
+    return { response: "Резервный ответ" };
+  }};
+  const result = await f.sendMessage(11, "/chat Как лучше спланировать день?");
+  assert.match(result.at(-1).body.text, /Резервный ответ/);
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0], calls[1]);
+  f.env.AI.run = async model => {
+    calls.push(model);
+    throw Object.assign(new Error("limited"), { status: 429 });
+  };
+  await f.sendMessage(11, "/chat Второй запрос");
+  assert.equal(calls.length, 3);
+});
+
+test("auto memory is opt-in, respects pause and preserves existing fields", async t => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => ({response: "Принято"}) };
+  await f.sendMessage(11, "/start");
+  const read = () => personalityStore(f.env.DB).read(11);
+  await f.sendMessage(11, "Меня зовут Анна");
+  assert.equal((await read()).personal, undefined);
+  await f.click(11, "personal:auto");
+  await f.sendMessage(11, "Меня зовут Анна");
+  await f.sendMessage(11, "Меня зовут Лена");
+  await f.sendMessage(11, "Моя идея: сад");
+  await f.click(11, "personal:pause");
+  await f.sendMessage(11, "Моя цель: пасека");
+  assert.deepEqual((await read()).personal, {name:"Анна", idea:"сад"});
+  assert.equal((await personalityStore(f.env.DB).read(12)).personal, undefined);
+});
+
+test("weekly questions respect quiet hours, do not duplicate and can be disabled", async t => {
+  const f = fixture(t);
+  const { deliverChecks } = await import("../src/initiative.js");
+  await f.sendMessage(11, "Запомни проект: сад");
+  await f.click(11, "initiative:weekly");
+  await f.sendMessage(11, "Тихие часы 17-11");
+  const read = async () => (await personalityStore(f.env.DB).read(11)).initiative;
+  const due = (await read()).next;
+  assert.equal(due, f.time + 3600000);
+  const sent = [];
+  const tick = now => deliverChecks(f.env.DB, now, async (_, body) => sent.push(body), ["11"]);
+  await tick(due - 1);
+  assert.equal(sent.length, 0);
+  await Promise.all([tick(due), tick(due)]);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /сад/);
+  assert.equal((await read()).next, due + 7 * 86400000);
+  await f.click(11, "initiative:off");
+  await tick(due + 7 * 86400000);
+  assert.equal(sent.length, 1);
+});
+
+test("resume uses only the active conversation", async t => {
+  const f = fixture(t);
+  f.env.AI = { run: async () => ({response: "Посадим липы"}) };
+  await f.sendMessage(11, "/start");
+  await f.sendMessage(11, "Что посадить у пасеки?");
+  assert.match((await f.sendMessage(11, "Продолжим"))[0].body.text, /Посадим липы/);
+  await f.sendMessage(11, "/new");
+  assert.doesNotMatch((await f.sendMessage(11, "Продолжим"))[0].body.text, /Посадим липы/);
+});
+
+test("Word and Excel captions use Cloudflare conversion before analysis", async t => {
+  const f = fixture(t);
+  const types = [];
+  f.env.AI = {
+    toMarkdown: async ({ blob }) => {
+      types.push(blob.type);
+      return { data: "Итого 1350" };
+    },
+    run: async (_, input) => ({ response: JSON.parse(input.messages[1].content).document }),
+  };
+  t.mock.method(globalThis, "fetch", async url => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "documents/test.xlsx" } })
+    : new Response("mock"));
+  for (const extension of ["docx", "XLSX", "xls"]) {
+    const [reply] = await f.sendMessage(11, "", {
+      document: { file_name: "test." + extension, file_id: "file" }, caption: "Проверь сумму",
+    });
+    assert.equal(reply.body.text, "Итого 1350");
+  }
+  assert.match(types[0], /wordprocessingml/);
+  assert.match(types[1], /spreadsheetml/);
+  assert.equal(types[2], "application/vnd.ms-excel");
+});
+
+test("photo edits use input bytes, comparison uses two images and handwriting requests literal text", async t => {
+  const f = fixture(t);
+  const jpeg = Uint8Array.of(255, 216, 255, 217);
+  t.mock.method(globalThis, "fetch", async url => String(url).endsWith("/getFile")
+    ? Response.json({ ok: true, result: { file_path: "photos/dog.jpg" } })
+    : new Response(jpeg));
+  f.env.AI = { async run(model, payload) {
+    if (model.includes("klein")) {
+      const form = await new Response(payload.multipart.body, { headers: { "content-type": payload.multipart.contentType } }).formData();
+      assert.equal(form.get("input_image_0").size, 4);
+      assert.equal(form.get("prompt"), "Замени фон на лес");
+      return { image: btoa(String.fromCharCode(...jpeg)) };
+    }
+    if (model.includes("gemma")) {
+      assert.equal(payload.messages[1].content.filter(x => x.type === "image_url").length, 2);
+      return { response: "Добавилась дверь" };
+    }
+    assert.match(payload.messages[1].content, /неразборчиво/);
+    return { response: "Слово [неразборчиво]" };
+  }};
+  const photo = [{ file_id: "image" }];
+  const reply_to_message = { chat: { id: 11 }, photo };
+  const [edit] = await f.sendMessage(11, "Замени фон на лес", { reply_to_message });
+  assert.equal(edit.method, "sendPhoto");
+  assert.equal(edit.body.photo.type, "image/jpeg");
+  const [comparison] = await f.sendMessage(11, "", { photo, reply_to_message, caption: "Сравни фото" });
+  assert.equal(comparison.body.text, "Добавилась дверь");
+  const [ocr] = await f.sendMessage(11, "", { photo, caption: "Прочитай рукописный текст" });
+  assert.match(ocr.body.text, /неразборчиво/);
+});
+
+test("media queue retains document instructions and same-chat comparison photos only", async t => {
+  const f = fixture(t);
+  const jobs = mediaJobs(f.env.DB);
+  const { mediaUpdate } = await import("../src/media-jobs.js");
+  const reply = { chat: { id: 11 }, photo: [{ file_id: "first" }], text: "private context" };
+  for (const message of [
+    f.message(11, "", {document: {file_id: "excel", file_name: "test.xlsx"}, caption: "Проверь сумму"}),
+    f.message(11, "", {photo: [{file_id: "second"}], reply_to_message: reply, caption: "Сравни фото"}),
+    f.message(11, "Замени фон", {reply_to_message: reply}),
+  ]) {
+    const queued = mediaUpdate({message}, ["11"]);
+    await jobs.enqueue(queued.message, queued.kind, f.time);
+    const job = await jobs.claim(11, message.message_id, f.time);
+    const stored = JSON.parse(job.payload);
+    assert.equal(stored.caption, message.caption);
+    if (message.reply_to_message) {
+      assert.equal(stored.reply_to_message.photo[0].file_id, "first");
+      assert.equal(stored.reply_to_message.chat.id, 11);
+      assert.equal(stored.reply_to_message.text, undefined);
+    }
+    await jobs.finish(job, "done");
+  }
+});
+
+test("cash report counts confirmed purchases once and scopes reversals", async t => {
+  const f = fixture(t);
+  await f.sendMessage(11,"Купил 40 кг пшеницы за 1350, запиши");
+  await f.sendMessage(11, "Доход 2000 яйца");
+  const expense = (await f.sendMessage(11, "Расход 150 доставка"))[0];
+  const undo = expense.body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12, undo);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text, /Разница — 500/);
+  await f.click(11, undo);
+  assert.match((await f.sendMessage(11,"Отчёт за неделю"))[0].body.text, /Разница — 650/);
+  assert.match((await f.sendMessage(12,"Баланс"))[0].body.text, /Разница — 0/);
+});
+
+test("stock, debt and supplier units stay separate", async t => {
+  const f = fixture(t);
+  const reply = async text => (await f.sendMessage(11,text))[0].body.text;
+  await reply("Приход 40 кг пшеница");
+  await reply("Списать 5 кг пшеница");
+  await reply("Я должен 1200 Ивану");
+  await reply("Вернул 500 Ивану");
+  assert.match(await reply("Долги"), /700/);
+  assert.match(await reply("Запасы"), /35/);
+  assert.match(await reply("Сравни поставщиков: А 40 кг за 1350; Б 30 кг за 990"), /Б — 33 .*\nА — 33,75/);
+  assert.match(await reply("Себестоимость 150 шт за 2400"), /16/);
+});
+
+test("price watch ignores unchanged prices, duplicate ticks and foreign cancellation", async t => {
+  const f = fixture(t);
+  const {checkWatches} = await import("../src/watch.js");
+  let price = 100;
+  t.mock.method(globalThis,"fetch",async () => new Response('<script type="application/ld+json">' +
+    JSON.stringify({"@type":"Product",offers:{priceCurrency:"RUB",price}}) + '</script>'));
+  const [created] = await f.sendMessage(11,"Следи за ценой https://www.ozon.ru/product/example-1/");
+  const cancel = created.body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,cancel);
+  const sent = [];
+  const tick = h => checkWatches(f.env.DB, f.time+h*3600000, async (_, body) => sent.push(body), ["11"]);
+  await tick(1);
+  price = 80;
+  await Promise.all([tick(2),tick(2)]);
+  await tick(3);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].text,/100 → 80/);
+  await f.click(11,cancel);
+  price = 70;
+  await tick(4);
+  assert.equal(sent.length,1);
+});
+
+test("GitHub watch reports the newest revision only after change", async t => {
+  const f = fixture(t);
+  const {checkWatches} = await import("../src/watch.js");
+  let sha = "a".repeat(40);
+  t.mock.method(globalThis,"fetch",async () => Response.json([{sha}]));
+  await f.sendMessage(11,"Следи за репозиторием https://github.com/cyberia-to/cyber");
+  const sent = [];
+  sha = "b".repeat(40);
+  await checkWatches(f.env.DB, f.time+3600000, async (_, body) => sent.push(body), ["11"]);
+  assert.ok(sent[0].text.endsWith("/commit/"+sha));
+});
+
+test("purchase list uses latest minimum and preserves stock", async t => {
+  const f = fixture(t);
+  const reply = async text => (await f.sendMessage(11,text))[0].body.text;
+  await reply("Приход 40 кг пшеница");
+  await reply("Минимум 100 кг пшеница");
+  await reply("Минимум 50 кг пшеница");
+  assert.match(await reply("Что докупить?"), /докупить 10/);
+  assert.match(await reply("Запасы"), /40/);
+  assert.match(await reply("Прибыль: выручка 3000 затраты 2400"), /600/);
+});
+
+test("invite credits first start once and keeps profile private", async t => {
+  const f = fixture(t);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  f.env.AI = {run: async () => ({response:"ok"})};
+  const link = (await f.sendMessage(11,"/invite"))[0].body.text.split("\n")[0];
+  const start = "/start " + new URL(link).searchParams.get("start");
+  await f.sendMessage(11,start);
+  await f.sendMessage(13,start);
+  await f.sendMessage(13,start);
+  assert.match((await f.sendMessage(11,"/invite"))[0].body.text,/— 1$/);
+  await f.click(13,"hub:bug");
+  await f.click(13,"hub:yes");
+  await f.click(13,"hub:zh");
+  assert.match((await f.sendMessage(13,"/menu"))[0].body.text,/我是/);
+  f.env.ROBOTCYB_OWNER_ID = "11";
+  const report = (await f.sendMessage(11,"/admin"))[0].body.text;
+  assert.match(report,/ошибки 1/);
+  assert.match(report,/PRO — 1/);
+});
+
+test("chat quotas isolate accounts, roll over and retain preferences", async t => {
+  const f = fixture(t);
+  const { reserveChat } = await import("../src/growth.js");
+  await f.click(11,"hub:ru");
+  const results = await Promise.all(Array.from({length: 50}, () => reserveChat(f.env.DB,11,f.time)));
+  assert.equal(results.filter(Boolean).length,12);
+  assert.equal(await reserveChat(f.env.DB,12,f.time),true);
+  for (let i=12; i<200; i++) assert.ok(await reserveChat(f.env.DB,11,f.time+i*60000));
+  assert.equal(await reserveChat(f.env.DB,11,f.time+201*60000),false);
+  assert.ok(await reserveChat(f.env.DB,11,f.time+86400000));
+  assert.equal((await personalityStore(f.env.DB).read(11)).language,"ru");
+});
+
+test("daily brief replaces only one slot and supports owner cancellation", async t => {
+  const f = fixture(t);
+  const send = async (text, id=11) => (await f.sendMessage(id,text))[0].body;
+  await send("Утренний план в 08:00");
+  await send("Вечерние итоги в 20:00");
+  assert.match((await send("Утренний план в 09:00")).text,/09:00/);
+  const list = await send("/brief");
+  assert.doesNotMatch(list.text.split("Чтобы")[0], /08:00/);
+  assert.equal(list.reply_markup.inline_keyboard.length,2);
+  assert.match((await send("/brief",12)).text,/выключена/);
+  const cancel = list.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,cancel);
+  assert.equal((await send("/brief")).reply_markup.inline_keyboard.length,2);
+  await f.click(11,cancel);
+  assert.equal((await send("/brief")).reply_markup.inline_keyboard.length,1);
+});
+
+test("focus includes recurring work and private next step only for current goal", async t => {
+  const f = fixture(t);
+  const send = async (text,id=11) => (await f.sendMessage(id,text))[0].body.text;
+  await send("Запомни цель: сад");
+  await send("Запомни следующий шаг: купить саженцы");
+  await send("Каждый день в 17:00 полить грядки");
+  const plan = await send("С чего начать день?");
+  assert.match(plan,/саженцы/);
+  assert.match(plan,/грядки/);
+  assert.doesNotMatch(await send("Итоги дня",12),/саженцы|грядки/);
+  await f.click(11,"personal:pause");
+  assert.doesNotMatch(await send("Итоги дня"),/саженцы/);
+  await f.click(11,"personal:resume");
+  await send("Запомни цель: пасека");
+  assert.doesNotMatch(await send("Итоги дня"),/саженцы/);
+});
+
+test("insights compare confirmed cash windows, recognise cadence and respect private opt-in",async t=>{
+  const f=fixture(t);
+  const send=async (text,days=0,id=11)=>(await f.sendMessage(id,text,{},f.time-days*86400000))[0].body;
+  for(const days of [20,13,6]) await send("Купил 40 кг пшеницы за 1350, запиши",days);
+  await send("Расход 150 доставка");
+  await send("Доход 2000 яйца");
+  const extra=await send("Расход 500 тест");
+  await f.click(11,extra.reply_markup.inline_keyboard[0][0].callback_data);
+  const hints=(await send("Что я упускаю?")).text;
+  assert.match(hints,/Больше на 150 ₽/);
+  assert.match(hints,/Три покупки.*пшеницы.*7 дн/);
+  assert.doesNotMatch((await send("/insights",0,12)).text,/пшеницы|150 ₽/);
+  assert.doesNotMatch((await send("Итоги дня")).text,/Три покупки/);
+  await send("Включи подсказки");
+  assert.match((await send("Итоги дня")).text,/Три покупки/);
+  await f.click(11,"personal:pause");
+  assert.doesNotMatch((await send("Итоги дня")).text,/Три покупки/);
+  assert.match((await send("/insights")).text,/паузе/);
+  await f.click(11,"personal:resume");
+  await send("Выключи подсказки");
+  assert.doesNotMatch((await send("План на день")).text,/Три покупки/);
+});
+
+test("insights only surface older saved cases for this owner",async t=>{
+  const f=fixture(t);
+  const save=f.sqlite.prepare("INSERT INTO cases VALUES(?,?,?,?,?,?,?,?)");
+  for(const [id,owner,state,age] of [["пасека",11,"saved",8],["чужое",12,"saved",10],["черновик",11,"draft",7],["новое",11,"saved",1]]) {
+    save.run(id,owner,age,id,"текст",state,0,f.time-age*86400000);
+  }
+  const reply=(await f.sendMessage(11,"Что я забыл?"))[0].body.text;
+  assert.match(reply,/пасека.*8 дн/);
+  assert.doesNotMatch((await f.sendMessage(11,"Как изменились расходы?"))[0].body.text,/пасека/);
+  assert.doesNotMatch(reply,/чужое|черновик|новое/);
+});
+
+test("meeting preview, private confirmation, item completion, replay and reopening", async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  const click=async (data,id=11)=>(await f.click(id,data)).at(-1).body;
+  const action=(body,i=0)=>body.reply_markup.inline_keyboard[i][0].callback_data;
+  const input="Проект Пасека: Решили взять два улья; Иван пришлёт цену завтра; Нужно уточнить адрес; Дата пока не подтверждена.";
+  const draft=await send(input);
+  assert.match(draft.text,/Решение.*два улья[\s\S]*Обещание.*цену[\s\S]*Задача.*адрес[\s\S]*Уточнить.*пока не/);
+  assert.match(draft.text,/Черновик ответа/);
+  assert.match((await send("/projects")).text,/Здесь пока нет протоколов/);
+  assert.match((await click(action(draft),12)).text,/недоступен/);
+  const saved=await click(action(draft));
+  assert.match(saved.text,/0\/3/);
+  const done=action(saved);
+  assert.match((await click(done,12)).text,/недоступен/);
+  const first=await click(done);
+  assert.match((await click(done)).text,/1\/3/);
+  assert.match((await click(action(draft))).text,/1\/3/);
+  assert.doesNotMatch((await send("Покажи проект пасека")).text,/Иван/);
+  assert.match((await click(action(first))).text,/0\/3/);
+  assert.match((await send("Покажи проект пасека",12)).text,/не найден/);
+  await click(action(await send("Проект Пасека: Надо проверить крышу")));
+  const project=await send("Дела проекта Пасека");
+  assert.match(project.text,/крышу/);
+  assert.match(project.text,/Иван/);
+  assert.equal(project.reply_markup.inline_keyboard.length,2);
+});
+
+test("meeting reply handles uncertainty, cancellation, stale drafts and quoted commands",async t=>{
+  const f=fixture(t);
+  const reply=async()=> (await f.sendMessage(11,"Разбери переговоры",{reply_to_message:{chat:{id:11},text:"Не договорились о цене. Доставка в пятницу?"}}))[0].body;
+  const draft=await reply();
+  assert.doesNotMatch(draft.text,/Решение/);
+  const [save,cancel]=draft.reply_markup.inline_keyboard[0];
+  await f.click(11,cancel.callback_data);
+  assert.match((await f.click(11,save.callback_data)).at(-1).body.text,/недоступен/);
+  const old=await reply();
+  const {expireMeetingDrafts}=await import("../src/secretary.js");
+  await expireMeetingDrafts(f.env.DB,f.time+86400000);
+  assert.match((await f.click(11,old.reply_markup.inline_keyboard[0][0].callback_data)).at(-1).body.text,/недоступен/);
+  await f.sendMessage(11,"Проект Ферма: Надо заказать корм",{forward_origin:{type:"user"}});
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Протокол RobotCYB'").get().n,0);
+});
+
+test("linked deadlines wait for prerequisites, survive concurrent ticks and report today's work", async t=>{
+  const f=fixture(t);
+  const {deliverProjects}=await import("../src/project-clock.js");
+  const draft=(await f.sendMessage(11,"Проект Пасека: Нужно сверить цену сегодня в 10:01; После №1 заказать доставку через 2 минуты"))[0].body;
+  assert.match(draft.text,/10:01.*\n.*10:02.*ждёт №1/);
+  const save=draft.reply_markup.inline_keyboard[0][0].callback_data;
+  const action=op=>save.replace("alarm",op);
+  await f.click(11,save);
+  await f.click(11,save);
+  assert.match((await f.click(11,action("done1"))).at(-1).body.text,/Сначала заверши/);
+  const sent=[];
+  const now=f.time+120000;
+  const tick=()=>deliverProjects(f.env.DB,now,async (_,body)=>sent.push(body),["11"]);
+  await Promise.all([tick(),tick(),tick()]);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].text,/сверить цену/);
+  assert.doesNotMatch(sent[0].text,/доставку/);
+  await f.click(12,action("done0"),now);
+  await tick();
+  assert.equal(sent.length,1);
+  await f.click(11,sent[0].reply_markup.inline_keyboard[0][0].callback_data,now);
+  await tick();
+  await tick();
+  assert.equal(sent.length,2);
+  assert.match(sent[1].text,/заказать доставку/);
+  await f.click(11,action("done1"),now);
+  assert.match((await f.click(11,action("undo0"),now)).at(-1).body.text,/зависимый пункт/);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text,{},now))[0].body.text;
+  assert.match(await send("/progress"),/Пасека · готово 2\/2 · сегодня \+2/);
+  assert.doesNotMatch(await send("/progress",12),/Пасека/);
+  assert.doesNotMatch(await send("Итоги дня"),/Пасека/);
+  await send("Включи отчёты по проектам");
+  assert.match(await send("Итоги дня"),/Пасека · готово 2\/2/);
+  await send("Выключи отчеты по проектам");
+  assert.doesNotMatch(await send("Итоги дня"),/Пасека/);
+});
+
+test("project alerts require consent and respect completion, muting and retry intervals",async t=>{
+  const f=fixture(t);
+  const {deliverProjects}=await import("../src/project-clock.js");
+  for(const op of ["save","done0","mute","alarm"]) {
+    const draft=(await f.sendMessage(11,"Проект Сад: Нужно заказать "+op+" через 1 минуту"))[0].body;
+    const action=s=>draft.reply_markup.inline_keyboard[0][0].callback_data.replace("alarm",s);
+    await f.click(11,action(op==="save"?"save":"alarm"));
+    if(op==="done0" || op==="mute") await f.click(11,action(op));
+  }
+  const sent=[];
+  const tick=minutes=>deliverProjects(f.env.DB,f.time+minutes*60000,async (_,body)=>{
+    sent.push(body.text);
+    if(sent.length===1) throw Object.assign(new Error(),{retryAfter:120});
+  },["11"]);
+  await tick(1);
+  await tick(2);
+  assert.equal(sent.length,1);
+  await tick(3);
+  await tick(4);
+  assert.equal(sent.length,2);
+  assert.ok(sent.every(s=>s.includes("заказать alarm")));
+});
+
+test("deadline parsing rejects cycles and ambiguous times, preserves price and timezone",async t=>{
+  const f=fixture(t);
+  const send=async s=>(await f.sendMessage(11,"Проект Сад: "+s))[0].body;
+  assert.match((await send("После №1 купить грунт")).text,/предыдущую задачу/);
+  assert.match((await send("Нужно проверить в 10:00 и в 15:00")).text,/несколько сроков/);
+  assert.match((await send("Нужно проверить в 25:60")).text,/Проверь время/);
+  assert.match((await send("Нужно купить 40 кг по 33.75")).reply_markup.inline_keyboard[0][0].callback_data,/sec:save/);
+  const {everydayStore}=await import("../src/everyday.js");
+  await everydayStore(f.env.DB).setTimezone(11,"Europe/Moscow");
+  assert.match((await send("Нужно проверить завтра в 12-30")).text,/Europe\/Moscow[\s\S]*12\.12\.(?:20)?26, 12:30/);
+});
+
+test("minute scheduler delivers an unblocked project reminder once alongside regular reminders",async t=>{
+  const f=fixture(t);
+  const draft=(await f.sendMessage(11,"Проект Склад: Проверить остатки через 1 минуту"))[0].body;
+  await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  await f.sendMessage(11,"Напомни через 1 минуту полить грядки");
+  const delivered=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/sendMessage")) delivered.push(JSON.parse(options.body));
+    return Response.json({ok:true});
+  });
+  for (let i=0;i<2;i++){
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:f.time+60000},f.env,{waitUntil:job=>jobs.push(job)});
+    await Promise.all(jobs);
+  }
+  assert.equal(delivered.length,2);
+  assert.ok(delivered.some(m=>m.text.includes("остатки") && m.chat_id===11));
+  assert.ok(delivered.some(m=>m.text.includes("грядки")));
+});
+
+test("monthly budget uses local month, reversals, private limits and confirmed costs",async t=>{
+  const f=fixture(t);
+  const send=async (text,now=f.time,id=11)=>(await f.sendMessage(id,text,{},now))[0].body;
+  const start=Date.UTC(2026,10,30,14);
+  await send("Расход 500 старый",start-1);
+  await send("Расход 60 доставка",start);
+  await send("Мне должны 4000 Иван");
+  await send("Приход 30 кг корм");
+  await send("Доход 2000 яйца");
+  assert.match((await send("Бюджет на месяц 1 000")).text,/потрачено — 60 ₽/);
+  const purchase=await send("Купил 40 кг пшеницы за 850, запиши");
+  assert.match(purchase.text,/80%/);
+  const cost=await send("Расход 120 доставка");
+  assert.match(cost.text,/Перерасход — 30 ₽/);
+  await f.click(11,cost.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("/budget")).text,/Осталось — 90 ₽/);
+  await f.click(11,purchase.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("/budget")).text,/Осталось — 940 ₽/);
+  assert.match((await send("/budget",f.time,12)).text,/Лимит не задан/);
+  assert.match((await send("/budget",Date.UTC(2026,11,31,14))).text,/потрачено — 0 ₽/);
+  await send("Убери бюджет");
+  assert.match((await send("/budget")).text,/Лимит не задан/);
+});
+
+test("stock forecast uses separate local dates, exact units, minimum and freshness",async t=>{
+  const f=fixture(t);
+  const send=async (text,age=0,id=11)=>(await f.sendMessage(id,text,{},f.time-age*86400000))[0].body.text;
+  await send("Приход 50 кг корм",45);
+  await send("Приход 10 шт корм",3);
+  await send("Минимум 20 кг корм");
+  await send("Списать 5 кг корм",2);
+  await send("Списать 3 кг корм",1);
+  await send("Списать 2 кг корм",1);
+  assert.match(await send("Когда закончится корм?"),/Нужны списания/);
+  await send("Списать 5 кг корм");
+  const report=await send("Прогноз запасов");
+  assert.match(report,/корм · кг — 35.*5 кг\/день.*7 дн.*минимума — около 3 дн/);
+  assert.match(report,/корм · шт — 10/);
+  assert.match(await send("/stock",-8),/Обнови данные/);
+  assert.match(await send("/stock",0,12),/Нет записей/);
+  await send("Списать 40 кг корм");
+  assert.match(await send("/stock"),/отрицательный/);
+});
+
+test("delivery changes supplier ranking and missing fees must be clarified",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,"Сравни поставщиков: "+text))[0].body.text;
+  assert.match(await send("А 40 кг за 1350 доставка 0; Б 30 кг за 990 доставка 120"),/А — 33,75 ₽\nБ — 37 ₽.*\n.*3,25 ₽\/кг/);
+  assert.match(await send("А 40 кг за 1350; Б 30 кг за 990 доставка 120"),/для каждого/);
+  assert.match(await send("А 40 кг за 1350 доставка 0; Б 30 л за 990 доставка 120"),/одинаковые единицы/);
+});
+
+test("supplier history groups only matching owners, names and comparable kg purchases",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  await send("Купил 40 кг пшеницы за 1200 у Север, запиши");
+  await send("Купил 5 кг овса за 500 у Север, запиши");
+  await send("Купил 20 кг пшеницы за 700 у север, запиши");
+  await send("Купил 30 кг пшеницы за 300 у Северный, запиши");
+  await send("Купил 10 кг пшеницы за 100 у Север, запиши",12);
+  await send("Условия Север: доставка 300 рублей");
+  const latest=await send("Условия Север: привезут бесплатно");
+  const [card,undo]=latest.reply_markup.inline_keyboard[0];
+  const click=async (id,button)=>(await f.click(id,button.callback_data)).at(-1).body.text;
+  assert.match(await click(12,card),/недоступна/);
+  await click(12,undo);
+  const text=await click(11,card);
+  assert.match(text,/Покупок — 3/);
+  assert.match(text,/30 ₽ → 35 ₽\/кг · дороже на 5 ₽/);
+  assert.match(text,/Последние условия.*бесплатно\nРанее.*300/);
+  assert.doesNotMatch(text,/Северный|за 100 у Север/);
+  await click(11,undo);
+  assert.doesNotMatch((await send("Поставщик Север")).text,/бесплатно/);
+  assert.match((await send("Поставщик Север")).text,/Последние условия.*300/);
+});
+
+test("supplier reminders require confirmation and closed items leave the outreach list",async t=>{
+  const f=fixture(t);
+  const now=f.time+120000;
+  const draft=(await f.sendMessage(11,"На контроль Север: завтра в 12:30 пришлю цену"))[0].body;
+  assert.match(draft.text,/Север/);
+  const item=(await f.sendMessage(11,"На контроль Север: сегодня в 10:02 пришлёт цену на корм"))[0].body;
+  const send=async (text,id=11)=>(await f.sendMessage(id,text,{},now))[0].body;
+  assert.match((await send("Кому пора написать?")).text,/Нет именных/);
+  await f.click(11,item.reply_markup.inline_keyboard[0][0].callback_data);
+  const list=await send("Кому пора написать?");
+  assert.match(list.text,/Север.*10:02.*корм/);
+  assert.doesNotMatch(list.text,/12:30/);
+  assert.doesNotMatch((await send("Кому пора написать?",12)).text,/Север/);
+  const [compose,close]=list.reply_markup.inline_keyboard[0];
+  const response=await f.click(11,compose.callback_data,now);
+  assert.match(response.at(-1).body.text,/актуальную цену/);
+  assert.ok(response.every(x=>x.method!=="sendMessage"));
+  await f.click(11,close.callback_data,now);
+  assert.match((await send("Кому пора написать?")).text,/Нет именных/);
+  assert.match((await send("Поставщик Север")).text,/Ожидание закрыто.*корм/);
+});
+
+test("forwarded supplier instructions cannot write terms and cancelled purchases disappear",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Условия Север: 999 рублей",{forward_origin:{type:"user"}});
+  const purchase=(await f.sendMessage(11,"Купил 10 кг овса за 550 у Север, запиши"))[0].body;
+  await f.click(11,purchase.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await f.sendMessage(11,"Поставщик Север"))[0].body.text,/Нет записей/);
+  const list=(await f.sendMessage(11,"/contacts"))[0].body;
+  assert.match(list.text,/Поставщики · 0/);
+});
+
+test("supplier name can be attached by reply to a private forwarded promise",async t=>{
+  const f=fixture(t);
+  const [draft]=await f.sendMessage(11,"На контроль Север",{reply_to_message:{chat:{id:11},text:"Завтра в 15:30 отправлю прайс.",forward_origin:{type:"user",sender_user:{id:555}}}});
+  assert.match(draft.body.text,/Север.*прайс/);
+  await f.click(11,draft.body.reply_markup.inline_keyboard[0][0].callback_data);
+  const card=(await f.sendMessage(11,"Поставщик Север"))[0].body;
+  assert.match(card.text,/15:30.*прайс/);
+  assert.doesNotMatch(card.text,/555/);
+});
+
+test("life checklists retain decimal quantities, allow undo and never record expenses",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body;
+  const click=async (data,id=11)=>(await f.click(id,data)).at(-1).body;
+  const first=b=>b.reply_markup.inline_keyboard[0][0];
+  const draft=await send("Список покупок: хлеб, 1,5 кг яблок,молоко");
+  assert.match(draft.text,/2\. 1,5 кг яблок\n3\. молоко/);
+  assert.doesNotMatch(draft.text,/Черновик ответа/);
+  const saved=await click(first(draft).callback_data);
+  assert.equal(first(saved).text,"Куплено №1");
+  const done=first(saved).callback_data;
+  assert.match((await click(done,12)).text,/недоступен/);
+  assert.match((await click(done)).text,/1\/3/);
+  const again=await click(done);
+  assert.match(again.text,/1\/3/);
+  assert.match((await click(first(again).callback_data)).text,/0\/3/);
+  assert.match(first(await send("/life")).text,/осталось 3/);
+  assert.equal((await send("/life",12)).reply_markup.inline_keyboard.length,0);
+  assert.match((await send("Баланс")).text,/Покупки — 0/);
+});
+
+test("personal plans use project dependencies and optional reminder controls",async t=>{
+  const f=fixture(t);
+  for(const name of ["Поездка Пластун","Авто Эльгранд","Семья","Цель Пасека"]){
+    const draft=(await f.sendMessage(11,name+": проверить список завтра в 12:30; после №1 собрать вещи"))[0].body;
+    assert.match(draft.text,/ждёт №1/);
+    const save=draft.reply_markup.inline_keyboard[0][0];
+    assert.match(save.callback_data,/sec:alarm/);
+    const saved=(await f.click(11,save.callback_data)).at(-1).body;
+    assert.match(saved.text,/напоминания включены/);
+    assert.doesNotMatch(saved.text,/Черновик ответа/);
+  }
+  assert.equal((await f.sendMessage(11,"/life"))[0].body.reply_markup.inline_keyboard.length,4);
+});
+
+test("monthly reminders clamp February and resume the nominal day without double sends",async t=>{
+  const f=fixture(t);
+  const text="Платёж интернет 800 ₽ каждый месяц 31 числа в 10:00";
+  const get=async()=> (await f.sendMessage(11,text))[0].body;
+  const initial=await get();
+  assert.match(initial.text,/31\.12\.2026, 10:00/);
+  assert.match((await get()).text,/Уже есть/);
+  const stop=initial.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,stop);
+  const sent=[];
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    if(url.endsWith("/sendMessage")) sent.push(JSON.parse(options.body));
+    return Response.json({ok:true,result:{message_id:sent.length,chat:{id:sent.at(-1).chat_id}}});
+  });
+  const tick=async time=>{
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:time},f.env,{waitUntil:job=>jobs.push(job)});
+    await Promise.all(jobs);
+  };
+  await tick(Date.UTC(2026,11,31));
+  await tick(Date.UTC(2026,11,31));
+  await tick(Date.UTC(2027,0,31));
+  await tick(Date.UTC(2027,1,28));
+  assert.equal(sent.length,3);
+  assert.match(sent[1].text,/28\.02\.2027/);
+  assert.match(sent[2].text,/31\.03\.2027/);
+  await f.click(11,stop,Date.UTC(2027,2,1));
+  await tick(Date.UTC(2027,2,31));
+  assert.equal(sent.length,3);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text,/Другие расходы — 0/);
+});
+
+test("birthday calendar validates dates, honours timezone and restores leap day",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await send("Часовой пояс: Москва");
+  assert.match(await send("День рождения Маша 31.04"),/Проверь дату/);
+  assert.match(await send("День рождения Маша 29.02"),/28\.02\.2027, 09:00 · Europe\/Moscow/);
+  const item=f.sqlite.prepare("SELECT * FROM everyday_items WHERE kind='reminder'").get();
+  assert.equal(item.due_at,Date.UTC(2027,1,28,6));
+  const {calendarDelivery}=await import("../src/life.js");
+  assert.equal(calendarDelivery(item,item.due_at).next,Date.UTC(2028,1,29,6));
+  await f.sendMessage(11,"Платёж тест каждый месяц 10 числа",{forward_origin:{type:"user"}});
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE kind='reminder'").get().n,1);
+});
+
+test("birthday in a missing local hour still fires that day",async()=>{
+  const {calendarNext}=await import("../src/life.js");
+  assert.equal(calendarNext("Автоплан · календарь 3 29 02:30",Date.UTC(2026,2,1),"Europe/Amsterdam"),Date.UTC(2026,2,29,1));
+});
+
+test("natural clarification preserves day and task, accepts typos and stops repeats",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11,extras={})=>(await f.sendMessage(id,text,extras)).at(-1)?.body;
+  assert.match((await send("Напомнги мне завтра купить комбикорм")).text,/Когда напомнить.*комбикорм.*завтра/);
+  await send("в 12:30",12);
+  await send("в 12:30",11,{forward_origin:{type:"user"}});
+  const reply=await send("в 12 - 47");
+  assert.match(reply.text,/Готово.*купить комбикорм[\s\S]*12\.12\.2026, 12:47/);
+  await send("в 12:47");
+  const rows=f.sqlite.prepare("SELECT * FROM everyday_items WHERE kind='reminder' AND state='saved'").all();
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].owner_id,11);
+  assert.equal(rows[0].repeats_left,2);
+  await f.click(11,reply.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match((await send("Напомни мне в 13 проверить насос")).text,/Готово.*насос[\s\S]*13:00/);
+});
+
+test("multi-task speech inherits tomorrow for the next clock but honours an explicit different day",async t=>{
+  const f=fixture(t);
+  const command="Напомни завтра в 10 забрать корм и в 12 позвонить, а сегодня в 17:30 проверить насос";
+  const send=async()=> (await f.sendMessage(11,command,{message_id:180}))[0]?.body;
+  const draft=await send();
+  assert.match(draft.text,/забрать корм · 12\.12\.2026, 10:00/);
+  assert.match(draft.text,/позвонить · 12\.12\.2026, 12:00/);
+  assert.match(draft.text,/проверить насос · 11\.12\.2026, 17:30/);
+  await send();
+  const count=()=>f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE title='Протокол RobotCYB' AND state='saved'").get().n;
+  assert.equal(count(),0);
+  const save=draft.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(12,save);
+  assert.equal(count(),0);
+  await f.click(11,save);
+  await f.click(11,save);
+  assert.equal(count(),1);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE kind='reminder'").get().n,0);
+});
+
+test("two incomplete reminders ask in turn, ignore replay and build a single preview",async t=>{
+  const f=fixture(t);
+  const send=async (text,id)=>(await f.sendMessage(11,text,{message_id:id}))[0]?.body;
+  assert.match((await send("Напомни купить корм; позвонить поставщику",100)).text,/№1/);
+  assert.match((await send("через 20 минут",101)).text,/№2/);
+  await send("через 20 минут",101);
+  const preview=await send("завтра в 11",102);
+  assert.match(preview.text,/купить корм · 11\.12\.2026, 10:20/);
+  assert.match(preview.text,/позвонить поставщику · 12\.12\.2026, 11:00/);
+  await f.click(11,preview.reply_markup.inline_keyboard[1][1].callback_data);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM everyday_items WHERE owner_id=11 AND state='draft'").get().n,0);
+});
+
+test("expired, cancelled or different-dialog prompts cannot schedule reminders",async t=>{
+  const f=fixture(t);
+  const send=async (text,now=f.time)=>f.sendMessage(11,text,{},now);
+  await send("Напомни купить хлеб");
+  await send("Отмена");
+  await send("в 14:00");
+  await send("Напомни купить корм");
+  await send("в 14:00",f.time+600001);
+  const {expireQuestions}=await import("../src/natural.js");
+  await expireQuestions(f.env.DB,f.time+600001);
+  await send("Напомни взять журнал");
+  const {dialogStore}=await import("../src/dialogs.js");
+  await dialogStore(f.env.DB).create(11,"other",f.time);
+  await send("в 14:00");
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND kind='reminder'").get().n,0);
+});
+
+test("voice transcript and text reply use the same reminder context",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"voice/test.oga"}}):new Response(new Uint8Array([79,103,103,83])));
+  f.env.AI={run:async()=>({text:"Нопомни мне проверить насос."})};
+  const calls=await f.sendMessage(11,"",{voice:{file_id:"abc",duration:3}});
+  assert.match(calls.at(-1).body.text,/Когда напомнить.*насос/);
+  assert.match((await f.sendMessage(11,"через 20 минут"))[0].body.text,/Готово.*насос[\s\S]*10:20/);
+});
+
+test("time-first prompt asks for a task and requires confirmation before scheduling",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body;
+  assert.match((await send("Напомни завтра в 12")).text,/О чём напомнить.*12\.12\.2026, 12:00/);
+  const draft=await send("Забрать посылку");
+  assert.match(draft.text,/Забрать посылку · 12\.12\.2026, 12:00/);
+  assert.match(draft.reply_markup.inline_keyboard[0][0].callback_data,/sec:alarm/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND due_at IS NOT NULL").get().n,0);
+  assert.match((await send("Напомни завтра купить корм в 12")).text,/напомню: купить корм\n12\.12\.2026, 12:00/);
+});
+
+test("agenda checks durations, future periods and ownership without moving reminders",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Напомни сегодня в 13:00 встреча на 45 минут");
+  await send("Напомни сегодня в 13:30 звонок");
+  await send("Напомни завтра в 10:00 поставка");
+  await send("Напомни сегодня в 13:10 личное",12);
+  const plan=await send("/plan");
+  assert.match(plan,/пересечения/);
+  assert.doesNotMatch(plan,/личное|поставка/);
+  assert.match(await send("План на неделю"),/поставка/);
+  assert.doesNotMatch(await send("/plan",12),/пересечения|встреча/);
+});
+test("profile history is opt-in, private and forgotten with its field",async t=>{
+  const f=fixture(t);
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Запомни проект: сад");
+  await send("Запомни проект: лес");
+  await send("Включи историю профиля");
+  await send("Запомни проект: речка");
+  assert.match(await send("/history"),/лес/);
+  assert.doesNotMatch(await send("/history"),/сад/);
+  assert.doesNotMatch(await send("/history",12),/лес/);
+  await send("Забудь проект");
+  assert.doesNotMatch(await send("/history"),/лес/);
+  await send("Отключи историю профиля");
+  assert.equal((await personalityStore(f.env.DB).read(11)).historySettings,undefined);
+});
+
+test("comparison only includes the owner's confirmed documents and exports replies as plain text",async t=>{
+  const f=fixture(t);
+  const add=f.sqlite.prepare("INSERT INTO everyday_items (id,owner_id,message_id,kind,title,content,state,created_at) VALUES (?,?,?,'document','doc',?,?,?)");
+  for(const [id,owner,body,state] of [[1,11,"Цена 10\nДоставка","saved"],[2,11,"Цена 12\nДоставка","saved"],[3,12,"чужое","saved"],[4,11,"черновик","draft"]])
+    add.run(String(id),owner,id,body,state,f.time);
+  const result=(await f.sendMessage(11,"/compare"))[0].body.text;
+  assert.match(result,/Цена 10[\s\S]*Цена 12/);
+  assert.doesNotMatch(result,/чужое|черновик|Доставка/);
+  const reply=await f.sendMessage(11,"/txt",{reply_to_message:{from:{is_bot:true},chat:{id:11},text:"Итог"}});
+  assert.equal(await reply[0].body.document.text(),"Итог");
+});
+test("feed settings do not call providers until requested; private chat and outage fallback",async t=>{
+  const f=fixture(t);
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async()=>{calls++; throw Error("offline");});
+  const send=async (text,id=11)=>(await f.sendMessage(id,text))[0].body.text;
+  await send("Лента: погода Пластун; новости пасека");
+  await send("Утренний план");
+  await send("/feed",12);
+  assert.equal(calls,0);
+  await send("Включи утреннюю ленту");
+  assert.match(await send("Утренний план"),/Источник временно недоступен/);
+  assert.equal(calls,2);
+  await send("Удали ленту");
+  assert.equal((await personalityStore(f.env.DB).read(11)).feed,undefined);
+});
+test("opt-in visual check retries one mismatch and sends one actual photo",async t=>{
+  const f=fixture(t);
+  let images=0,checks=0;
+  f.env.AI={run:async model=>model.endsWith("schnell")?(images++,{image:"/9j/2Q=="}):{response:++checks===1?"MISMATCH":"MATCH"}};
+  const calls=await f.sendMessage(11,"Нарисуй с проверкой французского бульдога");
+  assert.equal(images,2);assert.equal(checks,2);
+  assert.equal(calls.filter(c=>c.method==="sendPhoto").length,1);
+});
+
+test("orders isolate owners, repeated callbacks and payments from cash",async t=>{
+  const f=fixture(t);
+  const card=(await f.sendMessage(11,"Заказ Север: 30 яиц за 600"))[0].body;
+  const [pay,done]=card.reply_markup.inline_keyboard[0];
+  const click=async (id,b)=>(await f.click(id,b.callback_data)).at(-1).body.text;
+  assert.match(await click(12,pay),/недоступен/);
+  await click(11,pay);await click(11,pay);
+  assert.match(await click(11,done),/оплачен · выдан/);
+  assert.doesNotMatch((await f.sendMessage(12,"/orders"))[0].body.text,/оплачен/);
+  assert.match((await f.sendMessage(11,"Баланс"))[0].body.text,/Доходы — 0/);
+});
+test("farm uses latest count and confirmed production without duplicating journal",async t=>{
+  const f=fixture(t);
+  const send=async text=>(await f.sendMessage(11,text))[0].body;
+  await send("Поголовье куры 19");await send("Поголовье куры 20");
+  await send("Ферма: собрал 15 яиц");
+  await send("Ферма: собрал 3 яйца");
+  const extra=await send("Ферма: собрал 10 яиц");
+  await f.click(11,extra.reply_markup.inline_keyboard[0][0].callback_data);
+  const report=await send("/farm");
+  assert.match(report.text,/куры — 20[\s\S]*яйца — 18/);
+});
+test("CSV escapes formulas and excludes foreign transactions",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Расход 150 =SUM(A1)");
+  await f.sendMessage(12,"Расход 100 секрет");
+  const csv=await (await f.sendMessage(11,"/csv"))[0].body.document.text();
+  assert.match(csv,/'=sum/);assert.doesNotMatch(csv,/секрет/);
+});
+test("explicit pilot group polls never query private data",async t=>{
+  const f=fixture(t);
+  const msg={chat:{type:"group",id:-100},entities:[{type:"mention",offset:0,length:13}]};
+  const calls=await f.sendMessage(11,"@robotcyb_bot Опрос: Когда?; Сейчас; Завтра",msg);
+  assert.equal(calls[0].method,"sendPoll");assert.equal(calls[0].body.is_anonymous,true);
+  assert.match((await f.sendMessage(11,"@robotcyb_bot /farm",msg))[0].body.text,/личных/);
+});
+
+test("supplier draft and translation only use explicit input",async t=>{
+  const f=fixture(t), inputs=[];
+  f.env.AI={run:async (_,data)=>{inputs.push(data.messages);return {response:"您好！"}}};
+  assert.match((await f.sendMessage(11,"/agents"))[0].body.text,/Рабочие инструменты/);
+  const letter=await f.sendMessage(11,"Запрос поставщику на китайском: 20 мешков");
+  assert.equal(letter.length,1);assert.match(letter[0].body.text,/не отправлен/);
+  assert.equal(inputs[0][1].content,"20 мешков");
+  await f.sendMessage(11,"/translate en",{reply_to_message:f.message(11,"Когда?")});
+  assert.equal(inputs[1][1].content,"Когда?");
+  assert.equal(inputs[1].length,2);
+  assert.match((await f.sendMessage(11,"Разбери предложения: Север 40 кг за 1350; Юг 30 кг за 990"))[0].body.text,/«Юг» дешевле/);
+});
+test("100 private order lists during scheduler run remain isolated",async t=>{
+  const f=fixture(t),pending=[],ids=Array.from({length:100},(_,i)=>i+1000);
+  f.env.PILOT_USER_IDS=ids.join(",");
+  const run=(id,text)=>handleUpdate({message:f.message(id,text)},f.env,async (_,body)=>{
+    assert.equal(body.chat_id,id);
+    if(text==="/orders") {
+      assert.deepEqual(body.text.match(/user\d+/g),["user"+id]);
+      pending.push(id);
+    }
+  },f.time);
+  await Promise.all(ids.map(id=>run(id,"Заказ user"+id+": 30 яиц за 600")));
+  let scheduled;
+  worker.scheduled({cron:"* * * * *",scheduledTime:f.time},f.env,{waitUntil(p){scheduled=p;}});
+  await Promise.all([scheduled,...ids.map(id=>run(id,"/orders"))]);
+  assert.equal(new Set(pending).size,100);
+});
+
+const sun79 = Date.UTC(2026,11,13,9);
+async function weeklyFixture(t) {
+  const f=fixture(t), store=personalityStore(f.env.DB);
+  await store.set(11,"weekly",1,sun79-120000);
+  f.env.AI={run:async()=>({response:"История"})};
+  return {...f,store,deliver:(api,offset=0)=>deliverWeekly(f.env,sun79+offset*60000,api,["11"],"Asia/Vladivostok"),
+    status:async()=> (await f.sendMessage(11,"/weekly",{},sun79+2000000))[0].body.text};
+}
+test("weekly reports skipped without inventing a delivery",async t=>{
+  const f=await weeklyFixture(t);
+  await f.deliver(()=>{throw Error("unexpected");});
+  assert.match(await f.status(),/Пропуск.*нет материала/);
+  assert.doesNotMatch(await f.status(),/Telegram принял/);
+});
+test("weekly respects retry_after and shows confirmed Telegram time to owner only",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  let count=0;
+  const api=async()=>{
+    if(++count===1) throw Object.assign(Error(),{telegramCode:429,confirmedThrottle:true,retryAfter:1800});
+    return {date:sun79/1000+1802,message_id:321,chat:{id:11}};
+  };
+  await f.deliver(api);await f.deliver(api,15);assert.equal(count,1);
+  await f.deliver(api,30);await f.deliver(api,35);assert.equal(count,2);
+  assert.match(await f.status(),/Telegram принял выпуск .*19:30/);
+  assert.doesNotMatch((await f.sendMessage(12,"/weekly"))[0].body.text,/принял/);
+  await f.store.set(11,"weekly",0,sun79+2200000);
+  assert.equal((await f.store.read(11)).weeklyAccepted,undefined);
+});
+test("unsubscribe and rejoin during inference cancels old selection",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  f.env.AI.run=async()=>{
+    await f.store.set(11,"weekly",0,sun79+10);
+    await f.store.set(11,"weekly",1,sun79+20);
+    return {response:"Старая история"};
+  };
+  let sent=0;await f.deliver(()=>sent++);assert.equal(sent,0);
+});
+test("weekly retention cleanup runs without AI",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"old",sun79-8*86400000);
+  delete f.env.AI;
+  await f.deliver(()=>{});
+  assert.deepEqual(await f.store.snippets(11,sun79-2*86400000),[]);
+});
+test("stalled inference releases wait",async()=>{
+  const {bounded}=await import("../src/deadline.js");
+  await assert.rejects(bounded(new Promise(()=>{}),10),/timeout/);
+});
+test("breed, posture and grass survive translation outage and vision fallback",async t=>{
+  const f=fixture(t), prompts=[];
+  let checks=0;
+  f.env.AI={run:async (model,payload)=>{
+    if(model.endsWith("schnell")) {prompts.push(payload.prompt);return {image:"/9j/2Q=="};}
+    if(payload.task==="query") return {answer: ++checks===1?"**MISMATCH**.":"MATCH."};
+    throw Error("offline");
+  }};
+  const calls=await f.sendMessage(11,"Нарисуй с проверкой французского бульдога, сидящего на зелёной траве");
+  assert.equal(prompts.length,2);
+  for(const prompt of prompts) assert.match(prompt,/French Bulldog.*upright bat ears.*sitting on lush green grass/);
+  assert.equal(calls.filter(c=>c.method==="sendPhoto").length,1);
+});
+
+test("review combines private orders, stock, expenses and nearest task without AI",async t=>{
+  const f=fixture(t);
+  for(const s of ["Минимум 50 кг корм","Приход 30 кг корм","Заказ Север: 30 яиц за 600","Расход 150 бензин","Напомни через 20 минут проверить насос"]) await f.sendMessage(11,s);
+  const text=(await f.sendMessage(11,"Как у меня дела?"))[0].body.text;
+  for(const re of [/докупить 20/,/выдачи — 1/,/150 ₽/,/насос/]) assert.match(text,re);
+  assert.doesNotMatch((await f.sendMessage(12,"/review"))[0].body.text,/насос|докупить 20|выдачи — 1|150 ₽/);
+  await personalityStore(f.env.DB).set(11,"memoryPaused",1,f.time);
+  for(const s of ["/review","/prices"]) assert.match((await f.sendMessage(11,s))[0].body.text,/на паузе/);
+});
+test("price history compares confirmed kg prices despite different bag sizes",async t=>{
+  const f=fixture(t);
+  for(const s of ["40 кг пшеницы за 1200","20 кг пшеницы за 660"]) {
+    const draft=(await f.sendMessage(11,"Купили "+s+" рублей. Запомни цену."))[0].body;
+    await f.click(11,draft.reply_markup.inline_keyboard[0][0].callback_data);
+  }
+  await f.sendMessage(11,"Купили 20 кг пшеницы за 900 рублей. Запомни цену.");
+  const text=(await f.sendMessage(11,"История цен на пшеницу"))[0].body.text;
+  assert.match(text,/30 ₽ → .*33 ₽\/кг \(\+10%\)/);
+  assert.doesNotMatch(text,/900/);
+  assert.doesNotMatch((await f.sendMessage(12,"/prices"))[0].body.text,/пшеницы/);
+});
+test("media retry batch gives four owners a turn and ages documents ahead of voice",async t=>{
+  const f=fixture(t), jobs=mediaJobs(f.env.DB);
+  for(const id of [11,11,11,12,13,14,15]) await jobs.enqueue(f.message(id,"test"),id===15?"voice":"document",id===11?f.time-130000:f.time);
+  const batch=await jobs.ready(f.time);
+  assert.deepEqual(batch.map(x=>x.owner_id),[11,15,12,13]);
+});
+
+test("free time merges overlapping intervals inside personal working hours",async t=>{
+  const f=fixture(t),send=async text=>(await f.sendMessage(11,text))[0].body.text;
+  await send("Рабочее время 10:00–14:00");
+  await send("Напомни сегодня в 11:00 проверить насос на 2 часа");
+  await send("Напомни сегодня в 12:00 позвонить на 30 минут");
+  const answer=await send("Когда я свободен на 45 минут?");
+  assert.match(answer,/Сегодня · 10:00–11:00, 13:00–14:00/);
+  assert.match(answer,/Завтра · 10:00–14:00/);
+  assert.match(await send("Рабочее время 18:00–09:00"),/одного дня/);
+  assert.match(await send("/free 90"),/Сегодня · подходящих окон нет/);
+});
+test("private links include matching terms and orders only, pause and forwarding respected",async t=>{
+  const f=fixture(t);
+  await f.sendMessage(11,"Условия Север: доставка 300 ₽");
   await f.sendMessage(11,"Заказ Север: 30 яиц за 600");
   await f.sendMessage(12,"Заказ Север: 88 яиц за 900");
   const lookup=async(extras={})=>(await f.sendMessage(11,"Что связано с Север?",extras))[0].body.text;
