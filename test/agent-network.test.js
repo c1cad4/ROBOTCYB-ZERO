@@ -23,7 +23,7 @@ const fixture=t=>{
   const db={prepare(q){return {bind(...args){return {first:async()=>sql.prepare(q).get(...args),run:async()=>({meta:sql.prepare(q).run(...args)}),all:async()=>({results:sql.prepare(q).all(...args)})}}}}};
   const env={DB:{prepare(){assert.fail("primary DB accessed")}},AGENT_ROOM_DB:db,
     AGENT_ROOM_NETWORK:"on",AGENT_ROOM_CONFIG:JSON.stringify(cfg)};
-  let owner=11,room=chat,seq=400,lose=null,spoof=null;
+  let owner=11,room=chat,seq=400,lose=null,spoof=null,reject=null;
   const posts=[],calls=[];
   const apis=Object.fromEntries([MAIN,SCOUT,BOB].map(name=>[name,async(method,b)=>{
     calls.push({name,method,b});
@@ -35,6 +35,7 @@ const fixture=t=>{
       assert.equal(b.chat_id,cfg.chat);
       posts.push({name,b});
       if(lose===name)throw Error("lost acknowledgement");
+      if(reject===name)throw Object.assign(Error("Telegram rejected"),{telegramCode:400});
       return {message_id:++seq,chat};
     }
     assert.fail(method);
@@ -42,7 +43,7 @@ const fixture=t=>{
   return {env,db,apis,posts,calls,get sql(){return sql;},row:()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items ORDER BY created_at DESC LIMIT 1").get().content),
     run:(m,t=time,e=env)=>networkCommand(m,e,apis[MAIN],cfg,t),
     tick:(t=time,answer=async task=>"Ответ для "+task.receiver)=>networkTick(env,apis,t,answer),
-    changeOwner:id=>owner=id,changeRoom:r=>room=r,lose:name=>lose=name,spoof:name=>spoof=name,
+    changeOwner:id=>owner=id,changeRoom:r=>room=r,lose:name=>lose=name,spoof:name=>spoof=name,reject:name=>reject=name,
     restart:()=>{sql.close();sql=new DatabaseSync(file)}};
 };
 
@@ -59,7 +60,7 @@ test("six directed internal routes send once from verified recipient identities 
   assert.equal(new Set(routes).size,6);
   assert.equal(routes.length,6);
   assert.deepEqual(f.posts.slice(1,7).map(p=>p.name),[SCOUT,BOB,MAIN,BOB,SCOUT,MAIN]);
-  assert.ok(f.posts.slice(1).every(p=>p.b[roomReceipt]===true&&p.b.reply_parameters.message_id===7));
+  assert.ok(f.posts.slice(1).every(p=>p.b[roomReceipt]===true&&!p.b.reply_parameters&&/раунд 7/iu.test(p.b.text)));
   const result=await networkStatus(f.env,cfg);
   assert.deepEqual(result,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed"});
   assert.ok(f.row().tasks.every(t=>t.attempts===1&&t.receipt>0&&!t.question&&!t.answer));
@@ -142,4 +143,14 @@ test("no active job means no unnecessary calls; expired job clears payload even 
   assert.equal(f.calls.length,oldCalls);
   assert.equal(f.row().report,"expired");
   assert.ok(f.row().tasks.every(t=>t.state==="expired"&&!t.question));
+});
+test("Telegram explicit rejection is distinguished from lost receipt; no reply to invisible cross-agent command",async t=>{
+  const f=fixture(t);
+  await f.run(message("/network test"));
+  f.reject(SCOUT);await f.tick();
+  const task=f.row().tasks[0];
+  assert.equal(task.state,"failed");assert.equal(task.telegram_code,400);
+  assert.equal(f.posts.at(-1).b.reply_parameters,undefined);
+  await f.tick(time+60000);
+  assert.equal(f.posts.filter(p=>p.name===SCOUT).length,1);
 });

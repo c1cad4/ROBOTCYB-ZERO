@@ -33,3 +33,10 @@ The manual staging workflow on the integration branch uploads a non-active versi
 - One active run, at most one new task per minute and one run per 15 minutes. Claims are persisted with compare-and-swap before inference or delivery. Unknown outcomes never replay. The job expires in 15 minutes; the state of a running claim becomes unknown after two minutes. Payloads are scrubbed after completion/cancellation/expiry; terminal receipts retained for seven days. The reserved negative message IDs begin below -1000000000000 in the isolated everyday_items table.
 - Acceptance: run /network test, wait for the real six outgoing bot responses and final aggregate, compare the 6 task receipts in isolated D1 and check no duplicate. Then use creator-only council and verify context progression. Worker code is shared; roles are virtual workers with distinct Telegram identities, not independent processes. Unit/integration tests use real SQLite and simulated model/Telegram adapters. They do not prove live inference or receipt delivery.
 - To disable the new network, use the preceding stable worker version or turn AGENT_ROOM_NETWORK off. Existing ordinary membership and privacy remain unchanged. No production change.
+
+Live acceptance follow-up: the first real network route did not obtain a
+confirmed send receipt. Outgoing internal work now uses standalone group
+messages with a round label rather than a Telegram reply to a command
+addressed to a different bot. This removes dependency on message visibility
+under Group Privacy Mode. Explicit Telegram 400/403/429 rejection is recorded
+separately from unknown delivery. Never automatically replay the prior attempt.

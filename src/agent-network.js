@@ -98,12 +98,18 @@ async function verifiedApi(api,room,name){
       &&member?.user?.id===room.bots[name]&&member.status==="member";
   }catch{return false;}
 }
-async function send(api,room,name,text,reply){
+async function send(api,room,name,text){
   if(!await verifiedApi(api,room,name))return {state:"failed"};
   try{
-    const sent=await api("sendMessage",{[roomReceipt]:true,chat_id:room.chat,text,reply_parameters:{message_id:reply},link_preview_options:{is_disabled:true}});
+    const sent=await api("sendMessage",{[roomReceipt]:true,chat_id:room.chat,text,link_preview_options:{is_disabled:true}});
     return positive(sent?.message_id)&&sent.chat?.id===room.chat?{state:"confirmed",receipt:sent.message_id}:{state:"unknown"};
-  }catch{return {state:"unknown"};}
+  }catch(error){
+    // Telegram may reject a reply to a message another bot cannot see.
+    // Send standalone, scoped messages instead. Explicit Telegram rejection
+    // is different from a missing response; neither outcome is retried.
+    const code=error?.telegramCode;
+    return [400,403,429].includes(code)?{state:"failed",telegram_code:code}:{state:"unknown"};
+  }
 }
 // At most one claim per tick. If a worker crashes after claiming a send,
 // never repeat it: the next tick marks it unknown after the lease expires.
@@ -145,7 +151,7 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
     if(!await update(db,row,job))return;
     let text="";
     try{if(await verifiedApi(apis[task.receiver],room,task.receiver))text=safeText(await answer(task,job,env));}catch{}
-    const result=text?await send(apis[task.receiver],room,task.receiver,names[task.receiver]+" · "+names[task.sender]+" → "+names[task.receiver]+" (внутренняя задача)\n"+text,job.message_id):{state:"failed"};
+    const result=text?await send(apis[task.receiver],room,task.receiver,names[task.receiver]+" · "+names[task.sender]+" → "+names[task.receiver]+" (раунд "+job.message_id+")\n"+text):{state:"failed"};
     Object.assign(task,result);delete task.lease;
     if(result.state==="confirmed"&&job.mode==="council")task.answer=text;
     delete task.question;
@@ -153,7 +159,7 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
   }
   job.report="running";job.report_lease=now+120000;
   if(!await update(db,row,job))return;
-  const result=await send(mainApi,room,MAIN,status(job).replace("Итог: в работе","Итог: завершение внутреннего раунда"),job.message_id);
+  const result=await send(mainApi,room,MAIN,status(job).replace("Итог: в работе","Итог: завершение внутреннего раунда")+"\nРаунд "+job.message_id);
   job.report=result.state;job.report_receipt=result.receipt??null;delete job.report_lease;
   job.finished=now;scrub(job);await update(db,row,job);
 }
