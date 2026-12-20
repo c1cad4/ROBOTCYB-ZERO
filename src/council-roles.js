@@ -75,10 +75,28 @@ function evidenceAxis(name,question){
   return null;
 }
 const names=Object.freeze({[scout]:"SCOUT",[bob]:"BOB"});
+// Explicit read-only seven-day format. A reported zero is not a missing value.
+const eggWeekInput=/^уч[её]т яиц за 7 дней:\s*([^.!?]+)[.!]?\s*$/iu;
+function eggWeek(question){
+  const match=typeof question==="string"&&eggWeekInput.exec(question.trim());
+  if(!match)return null;
+  const cells=match[1].split(",").map(value=>value.trim().toLowerCase());
+  if(cells.length!==7||cells.some(cell=>!(/^\d{1,6}$/u.test(cell)||cell==="пропуск"||cell==="—")))return {invalid:true};
+  const days=cells.map(cell=>/^\d/u.test(cell)?Number(cell):null);
+  const known=days.filter(value=>value!==null);
+  const indices=value=>days.flatMap((day,i)=>day===value?[i+1]:[]).join(", ")||"нет";
+  const sum=known.reduce((a,b)=>a+b,0);
+  return {known:known.length,sum,
+    [scout]:`Полнота · Дней с данными: ${known.length} из 7. Дни с нулём: ${indices(0)}. Дни без данных: ${indices(null)}.`,
+    [bob]:known.length?`Расчёт · ${sum} яиц за ${known.length} из 7 дней с данными. Пропуски не подставлялись.`
+      :"Расчёт · Нет ни одного дня с данными. Итог неизвестен."};
+}
 export const missingRoleReport="Нет пригодной метрики для моей роли.";
 export async function chooseRoleReport(name,p,request) {
   const options=Object.hasOwn(reports,name)?reports[name]:null;
   if(!options)return missingRoleReport;
+  const week=eggWeek(p?.q);
+  if(week)return week.invalid?missingRoleReport:week[name];
   if(farmDemandCheck(p?.q))return farmReports[name];
   const protocol=typeof p?.q==="string"&&pilotProtocols.find(rule=>rule.match.test(p.q));
   if(protocol)return protocol[name];
@@ -115,6 +133,19 @@ export async function chooseRoleReport(name,p,request) {
 export function isolatedCouncilSummary(r) {
   const expected=[scout,bob];
   const answers=expected.map(name=>r.answers[r.names.indexOf(name)]||"");
+  const week=eggWeek(r.question);
+  if(week){
+    const valid=answers.map((answer,i)=>!week.invalid&&answer===names[expected[i]]+" · "+week[expected[i]]);
+    const qualified=valid.filter(Boolean).length;
+    return [
+      `Доставлено: ${answers.filter(Boolean).length} из 2. Роли: ${qualified} из 2.`,
+      ...expected.map((name,i)=>`${names[name]}: ${valid[i]?week[name]:"результат не подтверждён."}`),
+      week.invalid?"Нужны ровно 7 значений: целые неотрицательные числа или «пропуск»."
+        :qualified!==2?"Итог не подтверждён обеими ролями."
+        :week.known?`Итог: ${week.sum} яиц за ${week.known} из 7 дней.`:"Итог неизвестен: данных нет.",
+      "В журнал фермы ничего не записано."
+    ].join("\n");
+  }
   const variants=[[latencyMs],Object.values(resourceReports)];
   const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]],...pilotProtocols.filter(rule=>typeof r.question==="string"&&rule.match.test(r.question)).map(rule=>rule[expected[i]])]
     .find(text=>answer===names[expected[i]]+" · "+text)||"");

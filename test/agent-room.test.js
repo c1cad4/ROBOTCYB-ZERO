@@ -402,6 +402,31 @@ test("live R1 through the isolated Telegram adapters: CPU and RAM plus latency i
   assert.doesNotMatch(f.posts[4].text,/расширени|ферм|несуш/iu);
 });
 
+test("synthetic farm council: two roles, replay and restart, one read-only result",async t=>{
+  const f=setup(t,{durable:true});
+  const {recordRelayedCouncil,expireCouncils}=await import("../src/council.js");
+  const question="Учёт яиц за 7 дней: 15, 14, 0, пропуск, 16, 15, 17.";
+  const m=message(human(11),"/council@robotcyb_bot вопрос "+question,{message_id:11});
+  const run=m=>sharedChat({message:m},{...f.env},f.api,[],now,f.api);
+  await Promise.all([run(m),run(m)]);
+  const [toScout,toBob]=f.posts.map((x,i)=>message(bot(i===0?MAIN:SCOUT),x.text,{message_id:501+i}));
+  assert.ok(toScout&&toBob);
+  await handleRoomAsk(toScout,f.env,f.api,SCOUT,now);
+  const scoutReply=message(bot(SCOUT),f.posts[2].text,{message_id:503,reply_to_message:toScout});
+  f.restart();
+  const onBob=(p,text,id)=>recordRelayedCouncil(f.stage,null,f.api,cfg,p,text,id,now);
+  const bob=()=>handleRoomAsk(toBob,{...f.env},f.api,BOB,now,undefined,cfg,onBob);
+  await Promise.all([run(scoutReply),run(scoutReply),bob(),bob()]);
+  await expireCouncils(f.stage,now+360000,f.api,["11"]);
+  assert.equal(f.posts.length,5);
+  assert.match(f.posts[2].text,/SCOUT · Полнота.*Дни с нулём: 3.*Дни без данных: 4/u);
+  assert.match(f.posts[3].text,/BOB · Расчёт.*77 яиц/u);
+  assert.match(f.posts[4].text,/Доставлено: 2 из 2\. Роли: 2 из 2/u);
+  assert.match(f.posts[4].text,/Итог: 77 яиц за 6 из 7 дней/u);
+  assert.equal(f.posts.filter(x=>x.text.includes("Итог: 77 яиц")).length,1);
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM everyday_items WHERE message_id<>-9").get().n,0);
+});
+
 test("ordinary room member cannot start a council or read another owner's memory",async t=>{
   const f=setup(t);
   const run=(text,id)=>sharedChat({message:message(human(12),text,{message_id:id})},f.env,f.api,[],now,f.api);
