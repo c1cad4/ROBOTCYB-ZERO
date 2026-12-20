@@ -33,14 +33,14 @@ export function privateRoom(chat,cfg) {
   return chat?.id === cfg.chat && ["group","supergroup"].includes(chat.type) && chat.title === title
     && !chat.username && !chat.active_usernames?.length && chat.is_forum !== true && chat.has_visible_history !== true;
 }
-export async function verifyAgentRoom(api,cfg) {
+export async function verifyAgentRoom(api,cfg,{deferOnTransportError=false}={}) {
   try {
     const [chat, admins] = await Promise.all([
       api("getChat",{chat_id:cfg.chat}), api("getChatAdministrators",{chat_id:cfg.chat}),
     ]);
     const owners = Array.isArray(admins) ? admins.filter(a=>a?.status==="creator") : [];
     return privateRoom(chat,cfg) && owners.length===1 && owners[0].user?.id===cfg.owner && owners[0].user.is_bot===false;
-  } catch { return false; }
+  } catch(error){if(deferOnTransportError)throw error;return false}
 }
 
 export function scopedRoomApi(api,cfg) {
@@ -130,11 +130,11 @@ async function defaultAnswer(name,p,ai) {
 }
 const sendSafe = raw => typeof raw==="string" ? safeText(raw).replace(/(?:https?:\/\/|www\.|t\.me\/)[^\s]+/giu,"[ссылка не проверена]").replace(/[@/]/gu," ").replace(/\s+/gu," ").trim().slice(0,750) : "";
 
-export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe) {
+export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe,{deferOnTransportError=false}={}) {
   if(!cfg || m?.chat?.id!==cfg.chat)return false;
   const p=classifyAgentRequest(m,cfg,name,now);
   if(!p)return false;
-  if(!await verifyAgentRoom(api,cfg))return true;
+  if(!await verifyAgentRoom(api,cfg,{deferOnTransportError}))return true;
   const db=env.AGENT_ROOM_DB;
   const claim=await db.prepare(`INSERT INTO agent_room_attempts(chat_id,receiver,incoming_id,started_at,state)
     SELECT ?,?,?,?,'started' WHERE (SELECT COUNT(*) FROM agent_room_attempts WHERE chat_id=? AND receiver=? AND started_at>?)<8
@@ -173,11 +173,20 @@ export async function pollBob(env,api,now=Date.now(),observe) {
   const offset=(await db.prepare("SELECT next_update FROM agent_room_cursors WHERE bot=?").bind(BOB).first())?.next_update??0;
   const pending=await api("getUpdates",{offset,timeout:0,limit:30,allowed_updates:["message"]});
   if(!Array.isArray(pending))return;
-  for(const entry of pending){
-    if(!Number.isSafeInteger(entry.update_id)||entry.update_id<offset)continue;
-    const claim=await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
-      ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,entry.update_id+1).run();
-    if(claim.meta?.changes===1)await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe);
+  const ordered=pending.filter(entry=>Number.isSafeInteger(entry?.update_id) &&
+    entry.update_id>=offset && entry.update_id<Number.MAX_SAFE_INTEGER)
+    .sort((a,b)=>a.update_id-b.update_id);
+  let acknowledged=offset;
+  for(const entry of ordered){
+    if(entry.update_id<acknowledged)continue;
+    // Do not acknowledge an update until it has been classified and handled.
+    // If a write/verification fails before the attempt claim, the next poll can recover.
+    // If the outbound attempt already exists, replay is blocked by its durable key.
+    await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe,{deferOnTransportError:true});
+    const next=entry.update_id+1;
+    await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
+      ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,next).run();
+    acknowledged=next;
   }
 }
 
