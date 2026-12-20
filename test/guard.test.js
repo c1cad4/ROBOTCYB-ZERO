@@ -70,3 +70,31 @@ test("Uncertain sends do not repeat",async t=>{
  const f=setup(t);await assert.rejects(f.send(join(),1000000,async()=>{throw Error("lost acknowledgement")}));
  assert.equal(await f.send(join()),"duplicate");assert.equal(f.db.prepare("select result from events").get().result,"uncertain");
 });
+import {observePoll} from "../guard/worker.js";
+test("Closed observer never sends, rejects webhook and public rooms, deduplicates and isolates groups",async t=>{
+ const f=setup(t,"observe"),cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+ const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+ const room={id:-1,title:"robotcyb agent",type:"group"};
+ let hook="https://example.org",polls=0,member="member";
+ const api=async(method,b)=>{
+   if(method==="getMe")return me;
+   if(method==="getWebhookInfo")return {url:hook};
+   if(method==="getChat")return room;
+   if(method==="getChatMember")return {user:me,status:member};
+   assert.equal(method,"getUpdates");
+   polls++;
+   const batch=[msg(1,"/guard"),msg(2,"private",3,-2),msg(3,"late")];
+   for(const u of batch)u.message.date=u.update_id===3?1:1000;
+   return batch;
+ };
+ const run=()=>observePoll(cfg,api,1000000);
+ const state=()=>f.db.prepare("select * from guard_poll").get();
+ await run();assert.equal(state().state,"webhook-present");
+ hook="";room.username="public";await run();assert.equal(state().state,"wrong-room");
+ delete room.username;member="administrator";await run();assert.equal(state().state,"membership-required");
+ member="member";assert.equal(polls,0);
+ await run();assert.equal(state().state,"observed");assert.equal(state().cursor,4);
+ await run();assert.equal(state().state,"idle");
+ assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,1);
+ assert.equal((await worker.fetch(new Request("https://example.org/guard",{method:"POST"}),cfg)).status,404);
+});

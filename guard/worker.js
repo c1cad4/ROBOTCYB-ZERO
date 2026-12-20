@@ -81,19 +81,62 @@ export async function processUpdate(u,env,api,now=Date.now()){
 export async function purge(db,now){
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
+function telegram(token){
+  return async(method,body={})=>{
+    const r=await fetch("https://api.telegram.org/bot"+token+"/"+method,{
+      method:"POST",redirect:"error",headers:{"content-type":"application/json"},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(6000)
+    });
+    const data=await r.json();
+    if(!r.ok||!data.ok)throw Error("Telegram failed");
+    return data.result;
+  };
+}
+export async function observePoll(env,api,now){
+  if(env.GUARD_TRANSPORT!=="poll"||env.GUARD_MODE!=="observe"||!env.GUARD_TOKEN||
+     !/^-[1-9]\d*$/.test(env.GUARD_CHATS)||!Number.isSafeInteger(Number(env.GUARD_CHATS)))return;
+  const db=env.GUARD_DB,chat=Number(env.GUARD_CHATS);
+  const old=await bind(db,"SELECT cursor FROM guard_poll WHERE singleton=?",1).first();
+  let cursor=old?.cursor||0,state="unavailable";
+  try{
+    const me=await api("getMe");
+    if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
+       String(me.id)!==env.GUARD_TOKEN.split(":")[0]){state="wrong-bot";return}
+    const hook=await api("getWebhookInfo");
+    if(hook?.url!==""){state="webhook-present";return}
+    const group=await api("getChat",{chat_id:chat});
+    if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||
+       !["group","supergroup"].includes(group.type)){state="wrong-room";return}
+    const member=await api("getChatMember",{chat_id:chat,user_id:me.id});
+    if(member?.user?.id!==me.id||member.status!=="member"){state="membership-required";return}
+    const updates=await api("getUpdates",{offset:cursor,timeout:0,limit:20,allowed_updates:["message","edited_message"]});
+    let processed=0;
+    for(const update of updates){
+      if(!Number.isSafeInteger(update.update_id)||update.update_id<cursor)continue;
+      const m=update.message||update.edited_message;
+      if(m?.chat?.id===chat&&Number.isSafeInteger(m.date)&&Math.abs(now-(m.edit_date||m.date)*1000)<=300000){
+        const result=await processUpdate(update,env,async()=>{throw Error("observer cannot send")},now);
+        if(!["ignored","duplicate"].includes(result))processed++;
+      }
+      cursor=update.update_id+1;
+    }
+    state=processed?"observed":"idle";
+  }finally{
+    await bind(db,`INSERT INTO guard_poll VALUES(1,?,?,?)
+      ON CONFLICT(singleton) DO UPDATE SET cursor=max(cursor,excluded.cursor),updated_at=excluded.updated_at,state=excluded.state
+      WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,now,state).run();
+  }
+}
 export default {
-  scheduled(event,env,ctx){ctx.waitUntil(purge(env.GUARD_DB,event.scheduledTime))},
+  scheduled(event,env,ctx){
+    if(event.cron==="17 2 * * *")ctx.waitUntil(purge(env.GUARD_DB,event.scheduledTime));
+    if(event.cron==="* * * * *")ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN),event.scheduledTime));
+  },
   async fetch(req,env){
-    if(req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});
+    if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});
     if(!env.GUARD_SECRET||env.GUARD_SECRET.length<32||req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.GUARD_SECRET)return new Response(null,{status:403});
     if(!env.GUARD_DB||!env.GUARD_TOKEN||!env.GUARD_CHATS)return new Response(null,{status:503});
-    const api=async(method,body)=>{
-      const r=await fetch("https://api.telegram.org/bot"+env.GUARD_TOKEN+"/"+method,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
-      const data=await r.json();
-      if(!r.ok||!data.ok)throw Error("Telegram failed");
-      return data.result;
-    };
-    try{await processUpdate(await req.json(),env,api);return new Response("ok")}
+    try{await processUpdate(await req.json(),env,telegram(env.GUARD_TOKEN));return new Response("ok")}
     catch{return new Response(null,{status:503})}
   }
 };

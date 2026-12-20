@@ -11,3 +11,7 @@ CREATE TABLE IF NOT EXISTS challenges (
  answer INTEGER NOT NULL, expires INTEGER NOT NULL, tries INTEGER NOT NULL,
  verified_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat,actor)
 );
+CREATE TABLE IF NOT EXISTS guard_poll (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL, state TEXT NOT NULL
+);
