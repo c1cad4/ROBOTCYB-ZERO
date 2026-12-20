@@ -98,35 +98,30 @@ test("Closed observer never sends, rejects webhook and public rooms, deduplicate
  assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,1);
  assert.equal((await worker.fetch(new Request("https://example.org/guard",{method:"POST"}),cfg)).status,404);
 });
-test("Cloudflare minute handler accepts an addressed GUARD command exactly once and never sends",async t=>{
- const f=setup(t,"observe"),env={...f.env,GUARD_USERNAME:"robotcyb_guard_bot",GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
- const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
- const update=msg(11,"/guard@robotcyb_guard_bot");update.message.date=1000;
- const offsets=[];
- t.mock.method(globalThis,"fetch",async(url,options)=>{
-   assert.equal(options.redirect,"error");
-   const method=url.split("/").at(-1);
-   const body=JSON.parse(options.body);
-   if(method==="getUpdates"){
-     offsets.push(body.offset);
-     assert.deepEqual(body.allowed_updates,["message","edited_message"]);
-     return Response.json({ok:true,result:[update]});
-   }
-   const data={getMe:me,getWebhookInfo:{url:""},getChat:{id:-1,type:"group",title:"robotcyb agent"},getChatMember:{user:me,status:"member"}};
-   assert.ok(Object.hasOwn(data,method));return Response.json({ok:true,result:data[method]});
- });
- const tick=async(cron,scheduledTime)=>{
-   const jobs=[];
-   await worker.scheduled({cron,scheduledTime},env,{waitUntil:p=>jobs.push(p)});
-   await Promise.all(jobs);
- };
- await tick("* * * * *",1032000);
- await tick("* * * * *",1092000);
- assert.deepEqual(offsets,[0,12]);
- assert.deepEqual(f.db.prepare("select result from events").all().map(row=>row.result),["observe-command"]);
- await tick("17 2 * * *",1092000+8*86400000);
- assert.equal(f.db.prepare("select count(*) n from events").get().n,0);
- assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
+
+test("GUARD transport rejects redirects without following and polling cannot send",async()=>{
+ const {telegram}=await import("../guard/worker.js");
+ const calls=[];
+ const api=telegram("50:fixture",{readOnly:true,fetcher:async(url,opts)=>{
+   calls.push({url,redirect:opts.redirect,signal:opts.signal});
+   return new Response(null,{status:302,headers:{Location:"https://example.test/never"}});
+ }});
+ await assert.rejects(api("sendMessage"),{message:"observer-method"});
+ await assert.rejects(api("getMe"),{message:"telegram-redirect"});
+ assert.equal(calls.length,1);assert.equal(calls[0].redirect,"manual");
+ assert.ok(calls[0].signal instanceof AbortSignal);
+});
+
+test("Poll diagnostics identify the failed stage without persisting exception details",async t=>{
+ const f=setup(t,"observe"),cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+ const {telegram}=await import("../guard/worker.js");
+ const api=telegram("50:fixture",{readOnly:true,fetcher:async()=>{throw Error("private diagnostic detail")}});
+ await observePoll(cfg,api,1000000);
+ const poll=f.db.prepare("select * from guard_poll").get();
+ assert.equal(poll.state,"unavailable:getMe:telegram-transport");
+ assert.doesNotMatch(JSON.stringify(poll),/private diagnostic detail|fixture/);
+ assert.equal(poll.cursor,0);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,0);
 });
 
 test("GUARD distinguishes safe labels and concealed destinations in edited captions with emoji",async t=>{
@@ -205,4 +200,34 @@ test("GUARD receives mixed deliveries for RobotCYB, SCOUT, BOB and two people wi
  assert.deepEqual(tally,{ok:15,"trusted-agent":3,flood:1,"observe-command":1});
  assert.equal(f.db.prepare("select actor from events where result='flood'").get().actor,3);
  assert.equal(f.calls.length,0);
+});
+test("Cloudflare minute handler accepts an addressed GUARD command exactly once and never sends",async t=>{
+ const f=setup(t,"observe"),env={...f.env,GUARD_USERNAME:"robotcyb_guard_bot",GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+ const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+ const update=msg(11,"/guard@robotcyb_guard_bot");update.message.date=1000;
+ const offsets=[];
+ t.mock.method(globalThis,"fetch",async(url,options)=>{
+   assert.equal(options.redirect,"manual");
+   const method=url.split("/").at(-1);
+   const body=JSON.parse(options.body);
+   if(method==="getUpdates"){
+     offsets.push(body.offset);
+     assert.deepEqual(body.allowed_updates,["message","edited_message"]);
+     return Response.json({ok:true,result:[update]});
+   }
+   const data={getMe:me,getWebhookInfo:{url:""},getChat:{id:-1,type:"group",title:"robotcyb agent"},getChatMember:{user:me,status:"member"}};
+   assert.ok(Object.hasOwn(data,method));return Response.json({ok:true,result:data[method]});
+ });
+ const tick=async(cron,scheduledTime)=>{
+   const jobs=[];
+   await worker.scheduled({cron,scheduledTime},env,{waitUntil:p=>jobs.push(p)});
+   await Promise.all(jobs);
+ };
+ await tick("* * * * *",1032000);
+ await tick("* * * * *",1092000);
+ assert.deepEqual(offsets,[0,12]);
+ assert.deepEqual(f.db.prepare("select result from events").all().map(row=>row.result),["observe-command"]);
+ await tick("17 2 * * *",1092000+8*86400000);
+ assert.equal(f.db.prepare("select count(*) n from events").get().n,0);
+ assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
 });
