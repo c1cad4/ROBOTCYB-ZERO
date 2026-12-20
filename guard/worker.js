@@ -12,16 +12,24 @@ function host(value){
     return /^https?:$/.test(url.protocol)&&h.includes(".")?h:"";
   }catch{return ""}
 }
+function deceptiveUserInfo(value){
+  if(typeof value!=="string"||!/^https?:\/\//iu.test(value))return false;
+  try{const u=new URL(value);return Boolean(u.username||u.password)}catch{return false}
+}
 function suspiciousDestination(text,entities){
   for(const e of entities){
-    if(e.type!=="text_link"||!Number.isInteger(e.offset)||!Number.isInteger(e.length)||
+    if(!["text_link","url"].includes(e.type)||!Number.isInteger(e.offset)||!Number.isInteger(e.length)||
        e.offset<0||e.length<1||e.offset+e.length>text.length)continue;
     // Telegram offsets are UTF-16 code units. Slice before normalizing.
     const label=text.slice(e.offset,e.offset+e.length).trim();
-    const shown=host(label),actual=host(e.url);
-    if(shown&&actual&&shown!==actual)return true;
+    if(deceptiveUserInfo(label)||deceptiveUserInfo(e.url))return true;
+    if(e.type==="text_link"){
+      const shown=host(label),actual=host(e.url);
+      if(shown&&actual&&shown!==actual)return true;
+    }
   }
-  return false;
+  // Also catch explicit links when Telegram has not supplied URL entities.
+  return (text.match(/https?:\/\/[^\s<>"']+/giu)??[]).some(deceptiveUserInfo);
 }
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
@@ -86,7 +94,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
     }
     // Edits and new messages share one window. Exclude later events.
     const n=(await q("SELECT count(*) n FROM events WHERE chat=? AND actor=? AND kind IN ('message','edit') AND at>? AND at<=?",chat,user,now-10000,now).first()).n;
-    const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.via_bot&&command.exec(m.text||"");
+    const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.forward_date&&!m.via_bot&&command.exec(m.text||"");
     if(cmd&&(!cmd[2]||cmd[2].toLowerCase()===env.GUARD_USERNAME)){
       if(n>7)return "flood";
       const op=cmd[1].toLowerCase();
@@ -155,8 +163,12 @@ export async function observePoll(env,api,now){
     stage="events";
     if(!Array.isArray(updates))throw Error("telegram-json");
     let processed=0;
-    for(const update of updates){
-      if(!Number.isSafeInteger(update?.update_id)||update.update_id<cursor||update.update_id<0)continue;
+    // A returned batch cannot skip smaller valid IDs merely because their
+    // positions were shuffled. Acknowledgement still follows processing.
+    const ordered=updates.filter(u=>Number.isSafeInteger(u?.update_id)&&u.update_id>=0&&u.update_id<Number.MAX_SAFE_INTEGER)
+      .sort((a,b)=>a.update_id-b.update_id);
+    for(const update of ordered){
+      if(update.update_id<cursor)continue;
       const m=update.message||update.edited_message;
       const timestamp=update.edited_message?m?.edit_date:m?.date;
       // Do not collapse a minute of legitimate traffic into a ten-second burst.

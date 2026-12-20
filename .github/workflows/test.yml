@@ -1,9 +1,9 @@
 name: ROBOTCYB ZERO tests
 on:
   push:
-    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight]
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight, "pilot/audit-*"]
   pull_request:
-    branches: [main, pilot/cron-acceptance]
+    branches: [main, pilot/cron-acceptance, pilot/guard-integration]
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.head_ref || github.ref_name }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

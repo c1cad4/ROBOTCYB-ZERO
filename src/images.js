@@ -130,7 +130,7 @@ async function inspectPhoto(message, env, ru) {
       ["@cf/google/gemma-4-26b-a4b-it",{messages:[
         {role:"system",content:prompt},
         {role:"user",content:[{type:"image_url",image_url:{url:image}},{type:"text",text:question}]}
-      ],max_tokens:1100,temperature:0}],
+      ],max_completion_tokens:400,temperature:0,chat_template_kwargs:{enable_thinking:false},store:false}],
       ["@cf/meta/llama-3.2-11b-vision-instruct",{image,messages:[
         {role:"system",content:prompt},{role:"user",content:question}
       ],max_tokens:350}],
@@ -139,6 +139,7 @@ async function inspectPhoto(message, env, ru) {
     const pending=new Set();
     for (const [model,input] of attempts) {
       // Keep late results in this request, without starting all models at once.
+      const started=Date.now();
       const request=Promise.resolve().then(()=>env.AI.run(model,input)).then(response=>{
         const value=[response?.choices?.[0]?.message?.content,response?.response,response?.answer]
           .find(x=>typeof x==="string"&&x.trim());
@@ -147,13 +148,16 @@ async function inspectPhoto(message, env, ru) {
         if (!value || !/\d/u.test(value) ||
             /^(?:не (?:могу|удалось|смог|получилось)|изображение недоступно|i (?:can.?t|cannot)|unable to)/iu.test(value.trim()))
           throw Error("No receipt text");
+        console.info("receipt_provider_ok",{model,elapsed_ms:Date.now()-started});
         return value.trim().slice(0,3200);
       });
       pending.add(request);
-      request.catch(()=>{pending.delete(request);console.warn("receipt_provider_failed",{model});});
+      request.catch(error=>{pending.delete(request);console.warn("receipt_provider_failed",{model,elapsed_ms:Date.now()-started,code:Number.isInteger(error?.code)?error.code:undefined,status:Number.isInteger(error?.status)?error.status:undefined});});
       const result=await bounded(Promise.any([...pending]),model.includes("gemma")?4500:3000).catch(()=>null);
       if(result) return receiptResult(result);
     }
+    // Give outstanding inference a final bounded window, including when no
+    // conversion binding is present. Previously all late results were abandoned.
     let timedOut=pending.size>0;
     // Independent conversion path. Converted text cannot create a purchase.
     if (env.AI.toMarkdown) {
@@ -165,14 +169,18 @@ async function inspectPhoto(message, env, ru) {
           return {data};
         });
       const late=Promise.any([...pending]).then(value=>({value}));
-      const winner=await bounded(Promise.any([conversion,late]),5000).catch(()=>null);
+      const winner=await bounded(Promise.any([conversion,late]),12000).catch(()=>null);
       if(winner?.value) return receiptResult(winner.value);
       if(!winner&&pending.size)timedOut=true;
       const text=winner?.data?.data;
       if(text){
         return "Удалось прочитать часть чека. Сверь сумму с оригиналом. Расход не записан.\n\n"+text.trim().slice(0,1200);
       }
+    } else if(pending.size) {
+      const value=await bounded(Promise.any([...pending]),12000).catch(()=>null);
+      if(value)return receiptResult(value);
     }
+    timedOut=pending.size>0;
     throw Object.assign(new Error("Receipt reading unavailable"),{stage:timedOut?"timeout":"vision",retryableReceipt:true});
   }
   const answer = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {

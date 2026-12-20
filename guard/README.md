@@ -37,3 +37,10 @@ evaluated separately. A join burst is retained as a raid signal even if it
 includes an unknown bot. The policy tests are simulated labelled cases, not a
 measured production spam-detection rate. Keep observe mode until a separate live
 challenge and false-positive audit has passed.
+
+The observer sorts each received batch by update ID before advancing its
+cursor; shuffled or duplicate events cannot silently hide an earlier report
+or appeal. Forwarded administrator commands (including legacy forward_date)
+never change review state. Links containing HTTP user-info syntax are flagged
+for review locally, including concealed destinations; GUARD never fetches a
+user link and does not sanction anyone from this signal.

@@ -393,3 +393,24 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
   t.diagnostic(JSON.stringify(results));
 });
+
+test("receipt keeps a late result without conversion binding and Gemma disables thinking",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const real=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,[4500,3000].includes(ms)?3:ms===12000?100:ms,...args));
+  let seen;
+  f.env.AI={run:(name,input)=>{
+    if(name.includes("gemma")){
+      seen=input;
+      return new Promise(resolve=>real(()=>resolve({response:"Овёс 180 ₽\nИТОГО 180 ₽"}),35));
+    }
+    return new Promise(()=>{});
+  }};
+  const results=await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек, не сохраняй в учёт"});
+  assert.equal(seen.chat_template_kwargs.enable_thinking,false);
+  assert.equal(seen.store,false);
+  assert.match(results.at(-1).body.text,/ИТОГО 180/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});

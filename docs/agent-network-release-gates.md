@@ -110,3 +110,26 @@ transient receipt-provider failure through the existing durable media retry
 queue (at most three attempts, no interim failure result; no automatic expense).
 Local retry recovery test passed. The market D1 returned zero snapshots after
 the first interval; no successful market refresh can be asserted.
+
+### Follow-up audit (20 December, late evening)
+
+The third live synthetic receipt exhausted all three retries; the market
+cache still contained zero USD snapshots. Neither issue is considered fixed
+from mocked tests alone. This candidate disables Gemma reasoning for OCR,
+uses a shorter completion, waits a bounded final window for late results even
+without conversion, and logs elapsed time and numeric provider codes without
+logging photo/input/output. Confirmation and no-save controls remain intact.
+
+The new six closed network probes score the actual generated control answer
+separately from Telegram transport. A control pass is not an evaluation of
+all explanation text or of native bot-to-bot reception. No expected answer
+is passed to the model. Re-run in the closed room and compare both counts.
+
+The market schema adds `project_quote_health` (see `pilot/market.sql`).
+Apply only to the verified isolated market database before protected
+readiness; no automatic production migration. Keep the existing USD quote
+table unchanged. Failed USD polls record their timestamp and outcome, and
+may retain a separately validated Solana reserve ratio for up to 30 minutes.
+A reserve ratio is not a USD quote, volume, or proof of market freshness.
+The accepted-update count now excludes unchanged/older snapshots. No fake
+data, paid provider, new financial permissions, or production switch.

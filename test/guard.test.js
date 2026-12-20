@@ -253,3 +253,53 @@ test("observer does not poll a public-history or forum room",async t=>{
   assert.equal(f.db.prepare("select state from guard_poll").get().state,"wrong-room");
  }
 });
+
+test("GUARD cannot change review state through legacy or current forwarded admin commands",async t=>{
+  const f=setup(t);
+  const a=msg(1,"/lockdown",1);a.message.forward_date=999;
+  const b=msg(2,"/lockdown",1);b.message.forward_origin={type:"hidden_user"};
+  const c=msg(3,"/lockdown",1);c.message.via_bot={id:999};
+  for(const u of [a,b,c])assert.equal(await f.send(u),"ok");
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db.prepare("select count(*) n from rooms").get().n,0);
+  assert.equal(await f.send(msg(4,"/lockdown",1)),"lockdown");
+});
+
+test("GUARD flags deceptive HTTP userinfo in raw and concealed URL destinations without opening them",async t=>{
+  const f=setup(t,"observe");
+  const raw="https://telegram.org@evil.example/login";
+  const direct=msg(1,raw);
+  const hidden=msg(2,"Проверить");
+  hidden.message.entities=[{type:"text_link",offset:0,length:hidden.message.text.length,url:raw}];
+  const normal=msg(3,"https://telegram.org/faq");
+  assert.equal(await f.send(direct),"link-mismatch");
+  assert.equal(await f.send(hidden),"link-mismatch");
+  assert.equal(await f.send(normal),"ok");
+  assert.equal(f.calls.length,0);
+  assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/evil|telegram.org/);
+});
+
+test("closed observer sorts a shuffled update batch before advancing cursor",async t=>{
+  const f=setup(t,"observe");
+  const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+  const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+  const room={id:-1,title:"robotcyb agent",type:"group"};
+  const batch=[msg(3,"/report"),msg(1,"/guard"),msg(2,"/appeal"),msg(1,"/guard")];
+  for(const u of batch)u.message.date=1000;
+  let polls=0;
+  const api=async(method,b)=>{
+    if(method==="getMe")return me;
+    if(method==="getWebhookInfo")return {url:""};
+    if(method==="getChat")return room;
+    if(method==="getChatMember")return {user:me,status:"member"};
+    assert.equal(method,"getUpdates");
+    assert.equal(b.offset,polls++?4:0);
+    return batch;
+  };
+  await observePoll(cfg,api,1000000);
+  assert.deepEqual(f.db.prepare("select seq,result from events order by seq").all().map(r=>[r.seq,r.result]),[[1,"observe-command"],[2,"appeal"],[3,"report"]]);
+  await observePoll(cfg,api,1000001);
+  assert.equal(f.db.prepare("select count(*) n from events").get().n,3);
+  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,4);
+  assert.equal(f.calls.length,0);
+});

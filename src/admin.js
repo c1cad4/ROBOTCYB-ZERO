@@ -86,7 +86,7 @@ export async function acceptanceReport(env,now){
       try{
         const {networkStatus}=await import("./agent-network.js");
         const n=await networkStatus(env,room);
-        lines.push(n?"Внутренняя сеть · "+n.confirmed+" из "+n.total+" · итог "+n.report:"Внутренняя сеть · нет запусков");
+        lines.push(n?"Внутренняя сеть · "+n.confirmed+" из "+n.total+" · итог "+n.report+(n.controls?" · контрольные "+n.controls.passed+" из "+n.controls.assessed+" оценённых":""):"Внутренняя сеть · нет запусков");
       }catch{lines.push("Внутренняя сеть · состояние недоступно");}
     }
     lines.push("Реакции в пилоте · "+(env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off"?"разрешены настройкой":"выключены"));
@@ -94,7 +94,9 @@ export async function acceptanceReport(env,now){
   lines.push("","Котировки · свежесть последнего сохранённого снимка");
   const quoteStates={disabled:"нет привязки",missing:"нет снимка",fresh:"до 5 минут",archival:"архивный",expired:"старше суток",invalid:"некорректный",unavailable:"недоступно"};
   for(const row of await projectQuoteStatus(env.MARKET_DB,now))
-    lines.push(row.name+" · "+quoteStates[row.state]+(row.age==null?"":" · "+Math.floor(row.age/60000)+" мин"));
+    lines.push(row.name+" · "+quoteStates[row.state]+(row.age==null?"":" · "+Math.floor(row.age/60000)+" мин")+
+      (row.attemptedAt==null?"":" · опрос "+stamp(row.attemptedAt)+" · "+({updated:"обновлено",unchanged:"без более свежего снимка",no_verified_usd:"нет проверенной цены USD"}[row.outcome]??"неизвестно"))+
+      (row.rpcAge==null?"":" · резервы SOL: "+Math.floor(row.rpcAge/60000)+" мин"));
   lines.push("","GUARD: отдельная служба; проверяется по собственному журналу.","Квитанции не подтверждают прочтение сообщения или точность распознавания изображения.");
   return lines.join("\n");
 }

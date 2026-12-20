@@ -635,8 +635,11 @@ test("inactive candidate readiness is read-only and requires correct membership,
  assert.equal(calls.length,0);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on"})).status,503);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:env.AGENT_ROOM_DB})).status,503);
- let checked=false;const market={prepare(sql){assert.match(sql,/FROM project_quotes LIMIT 0/u);return {first(){checked=true;return null}}}};
- assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:market})).status,204);assert.equal(checked,true);
+ const oldMarket={prepare(sql){return {first(){if(sql.includes("project_quote_health"))throw Error("missing table");return null}}}};
+ assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:oldMarket})).status,503);
+ assert.equal(calls.length,0);
+ let checked=0;const market={prepare(sql){assert.match(sql,/FROM project_(?:quotes|quote_health) LIMIT 0/u);return {first(){checked++;return null}}}};
+ assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:market})).status,204);assert.equal(checked,2);
  assert.equal((await run()).status,204,JSON.stringify(calls));
  badMember=true;assert.equal((await run()).status,503);badMember=false;
  bobHook="https://other.invalid";assert.equal((await run()).status,503);

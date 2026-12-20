@@ -1377,6 +1377,7 @@ export default {
         if(env.AGENT_ROOM_MARKET_REQUIRED==="on"){
           if(!env.MARKET_DB||env.MARKET_DB===env.DB||env.MARKET_DB===env.AGENT_ROOM_DB)return new Response(null,{status:503});
           await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
+          await env.MARKET_DB.prepare("SELECT mint,attempted_at,outcome,rpc_fetched_at,rpc_payload FROM project_quote_health LIMIT 0").first();
         }
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
         const [_tables,...bots]=await Promise.all([
