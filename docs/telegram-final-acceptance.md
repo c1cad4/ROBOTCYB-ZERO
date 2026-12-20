@@ -50,3 +50,22 @@ disable it on a live shared deployment. Run independent read-only checks meanwhi
 Report observed Telegram messages separately from local mock results. Do not
 combine overlapping suite counts. Record what was not measured, the exact
 candidate commit, observed duplicate count, and whether rollback was verified.
+
+### Repeatable local photo gate
+
+Requires Node 24, Python Pillow, a Cyrillic font, and Tesseract with Russian
+trained data from the official `tesseract-ocr/tessdata_fast` repository. These
+are optional local test dependencies, not part of the production worker.
+
+```sh
+python scripts/receipt-photo-fixtures.py /tmp/robotcyb-ocr-fixtures
+ROBOTCYB_OCR_FIXTURES=/tmp/robotcyb-ocr-fixtures \
+ROBOTCYB_OCR_TESSDATA=/path/to/tessdata-with-rus \
+npm test
+```
+
+The optional test runs real OCR on four generated JPEGs (clear, blurred,
+conflicting totals, and cropped total), routes the OCR text to the normal
+RobotCYB Telegram handler, and intercepts the Telegram transport. It permits
+exactly one confirmation draft, for 1,400 RUB, and zero saved purchases.
+This is not a benchmark or acceptance of the live Workers AI provider.
