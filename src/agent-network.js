@@ -1,5 +1,5 @@
 import {agentRoomConfig,privateRoom,verifyAgentRoom,MAIN,SCOUT,BOB,roomReceipt} from "./agent-room.js";
-import {chatCompletion,chatFallback} from "./chat-provider.js";
+import {chatCompletion,chatProbe,modelText} from "./chat-provider.js";
 import {bounded} from "./deadline.js";
 
 const title="RobotCYB · Agent Network v1";
@@ -43,9 +43,25 @@ function controls(job,field="control"){
 }
 function qualityStats(job){
   if(!job.tasks.some(t=>t.first_control!==undefined))return {};
-  return {firstControls:controls(job,"first_control"),retries:job.tasks.filter(t=>t.model_attempts===2).length,
+  const metrics={firstControls:controls(job,"first_control"),retries:job.tasks.filter(t=>t.model_attempts===2).length,
     rejected:job.tasks.filter(t=>t.probe_output==="rejected").length};
+  if(job.tasks.some(t=>t.first_reason)){
+    const count=field=>Object.fromEntries(["pass","format","value","empty","provider","rate_limit","identity","missing_key"].map(reason=>[reason,job.tasks.filter(t=>t[field]===reason).length]));
+    metrics.diagnostics={first:count("first_reason"),final:count("final_reason")};
+  }
+  return metrics;
 }
+function reasonSummary(counts){
+  const labels={pass:"верно",format:"формат",value:"значение",empty:"пустой ответ",provider:"сбой модели",rate_limit:"лимит",identity:"идентичность",missing_key:"нет ключа"};
+  return Object.entries(counts).filter(([,n])=>n).map(([k,n])=>labels[k]+"="+n).join(", ")||"нет данных";
+}
+function classifyProbe(text,expected){
+  if(typeof expected!=="string")return "missing_key";
+  if(!text)return "empty";
+  const parsed=probeValue(text);
+  return parsed===null?"format":parsed===expected?"pass":"value";
+}
+function providerReason(error){return Number(error?.status??error?.statusCode??error?.code)===429?"rate_limit":"provider";}
 function status(job){
   if(!job)return "Agent Network · пока нет запусков.";
   const lines=job.tasks.map(t=>names[t.sender]+" → "+names[t.receiver]+" · "+(t.state==="confirmed"&&t.probe_output==="rejected"?"уведомление о неверном ответе доставлено":({
@@ -57,6 +73,7 @@ function status(job){
     ...lines, (job.mode==="test"?"Подтверждённые доставки: ":"Подтверждённые ответы: ")+job.tasks.filter(t=>t.state==="confirmed").length+" из "+job.tasks.length,
     ...(job.mode==="test"?["Контрольные ответы: "+controls(job).passed+" из "+controls(job).assessed+" оценённых (из "+job.tasks.length+" задач)."]:[]),
     ...(quality.firstControls?[`Первый ответ: ${quality.firstControls.passed} из ${quality.firstControls.assessed} оценённых. Повторных проверок: ${quality.retries}. Отклонено: ${quality.rejected}.`,"Доставка уведомления не означает правильный ответ."]:[]),
+    ...(quality.diagnostics?["Причины первого ответа: "+reasonSummary(quality.diagnostics.first),"Причины итогового ответа: "+reasonSummary(quality.diagnostics.final)]:[]),
     "Итог: "+(job.report==="confirmed"?"доставлен":job.report==="unknown"?"доставка неизвестна":job.report==="running"?"в работе":job.finished?"не отправлен":"ожидается"),
     "Маршруты внутренние; ответы отправляют реальные идентичности Telegram. Это не проверка получения ботами чужих Telegram-сообщений."
   ].join("\n");
@@ -115,8 +132,8 @@ async function modelAnswer(task,job,env,retry=false){
   const input={messages:[{role:"system",content:system},
     {role:"user",content:JSON.stringify({from:names[task.sender],question:task.question,context})}],
     max_tokens:probe?32:180};
-  const result=await bounded((probe&&retry?chatFallback:chatCompletion)(env.AI,input),probe&&retry?9000:17000);
-  return safeText(result?.response);
+  const result=await bounded(probe?chatProbe(env.AI,input,retry):chatCompletion(env.AI,input),probe?9000:17000);
+  return safeText(modelText(result));
 }
 async function verifiedApi(api,room,name){
   if(typeof api!=="function")return false;
@@ -178,22 +195,24 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
     task.state="running";task.attempts++;task.lease=now+120000;task.started_at=now;
     const started=Date.now();
     if(!await update(db,row,job))return;
-    let text="";
+    let text="",reason="identity";
     try{
       if(await verifiedApi(apis[task.receiver],room,task.receiver)){
         if(job.mode==="test")task.model_attempts=1;
         text=safeText(await answer(task,job,env,false));
+        reason=classifyProbe(text,task.expected);
       }
-    }catch{}
+    }catch(error){reason=providerReason(error);}
     if(job.mode==="test"){
+      task.first_reason=task.final_reason=reason;
       task.first_control=probeVerdict(text,task.expected);
       task.control=task.first_control;
       // Independent, bounded retry: never pass the key or previous draft to
       // the provider. The first result is retained in the quality metrics.
-      if(task.first_control==="fail"&&job.deadline-now-(Date.now()-started)>17000){
+      if(["format","value","empty","provider"].includes(reason)&&typeof task.expected==="string"&&job.deadline-now-(Date.now()-started)>10000){
         task.model_attempts=2;
         let second="";
-        try{second=safeText(await answer(task,job,env,true));}catch{}
+        try{second=safeText(await answer(task,job,env,true));task.final_reason=classifyProbe(second,task.expected);}catch(error){task.final_reason=providerReason(error);}
         const verdict=probeVerdict(second,task.expected);
         if(verdict!=="unassessed"){text=second;task.control=verdict;}
       }

@@ -62,7 +62,9 @@ test("six directed internal routes send once from verified recipient identities 
   assert.deepEqual(f.posts.slice(1,7).map(p=>p.name),[SCOUT,BOB,MAIN,BOB,SCOUT,MAIN]);
   assert.ok(f.posts.slice(1).every(p=>p.b[roomReceipt]===true&&!p.b.reply_parameters&&/раунд 7/iu.test(p.b.text)));
   const result=await networkStatus(f.env,cfg);
-  assert.deepEqual(result,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
+  const {diagnostics,...summary}=result;
+  assert.equal(diagnostics.first.pass,6);assert.equal(diagnostics.final.pass,6);
+  assert.deepEqual(summary,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
   assert.ok(f.row().tasks.every(t=>t.attempts===1&&t.receipt>0&&!t.question&&!t.answer));
   await f.tick(time+600000);await f.run(message("/network test",{message_id:8}),time+600000);
   assert.equal(f.posts.length,8);
@@ -227,7 +229,9 @@ test("RobotCYB, SCOUT, BOB and GUARD share a closed room without loops or cross-
     current=time+i*60000;
     await f.tick(current,async()=>"КОНТРОЛЬ: "+answers[i]+"; пояснение");
   }
-  assert.deepEqual(await networkStatus(f.env,cfg),{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
+  const {diagnostics,...summary}=await networkStatus(f.env,cfg);
+  assert.equal(diagnostics.final.pass,6);
+  assert.deepEqual(summary,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
   assert.equal(observed.length,7);assert.ok(observed.every(x=>x==="trusted-agent"));
   const intruder={chat,from:{id:999,is_bot:true,username:"robotcyb_bot"},message_id:900,text:"/resolve 1 confirm"};
   assert.equal(await observe(intruder),"unknown-agent");
@@ -308,4 +312,28 @@ test("missing probe key fails closed; insufficient round budget suppresses retry
   assert.equal(f.row().tasks[1].control,"fail");
   assert.equal(f.row().tasks[1].model_attempts,1);
   assert.match(f.posts.at(-1).b.text,/Контроль не пройден/);
+});
+
+
+test("probe diagnostics distinguish unavailable, malformed and wrong results without logging drafts or retrying 429",async t=>{
+  const f=fixture(t),models=[];
+  const responses=[{status:429}, {choices:[{message:{content:"unparseable confidential draft"}}]}, {response:"1"}, {response:"ДА"}, {response:"НЕТ"}];
+  f.env.AI={run:async model=>{models.push(model);const r=responses.shift();if(r.status)throw r;return r;}};
+  await f.run(message("/network test"));
+  for(let i=0;i<3;i++)await networkTick(f.env,f.apis,time+i*60000);
+  const tasks=f.row().tasks;
+  assert.equal(tasks[0].first_reason,"rate_limit");assert.equal(tasks[0].model_attempts,1);
+  assert.equal(tasks[1].first_reason,"format");assert.equal(tasks[1].final_reason,"pass");
+  assert.equal(tasks[2].first_reason,"value");assert.equal(tasks[2].final_reason,"pass");
+  assert.equal(models.length,5);assert.notEqual(models[1],models[2]);assert.notEqual(models[3],models[4]);
+  assert.ok(!JSON.stringify(f.row()).includes("confidential draft"));
+  assert.ok(!f.posts.some(p=>p.b.text.includes("confidential draft")));
+  assert.equal((await networkStatus(f.env,cfg)).diagnostics.first.rate_limit,1);
+});
+test("probe retries an unavailable primary once using the backup",async t=>{
+  const f=fixture(t),models=[];
+  f.env.AI={run:async name=>{models.push(name);if(models.length===1)throw Error("offline");return {choices:[{message:{content:"400"}}]};}};
+  await f.run(message("/network test"));await networkTick(f.env,f.apis,time);
+  const task=f.row().tasks[0];assert.equal(task.first_reason,"provider");assert.equal(task.final_reason,"pass");
+  assert.equal(task.first_control,"unassessed");assert.equal(task.control,"pass");assert.equal(models.length,2);assert.notEqual(...models);
 });
