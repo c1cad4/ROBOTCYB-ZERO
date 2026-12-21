@@ -62,3 +62,17 @@ replayed. Old, forwarded, bot and public-room updates never trigger warnings.
 No bans, restrictions or rights changes. Inspect category/outcome in
 `guard_notices`; purge after seven days. Switch warnings off or return to
 OBSERVE to stop all warning sends. Keep Shieldy unchanged.
+
+## Join population hardening
+
+The additive `guard_join_batches` table holds only room ID, update sequence,
+arrival time and a capped count of distinct joining IDs (not their IDs). The
+60-second raid window sums people across service messages, using one per
+legacy event when the batch row is absent. A 6-person plus 4-person sequence
+in the same room now triggers review. Older schemas retain the former
+message-count detector until the additive table is applied. Duplicated
+updates do not inflate counts. A delayed raid cannot shorten a newer lock.
+The seven-day cleanup also removes batch aggregates. Observe remains silent;
+this is not a ban or a change to any Telegram rights. Apply only to the
+verified isolated GUARD database and verify the aggregate detector before
+activating interactive features.
