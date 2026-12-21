@@ -161,3 +161,31 @@ data, paid provider, new financial permissions, or production switch.
 - Full local suite includes Sunday slots, news, reaction policy, two synthetic
   users and isolation. Actual future Sunday delivery, a second real account,
   the newly added GUARD warnings and fresh USD quote values remain unproven.
+
+
+## Live round 989 — quality gate (21 December)
+
+Staging merge `0eb1cef7` / worker candidate `f02fa22a` was promoted via
+workflow 163. Telegram delivered all six internal route messages; the
+original controls passed only 1/6. The test did not establish direct native
+bot-to-bot receipt, independent GUARD deployment, or open-ended answer accuracy.
+The market poll recorded `no_verified_usd` for both tokens.
+
+This follow-up keeps closed probe answers separate from transport:
+
+- First-attempt and final control counts are recorded independently. Invalid
+  nonempty answers get at most one independent retry if the round budget
+  permits. The model receives neither the answer key nor the first draft.
+- Only the validated scalar from model output is published, never unchecked
+  reasoning. If both attempts fail, send one neutral diagnostic notice, not
+  the invalid answer. A confirmed notice is explicitly labeled as transport,
+  not a correct answer. Missing model output or missing key fails closed.
+- One durable task claim and one Telegram send attempt are still enforced.
+  Unknown Telegram receipts are not retried. The retry uses the existing
+  bounded model adapter, with no new provider or credentials. Existing rows
+  remain readable without new schema fields.
+- Regression fixtures replay the six observed response shapes with simulated
+  retry outputs. The resulting score is not a new live acceptance result.
+  Re-run in the same closed room only after an approved staging rollout;
+  require 6/6 final controls and disclose first-attempt accuracy. Keep open-
+  ended council quality, GUARD, live OCR and USD quotes as separate gates.
