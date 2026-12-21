@@ -414,3 +414,21 @@ test("receipt keeps a late result without conversion binding and Gemma disables 
   assert.match(results.at(-1).body.text,/ИТОГО 180/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
+
+
+test("receipt date-only early result cannot suppress usable alternate OCR",async t=>{
+  const f=fixture(t),calls=[];
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async name=>{calls.push(name);return {response:calls.length===1?"Дата: 21.12.2026\nНомер 12345":"ИТОГО 180 ₽\nПОКУПКА: овёс за 180"};}};
+  const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
+  assert.equal(calls.length,2);assert.match(reply.text,/Проверь покупку.*180/u);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});
+test("receipt sparse results from all providers stay read-only",async t=>{
+  const f=fixture(t),calls=[];
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async name=>{calls.push(name);return {response:"Дата: 21.12.2026\nНомер 12345"};}};
+  const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
+  assert.equal(calls.length,3);assert.match(reply.text,/Итог не подтверждён/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
