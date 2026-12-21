@@ -7,7 +7,7 @@ This Worker is separate from the Telegram assistant. Use a dedicated test bot, D
 2. Use a dedicated staging route ending in /guard. The template disables public routes. Configure Telegram setWebhook with secret_token matching GUARD_SECRET and allowed_updates message, edited_message and callback_query. Check getMe, getWebhookInfo and membership before sending. Telegram only exposes permitted updates.
 3. Start in observe mode. No messages, bans or permission edits. Inspect counts with SELECT kind,result,count(*) FROM events GROUP BY kind,result. Investigate uncertain or stale claimed rows manually. Do not replay ambiguous sends. Check daily retention cleanup.
 4. Only in a private pilot with the intended participants, set GUARD_MODE to challenge for interactive checks. Join service messages trigger a 60-second arithmetic prompt for up to three new humans. Three attempts, seven days of verification within that chat. Successful prompts are deleted. Expired buttons stop working. This is a soft check, not an admission gate. During a join burst prompts are suppressed.
-5. /guard, /stats, /lockdown and /unlock check live creator or restrict-members privileges. Lockdown flags links from unverified accounts for ten minutes. It never changes group permissions. /report and /appeal record event categories only. No case handling or automatic sanction yet. No transcript is stored. Signals remain in D1 for seven days plus the cleanup interval.
+5. /guard, /stats, /lockdown and /unlock check live creator or restrict-members privileges. Lockdown flags links from unverified accounts for ten minutes. It never changes group permissions. /report and /appeal record event categories only by default; optional case handling is described below. No automatic sanction. No transcript is stored. Signals remain in D1 for seven days plus the cleanup interval.
 6. To stop interactive behavior, set GUARD_MODE to observe. For full rollback remove the dedicated webhook without dropping pending updates and disable the staging route. Keep Shieldy unchanged.
 
 ## Assistant integration
@@ -37,3 +37,28 @@ evaluated separately. A join burst is retained as a raid signal even if it
 includes an unknown bot. The policy tests are simulated labelled cases, not a
 measured production spam-detection rate. Keep observe mode until a separate live
 challenge and false-positive audit has passed.
+
+The observer sorts each received batch by update ID before advancing its
+cursor; shuffled or duplicate events cannot silently hide an earlier report
+or appeal. Forwarded administrator commands (including legacy forward_date)
+never change review state. Links containing HTTP user-info syntax are flagged
+for review locally, including concealed destinations; GUARD never fetches a
+user link and does not sanction anyone from this signal.
+
+## Optional case register (test candidate)
+
+Apply the additive `guard/schema.sql` only to the isolated GUARD database and explicitly set `GUARD_CASES=on` after acceptance. Default remains off. Reply to a same-chat message using `/report spam|scam|abuse|other`; five new reports per person/day, one per reporter/message. In interactive challenge mode a short case number is returned. A verified group administrator with moderation rights may use `/cases` for aggregate counts and `/resolve <case-id> confirm|dismiss`. The reported participant alone may send one `/appeal <case-id>` (only after confirmation); an administrator reviews the appeal. No automatic penalties, transcript storage or external messages. Inspect the original message in Telegram when reviewing. OBSERVE registers only explicitly enabled cases, never replies, fetches administrator status, resolves or sanctions. Case records expire after seven days from creation; identifiers do not persist beyond scheduled cleanup. Test with forged replies, duplicate updates, different rooms/users, forwarded commands, daily caps, appeals and retention. Live functionality remains gated on separate isolated acceptance.
+
+## Warning-only closed pilot (off by default)
+
+This additive candidate introduces `guard_notices`. Apply the schema only to
+the isolated GUARD database. `GUARD_WARNINGS=on` requires challenge mode, webhook
+transport, and exactly one allowed group ID. GUARD checks the current room
+identity and private group title before sending a neutral warning for phishing,
+deceptive links, promotions, flood or raid. No message content, personal
+identifiers, mentions or links are copied into a warning. A durable room-wide
+one-minute cooldown is claimed before any API call; uncertain delivery is not
+replayed. Old, forwarded, bot and public-room updates never trigger warnings.
+No bans, restrictions or rights changes. Inspect category/outcome in
+`guard_notices`; purge after seven days. Switch warnings off or return to
+OBSERVE to stop all warning sends. Keep Shieldy unchanged.

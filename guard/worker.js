@@ -1,8 +1,10 @@
+import {caseCommand,purgeCases} from "./cases.js";
+import {warn,purgeNotices} from "./notices.js";
 const minute=60000;
 const id=x=>Number.isSafeInteger(x)&&x>0;
 const bind=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const changed=async stmt=>(await stmt.run()).meta.changes>0;
-const command=/^\/(guard|lockdown|unlock|stats|report|appeal)(?:@([a-z0-9_]+))?(?:\s|$)/i;
+const command=/^\/(guard|lockdown|unlock|stats|report|appeal|cases|resolve)(?:@([a-z0-9_]+))?(?:\s|$)/i;
 // Compare displayed and actual destinations locally. Never fetch user URLs.
 function host(value){
   if(typeof value!=="string"||!value||/\s/u.test(value))return "";
@@ -12,16 +14,24 @@ function host(value){
     return /^https?:$/.test(url.protocol)&&h.includes(".")?h:"";
   }catch{return ""}
 }
+function deceptiveUserInfo(value){
+  if(typeof value!=="string"||!/^https?:\/\//iu.test(value))return false;
+  try{const u=new URL(value);return Boolean(u.username||u.password)}catch{return false}
+}
 function suspiciousDestination(text,entities){
   for(const e of entities){
-    if(e.type!=="text_link"||!Number.isInteger(e.offset)||!Number.isInteger(e.length)||
+    if(!["text_link","url"].includes(e.type)||!Number.isInteger(e.offset)||!Number.isInteger(e.length)||
        e.offset<0||e.length<1||e.offset+e.length>text.length)continue;
     // Telegram offsets are UTF-16 code units. Slice before normalizing.
     const label=text.slice(e.offset,e.offset+e.length).trim();
-    const shown=host(label),actual=host(e.url);
-    if(shown&&actual&&shown!==actual)return true;
+    if(deceptiveUserInfo(label)||deceptiveUserInfo(e.url))return true;
+    if(e.type==="text_link"){
+      const shown=host(label),actual=host(e.url);
+      if(shown&&actual&&shown!==actual)return true;
+    }
   }
-  return false;
+  // Also catch explicit links when Telegram has not supplied URL entities.
+  return (text.match(/https?:\/\/[^\s<>"']+/giu)??[]).some(deceptiveUserInfo);
 }
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
@@ -86,17 +96,21 @@ export async function processUpdate(u,env,api,now=Date.now()){
     }
     // Edits and new messages share one window. Exclude later events.
     const n=(await q("SELECT count(*) n FROM events WHERE chat=? AND actor=? AND kind IN ('message','edit') AND at>? AND at<=?",chat,user,now-10000,now).first()).n;
-    const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.via_bot&&command.exec(m.text||"");
+    const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.forward_date&&!m.via_bot&&command.exec(m.text||"");
     if(cmd&&(!cmd[2]||cmd[2].toLowerCase()===env.GUARD_USERNAME)){
       if(n>7)return "flood";
       const op=cmd[1].toLowerCase();
-      if(["report","appeal"].includes(op))return op;
+      const isAdmin=async()=>{const role=await api("getChatMember",{chat_id:chat,user_id:user});
+        return role?.user?.id===user&&(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members===true)};
+      if(["report","appeal","cases","resolve"].includes(op)){
+        if(env.GUARD_CASES!=="on")return ["report","appeal"].includes(op)?op:"observe-command";
+        return caseCommand({op,args:m.text.slice(cmd[0].length).trim(),m,u,chat,user,now,q,say,active,isAdmin,guardId:env.GUARD_TOKEN.split(":")[0]});
+      }
       if(!active)return "observe-command";
-      const role=await api("getChatMember",{chat_id:chat,user_id:user});
-      if(role?.user?.id!==user||!(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members))return "denied";
+      if(!await isAdmin())return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
       const room=await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first();
-      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal')",chat,now-1440*minute).first();
+      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal','report-open','appeal-open')",chat,now-1440*minute).first();
       await say("🛡 GUARD · Проверка входа. Усиленный анализ ссылок: "+(room?.locked_until>now?"вкл":"выкл")+". Сигналов за сутки: "+stats.n+". Автоблокировки отключены.");
       return op;
     }
@@ -104,10 +118,12 @@ export async function processUpdate(u,env,api,now=Date.now()){
     return policy(m,{count:n,locked,trusted:trusted(user),verified:locked&&await verified(user)});
   }
   let result="uncertain";
-  try{result=await handle();return result}
+  try{result=await handle();await warn({env,m,kind,actor,result,now,q,api});return result}
   finally{await q("UPDATE events SET result=? WHERE chat=? AND seq=?",result,chat,u.update_id).run()}
 }
 export async function purge(db,now){
+  await purgeCases(db,now);
+  await purgeNotices(db,now);
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
 const observerMethods = new Set(["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"]);
@@ -155,8 +171,12 @@ export async function observePoll(env,api,now){
     stage="events";
     if(!Array.isArray(updates))throw Error("telegram-json");
     let processed=0;
-    for(const update of updates){
-      if(!Number.isSafeInteger(update?.update_id)||update.update_id<cursor||update.update_id<0)continue;
+    // A returned batch cannot skip smaller valid IDs merely because their
+    // positions were shuffled. Acknowledgement still follows processing.
+    const ordered=updates.filter(u=>Number.isSafeInteger(u?.update_id)&&u.update_id>=0&&u.update_id<Number.MAX_SAFE_INTEGER)
+      .sort((a,b)=>a.update_id-b.update_id);
+    for(const update of ordered){
+      if(update.update_id<cursor)continue;
       const m=update.message||update.edited_message;
       const timestamp=update.edited_message?m?.edit_date:m?.date;
       // Do not collapse a minute of legitimate traffic into a ten-second burst.

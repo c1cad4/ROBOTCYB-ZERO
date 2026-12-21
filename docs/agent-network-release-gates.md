@@ -110,3 +110,54 @@ transient receipt-provider failure through the existing durable media retry
 queue (at most three attempts, no interim failure result; no automatic expense).
 Local retry recovery test passed. The market D1 returned zero snapshots after
 the first interval; no successful market refresh can be asserted.
+
+### Follow-up audit (20 December, late evening)
+
+The third live synthetic receipt exhausted all three retries; the market
+cache still contained zero USD snapshots. Neither issue is considered fixed
+from mocked tests alone. This candidate disables Gemma reasoning for OCR,
+uses a shorter completion, waits a bounded final window for late results even
+without conversion, and logs elapsed time and numeric provider codes without
+logging photo/input/output. Confirmation and no-save controls remain intact.
+
+The new six closed network probes score the actual generated control answer
+separately from Telegram transport. A control pass is not an evaluation of
+all explanation text or of native bot-to-bot reception. No expected answer
+is passed to the model. Re-run in the closed room and compare both counts.
+
+The market schema adds `project_quote_health` (see `pilot/market.sql`).
+Apply only to the verified isolated market database before protected
+readiness; no automatic production migration. Keep the existing USD quote
+table unchanged. Failed USD polls record their timestamp and outcome, and
+may retain a separately validated Solana reserve ratio for up to 30 minutes.
+A reserve ratio is not a USD quote, volume, or proof of market freshness.
+The accepted-update count now excludes unchanged/older snapshots. No fake
+data, paid provider, new financial permissions, or production switch.
+
+## Warning candidate and full local OCR acceptance (21 December)
+
+- The new optional GUARD warning path checks the private room before a neutral,
+  rate-limited message. The durable room-wide claim limits one attempt/minute;
+  a lost acknowledgement is uncertain, not a resend. Observe remains silent;
+  no permission or restriction changes. The warning feature is disabled by
+  default and requires the additive schema before activation.
+- Local Node 24: 426/426 passing with real Tesseract Russian OCR on four
+  generated JPEGs (clear accepted, blurred/conflicting/cropped rejected;
+  one draft, zero saved expenses). Telegram and Workers AI adapters are still
+  simulated. The official tessdata_fast Russian model was checked against Git
+  blob b146cb2263acbc6383f8e92ea0ce759537687bb8. No real user receipt used.
+  Reproduce with the existing script and local Tesseract Russian model:
+  `python scripts/receipt-photo-fixtures.py /tmp/robotcyb-fixtures` then
+  `ROBOTCYB_OCR_FIXTURES=/tmp/robotcyb-fixtures ROBOTCYB_OCR_TESSDATA=/path/to/tessdata npm test`.
+- The real Telegram history was reviewed without sending. Prior round 963
+  visibly contains six outgoing messages and its aggregate; addressed human
+  requests to SCOUT and BOB display reactions. The older semantic quality
+  errors and last receipt timeout are still visible. No new live candidate
+  acceptance can be claimed from old history.
+- The current inactive preview workflow deliberately permits only the named
+  integration/readiness/preflight branches, not the audit branch. Do not
+  circumvent that release gate; merging/preview and the separate GUARD
+  transport/config prerequisites are required before new live acceptance.
+- Full local suite includes Sunday slots, news, reaction policy, two synthetic
+  users and isolation. Actual future Sunday delivery, a second real account,
+  the newly added GUARD warnings and fresh USD quote values remain unproven.

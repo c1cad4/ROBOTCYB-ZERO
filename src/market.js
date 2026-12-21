@@ -1,5 +1,5 @@
 import samples from "./market-sample.js";
-import { reserveCards, reserveText } from "./solana-reserves.js";
+import { knownReservePool, reserveCards, reserveText } from "./solana-reserves.js";
 const tokens = {
   robotcyb: { name: "RobotCYB", mint: "8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump", pool: "5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ" },
   cicadafarm: { name: "CicadaFarm", mint: "9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump" },
@@ -295,7 +295,9 @@ export async function marketReply(source, env) {
         return poolCard(await displayedPool(undefined, token), token);
       } catch (error) {
         chain ??= reserveCards();
-        const row=(await chain).find(r=>r.mint===token.mint);
+        const live=(await chain).find(r=>r.mint===token.mint);
+        const cached=await storedReserve(env?.MARKET_DB,token);
+        const row=live&&(!cached||live.at>=cached.at)?live:cached;
         if(row) return reserveText(row,token);
         const sample=await storedQuote(env?.MARKET_DB,token)??sampleCard(samples,token);
         if(sample) return sample;
@@ -367,20 +369,54 @@ export function sampleCard(rows,token,now=Date.now()){
 }
 
 // Separate D1 binding. Partial feed failures must not erase the other quote.
-export async function refreshProjectQuotes(db,now,collect=collectPublicPools){
-  const rows=await collect();
+// Save verified chain ratios separately; never invent USD prices or volume.
+function validReserve(row,token,now){
+  return row?.mint===token.mint&&knownReservePool(token.mint,row.address)&&
+    Number.isFinite(row.base)&&row.base>0&&Number.isFinite(row.sol)&&row.sol>0&&
+    Number.isSafeInteger(row.slot)&&row.slot>0&&Number.isSafeInteger(row.at)&&
+    row.at<=now&&now-row.at<=1800000;
+}
+export async function storedReserve(db,token,now=Date.now()){
+  if(!db)return null;
+  try{
+    const data=await db.prepare("SELECT rpc_fetched_at,rpc_payload FROM project_quote_health WHERE mint=?").bind(token.mint).first();
+    const row=JSON.parse(data?.rpc_payload??"null");
+    return row?.at===data?.rpc_fetched_at&&validReserve(row,token,now)?row:null;
+  }catch{return null}
+}
+export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
+  const rows=await collect().catch(()=>[]);
   let accepted=0;
+  let reserves;
   for(const token of Object.values(tokens)){
     const row=rows.find(r=>r.mint===token.mint);
-    if(!row||!sampleCard([row],token,now+30000)||row.fetchedAt-now>30000||now-row.fetchedAt>300000||
-       !Number.isFinite(row.price)||!Number.isFinite(row.reserve)||typeof row.source!=="string")continue;
-    const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
-      source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
-      volume:Number.isFinite(row.volume)?row.volume:null};
-    await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
-      ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
-      WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();
-    accepted++;
+    let outcome="no_verified_usd";
+    if(row&&sampleCard([row],token,now+30000)&&row.fetchedAt-now<=30000&&now-row.fetchedAt<=300000&&
+       Number.isFinite(row.price)&&Number.isFinite(row.reserve)&&typeof row.source==="string"){
+      const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
+        source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
+        volume:Number.isFinite(row.volume)?row.volume:null};
+      const saved=await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
+        ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
+        WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();
+      const changed=(saved.meta?.changes??saved.changes)===1;
+      outcome=changed?"updated":"unchanged";
+      if(changed)accepted++;
+    }
+    let rpc=null;
+    if(outcome==="no_verified_usd"){
+      reserves??=await chain().catch(()=>[]);
+      const candidate=reserves.find(r=>validReserve(r,token,now+30000));
+      if(candidate)rpc={mint:token.mint,address:candidate.address,base:candidate.base,sol:candidate.sol,slot:candidate.slot,at:candidate.at};
+    }
+    try{
+      await db.prepare(`INSERT INTO project_quote_health(mint,attempted_at,outcome,rpc_fetched_at,rpc_payload) VALUES(?,?,?,?,?)
+        ON CONFLICT(mint) DO UPDATE SET attempted_at=excluded.attempted_at,outcome=excluded.outcome,
+        rpc_fetched_at=CASE WHEN excluded.rpc_fetched_at>coalesce(project_quote_health.rpc_fetched_at,0) THEN excluded.rpc_fetched_at ELSE project_quote_health.rpc_fetched_at END,
+        rpc_payload=CASE WHEN excluded.rpc_fetched_at>coalesce(project_quote_health.rpc_fetched_at,0) THEN excluded.rpc_payload ELSE project_quote_health.rpc_payload END
+        WHERE excluded.attempted_at>=project_quote_health.attempted_at`)
+        .bind(token.mint,now,outcome,rpc?.at??null,rpc?JSON.stringify(rpc):null).run();
+    }catch{console.warn("market_health_write_failed")}
   }
   if(accepted!==2)console.warn("incomplete_project_quotes",{accepted});
   return accepted;
@@ -399,12 +435,19 @@ export async function projectQuoteStatus(db,now=Date.now()){
     if(!db)return {name:token.name,state:"disabled"};
     try{
       const data=await db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
-      if(!data)return {name:token.name,state:"missing"};
+      let health={};
+      try{
+        const poll=await db.prepare("SELECT attempted_at,outcome FROM project_quote_health WHERE mint=?").bind(token.mint).first();
+        if(poll&&Number.isSafeInteger(poll.attempted_at)&&poll.attempted_at<=now)health={attemptedAt:poll.attempted_at,outcome:poll.outcome};
+        const rpc=await storedReserve(db,token,now);
+        if(rpc)health.rpcAge=now-rpc.at;
+      }catch{}
+      if(!data)return {name:token.name,state:"missing",...health};
       const row=JSON.parse(data.payload);
       const age=now-row.fetchedAt;
       if(row.fetchedAt!==data.fetched_at||!Number.isSafeInteger(row.fetchedAt)||age<0||
         !sampleCard([row],token,row.fetchedAt))return {name:token.name,state:"invalid"};
-      return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age};
+      return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age,...health};
     }catch{return {name:token.name,state:"unavailable"}}
   }));
 }

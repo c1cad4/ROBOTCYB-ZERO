@@ -9,6 +9,9 @@ const candidates = [
   ["7UsLyR6wyTB1Fid2xbwdc9PcUcYRqjuFpQwR62wTgi1r","8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump"],
   ["4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii","9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump"]
 ];
+export function knownReservePool(mint,address){
+  return candidates.some(([pool,token])=>token===mint&&pool===address);
+}
 function key(bytes, start) {
   let n=0n, zeros=0, out="";
   for(const b of bytes.slice(start,start+32)){

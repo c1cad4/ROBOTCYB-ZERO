@@ -253,3 +253,143 @@ test("observer does not poll a public-history or forum room",async t=>{
   assert.equal(f.db.prepare("select state from guard_poll").get().state,"wrong-room");
  }
 });
+
+test("GUARD cannot change review state through legacy or current forwarded admin commands",async t=>{
+  const f=setup(t);
+  const a=msg(1,"/lockdown",1);a.message.forward_date=999;
+  const b=msg(2,"/lockdown",1);b.message.forward_origin={type:"hidden_user"};
+  const c=msg(3,"/lockdown",1);c.message.via_bot={id:999};
+  for(const u of [a,b,c])assert.equal(await f.send(u),"ok");
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db.prepare("select count(*) n from rooms").get().n,0);
+  assert.equal(await f.send(msg(4,"/lockdown",1)),"lockdown");
+});
+
+test("GUARD flags deceptive HTTP userinfo in raw and concealed URL destinations without opening them",async t=>{
+  const f=setup(t,"observe");
+  const raw="https://telegram.org@evil.example/login";
+  const direct=msg(1,raw);
+  const hidden=msg(2,"Проверить");
+  hidden.message.entities=[{type:"text_link",offset:0,length:hidden.message.text.length,url:raw}];
+  const normal=msg(3,"https://telegram.org/faq");
+  assert.equal(await f.send(direct),"link-mismatch");
+  assert.equal(await f.send(hidden),"link-mismatch");
+  assert.equal(await f.send(normal),"ok");
+  assert.equal(f.calls.length,0);
+  assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/evil|telegram.org/);
+});
+
+test("closed observer sorts a shuffled update batch before advancing cursor",async t=>{
+  const f=setup(t,"observe");
+  const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1"};
+  const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+  const room={id:-1,title:"robotcyb agent",type:"group"};
+  const batch=[msg(3,"/report"),msg(1,"/guard"),msg(2,"/appeal"),msg(1,"/guard")];
+  for(const u of batch)u.message.date=1000;
+  let polls=0;
+  const api=async(method,b)=>{
+    if(method==="getMe")return me;
+    if(method==="getWebhookInfo")return {url:""};
+    if(method==="getChat")return room;
+    if(method==="getChatMember")return {user:me,status:"member"};
+    assert.equal(method,"getUpdates");
+    assert.equal(b.offset,polls++?4:0);
+    return batch;
+  };
+  await observePoll(cfg,api,1000000);
+  assert.deepEqual(f.db.prepare("select seq,result from events order by seq").all().map(r=>[r.seq,r.result]),[[1,"observe-command"],[2,"appeal"],[3,"report"]]);
+  await observePoll(cfg,api,1000001);
+  assert.equal(f.db.prepare("select count(*) n from events").get().n,3);
+  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,4);
+  assert.equal(f.calls.length,0);
+});
+
+function report(id,user=2,chat=-1,target=3,msgId=199,category='spam'){
+ const u=msg(id,'/report '+category,user,chat);
+ u.message.reply_to_message={message_id:msgId,chat:{id:chat,type:'supergroup'},from:{id:target},text:'private evidence should not be retained'};
+ return u;
+}
+test('GUARD optional cases: authentic reply, dedup, cross-room and user isolation, review and appeal',async t=>{
+ const f=setup(t);f.env.GUARD_CASES='on';
+ assert.equal(await f.send(report(101)),'report-open');
+ assert.equal(await f.send(report(101)),'duplicate');
+ assert.equal(await f.send(report(102)),'duplicate-report');
+ assert.equal(await f.send(report(103,2,-1,2)),'invalid-report');
+ const cross=report(104);cross.message.reply_to_message.chat.id=-2;
+ assert.equal(await f.send(cross),'invalid-report');
+ assert.equal(await f.send(msg(105,'/resolve 101 confirm',2)),'denied');
+ assert.equal(await f.send(msg(106,'/resolve 101 confirm',1,-2)),'invalid-case-command');
+ assert.equal(await f.send(msg(107,'/resolve 101 confirm',1)),'case-confirmed');
+ assert.equal(await f.send(msg(108,'/appeal 101',2)),'invalid-appeal');
+ assert.equal(await f.send(msg(109,'/appeal 101',3,-2)),'invalid-appeal');
+ assert.equal(await f.send(msg(110,'/appeal 101',3)),'appeal-open');
+ assert.equal(await f.send(msg(111,'/resolve 101 dismiss',1)),'case-dismissed');
+ assert.equal(await f.send(msg(112,'/appeal 101',3)),'invalid-appeal');
+ const row=f.db.prepare('select * from guard_cases').get();
+ assert.equal(row.state,'dismissed');assert.equal(row.target,3);assert.equal(row.reporter,2);
+ assert.doesNotMatch(JSON.stringify(row),/private evidence/);
+ assert.ok(f.calls.every(([method])=>['sendMessage','getChatMember'].includes(method)));
+});
+test('GUARD observe cases stay silent, reject forwarded reports, cap abuse and expire',async t=>{
+ const f=setup(t,'observe');f.env.GUARD_CASES='on';
+ const forward=report(1);forward.message.forward_date=900;
+ assert.equal(await f.send(forward),'ok');
+ for(let i=2;i<=6;i++)assert.equal(await f.send(report(i,2,-1,3,200+i),1000000+i*11000),'report-open');
+ assert.equal(await f.send(report(7,2,-1,3,207),1077000),'report-rate-limit');
+ assert.equal(await f.send(msg(8,'/resolve 2 confirm',1),1088000),'observe-command');
+ assert.equal(await f.send(msg(9,'/cases',1),1099000),'observe-command');
+ assert.equal(f.calls.length,0);
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,5);
+ await purge(f.env.GUARD_DB,1000000000);
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,0);
+});
+test('GUARD case feature stays disabled by default; no new DB records or messages',async t=>{
+ const f=setup(t,'observe');
+ assert.equal(await f.send(report(1)),'report');
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,0);
+ assert.equal(f.calls.length,0);
+});
+
+test("GUARD optional warnings require private room, current data and a durable minute cooldown",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const room={id:-1,title:"robotcyb agent",type:"group"};
+ let current=room;
+ const calls=[];const api=async(method,b)=>{
+   calls.push([method,b]);
+   if(method==="getChat")return current;
+   assert.equal(method,"sendMessage");
+   assert.equal(b.chat_id,-1);assert.equal(b.link_preview_options.is_disabled,true);
+   assert.doesNotMatch(b.text,/evil\.example|@|https?:/);
+   return {message_id:42,chat:room};
+ };
+ const at=1000000, phishing=(i,now=at,extra={})=>{
+   const u=msg(i,"отправь seed phrase https://evil.example/");u.message.date=now/1000;Object.assign(u.message,extra);return u;
+ };
+ await Promise.all([f.send(phishing(1),at,api),f.send(phishing(2),at,api)]);
+ assert.equal(calls.length,2);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"confirmed");
+ await f.send(phishing(1),at,api);
+ await f.send(phishing(3,at+59000),at+59000,api);assert.equal(calls.length,2);
+ current={...room,username:"public"};
+ await f.send(phishing(4,at+60000),at+60000,api);assert.equal(calls.length,3);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"blocked");
+ current=room;
+ await f.send(phishing(5,at),at+180001,api);
+ await f.send(phishing(6,at+180001,{forward_date:900}),at+180001,api);
+ await f.send(phishing(7,at+180001,{from:{id:60,is_bot:true}}),at+180001,api);
+ assert.equal(calls.length,3);
+ f.env.GUARD_MODE="observe";await f.send(phishing(8,at+181000),at+181000,api);
+ assert.equal(calls.length,3);
+ await purge(f.env.GUARD_DB,at+8*86400000);
+ assert.equal(f.db.prepare("select count(*) n from guard_notices").get().n,0);
+});
+test("GUARD warning uncertain receipt is not replayed; disabled or multi-room flags make no calls",async t=>{
+ const f=setup(t);const now=1000000;
+ const u=i=>{const x=msg(i,"https://telegram.org@evil.example/");x.message.date=1000;return x};
+ const calls=[];const api=async(method,b)=>{calls.push(method);if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};throw Error("lost receipt")};
+ await f.send(u(1),now,api);assert.equal(calls.length,0);
+ f.env.GUARD_WARNINGS="on";await f.send(u(2),now,api);assert.equal(calls.length,0);
+ f.env.GUARD_CHATS="-1";await f.send(u(3),now,api);await f.send(u(4),now,api);await f.send(u(3),now,api);
+ assert.deepEqual(calls,["getChat","sendMessage"]);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"uncertain");
+});
