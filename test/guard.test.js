@@ -419,3 +419,33 @@ test("GUARD rolling upgrade without optional join table retains original raid de
  await purge(f.env.GUARD_DB,1000000000);
  assert.equal(f.calls.length,0);
 });
+
+
+test("GUARD interactive webhook accepts only exact current private test room and ordinary bot membership",async t=>{
+  const {webhookUpdate}=await import("../guard/worker.js"),f=setup(t);
+  const env={...f.env,GUARD_CHATS:"-1",GUARD_USERNAME:"robotcyb_guard_bot"};
+  const room={id:-1,title:"robotcyb agent",type:"group"},me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+  let member="member",sent=0,calls=[];
+  const api=async(method,b)=>{calls.push(method);if(method==="getMe")return me;if(method==="getChat")return room;if(method==="getChatMember")return {user:me,status:member};if(method==="sendMessage"){sent++;return {message_id:4,chat:room};}assert.fail(method);};
+  const u=join();u.message.date=1000;
+  const run=(cfg=env)=>webhookUpdate(u,cfg,api,1000000);
+  assert.equal(await run({...env,GUARD_CHATS:"-1,-2"}),"blocked-config");assert.equal(calls.length,0);
+  me.username="spoof";assert.equal(await run(),"blocked-bot");me.username=env.GUARD_USERNAME;
+  room.username="public";assert.equal(await run(),"blocked-room");delete room.username;
+  room.title="other";assert.equal(await run(),"blocked-room");room.title="robotcyb agent";
+  room.has_visible_history=true;assert.equal(await run(),"blocked-room");delete room.has_visible_history;
+  member="administrator";assert.equal(await run(),"blocked-membership");member="member";
+  u.message.date=800;assert.equal(await run(),"blocked-stale");u.message.date=1000;
+  assert.equal(f.db.prepare("select count(*) n from events").get().n,0);assert.equal(sent,0);
+  assert.equal(await run(),"join");assert.equal(sent,1);assert.equal(await run(),"duplicate");assert.equal(sent,1);
+  // Public conversion between issuance and callback blocks verification.
+  const {nonce,answer}=f.db.prepare("select * from challenges").get();
+  const cb=click(2,nonce,answer);cb.callback_query.message.date=1000;room.username="public";
+  assert.equal(await webhookUpdate(cb,env,api,1000000),"blocked-room");
+  assert.equal(f.db.prepare("select tries from challenges").get().tries,3);
+});
+test("GUARD webhook observer remains silent without any live preflight calls",async t=>{
+  const {webhookUpdate}=await import("../guard/worker.js"),f=setup(t,"observe");
+  const result=await webhookUpdate(msg(1,"/guard"),f.env,async()=>assert.fail("observer API call"),1000000);
+  assert.equal(result,"observe-command");
+});
