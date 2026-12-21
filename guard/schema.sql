@@ -39,3 +39,12 @@ CREATE TABLE IF NOT EXISTS guard_notices (
  category TEXT NOT NULL CHECK(category IN ('phishing-review','link-mismatch','scam-review','flood','raid')),
  outcome TEXT NOT NULL CHECK(outcome IN ('uncertain','blocked','confirmed'))
 );
+
+-- Counts only; no new participant identifiers. Mixed join batches must be
+-- measured by their population rather than just the number of service events.
+CREATE TABLE IF NOT EXISTS guard_join_batches (
+ chat INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+ members INTEGER NOT NULL CHECK(members BETWEEN 1 AND 10000),
+ PRIMARY KEY(chat,seq)
+);
+CREATE INDEX IF NOT EXISTS guard_join_batches_room ON guard_join_batches(chat,at);
