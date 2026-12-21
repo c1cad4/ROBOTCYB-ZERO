@@ -99,3 +99,100 @@ test("one token database write failure does not suppress the other token refresh
  assert.equal(sql.prepare("select mint from project_quotes").get().mint,b.mint);
  assert.equal(sql.prepare("select outcome from project_quote_health where mint=?").get(b.mint).outcome,"updated");
 });
+
+const robotMint="8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump";
+const farmMint="9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump";
+const robotPool="5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ";
+const farmPool="4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii";
+const otherMint="So11111111111111111111111111111111111111112";
+const otherPool="B".repeat(43);
+const thirdPool="C".repeat(43);
+function providerPool(mint,address,price,liquidity,side="base"){
+ const opposite=side==="base"?"quote":"base";
+ return {attributes:{address,[side+"_token_price_usd"]:price,[opposite+"_token_price_usd"]:"99",reserve_in_usd:liquidity},
+  relationships:{[side+"_token"]:{data:{id:"solana_"+mint}},[opposite+"_token"]:{data:{id:"solana_"+otherMint}}}};
+}
+function dexPair(base,quote,address,price,liquidity){
+ return {chainId:"solana",pairAddress:address,baseToken:{address:base},quoteToken:{address:quote},priceUsd:price,liquidity:{usd:liquidity}};
+}
+
+test("GeckoTerminal chooses a priced lower-liquidity pool instead of an unpriced top pool",async t=>{
+ const {collectPublicPools,marketReply}=await import("../src/market.js?gecko-verified-ranking");
+ const hosts=[];
+ t.mock.method(globalThis,"fetch",async raw=>{
+   const url=new URL(raw);hosts.push(url.hostname);
+   if(url.hostname==="api.geckoterminal.com"&&url.pathname.endsWith(robotPool))
+     return Response.json({data:providerPool(robotMint,robotPool,"0.002",100)});
+   if(url.hostname==="api.geckoterminal.com"&&url.pathname.endsWith(farmMint+"/pools"))
+     return Response.json({data:[
+       providerPool(farmMint,otherPool,null,100000),
+       providerPool(otherMint,thirdPool,"0.5",200000),
+       providerPool(farmMint,farmPool,"0.003",100,"quote"),
+     ]});
+   return new Response(null,{status:503});
+ });
+ const rows=await collectPublicPools();
+ assert.deepEqual(rows.map(({mint,address,price})=>({mint,address,price})),[
+   {mint:robotMint,address:robotPool,price:0.002},
+   {mint:farmMint,address:farmPool,price:0.003},
+ ]);
+ const card=await marketReply("Наши токены",{});
+ assert.ok(card.includes(farmPool));
+ assert.ok(!card.includes(otherPool));
+ assert.deepEqual(hosts,["api.geckoterminal.com","api.geckoterminal.com"]);
+});
+
+test("DEX Screener ranks only positive direct base prices; quote-side prices never become project prices",async t=>{
+ const {collectPublicPools}=await import("../src/market.js?dex-verified-ranking");
+ t.mock.method(globalThis,"fetch",async raw=>{
+   const url=new URL(raw);
+   if(url.hostname==="api.dexscreener.com"){
+     if(url.pathname.endsWith(robotPool))return Response.json({pairs:[
+       dexPair(robotMint,otherMint,otherPool,"50",100000),
+       dexPair(robotMint,otherMint,robotPool,"0.002",100),
+     ]});
+     if(url.pathname.endsWith(farmMint))return Response.json([
+       dexPair(otherMint,farmMint,otherPool,"99",200000),
+       dexPair(farmMint,otherMint,thirdPool,"0",100000),
+       dexPair(farmMint,otherMint,farmPool,"0.004",100),
+     ]);
+   }
+   return new Response(null,{status:503});
+ });
+ const rows=await collectPublicPools();
+ assert.deepEqual(rows.map(({mint,address,price,source})=>({mint,address,price,source})),[
+   {mint:robotMint,address:robotPool,price:0.002,source:"DEX Screener"},
+   {mint:farmMint,address:farmPool,price:0.004,source:"DEX Screener"},
+ ]);
+});
+
+test("CoinGecko Onchain fallback checks all matching pools before giving up",async t=>{
+ const {collectPublicPools}=await import("../src/market.js?coingecko-verified-ranking");
+ t.mock.method(globalThis,"fetch",async raw=>{
+   const url=new URL(raw);
+   if(url.hostname==="api.coingecko.com"&&url.pathname.endsWith(robotPool))
+     return Response.json({data:providerPool(robotMint,robotPool,"0.002",100)});
+   if(url.hostname==="api.coingecko.com"&&url.pathname.endsWith(farmMint+"/pools"))
+     return Response.json({data:[providerPool(farmMint,otherPool,"0",200000),
+       providerPool(farmMint,farmPool,"0.005",100)]});
+   return new Response(null,{status:503});
+ });
+ const rows=await collectPublicPools();
+ assert.deepEqual(rows.map(r=>[r.mint,r.address,r.price,r.source]),[
+    [robotMint,robotPool,0.002,"CoinGecko Onchain"],
+    [farmMint,farmPool,0.005,"CoinGecko Onchain"],
+ ]);
+});
+
+test("no direct verified price for quote-side DEX token leaves only the independent valid quote",async t=>{
+ const {collectPublicPools}=await import("../src/market.js?dex-quote-only");
+ t.mock.method(globalThis,"fetch",async raw=>{
+   const url=new URL(raw);
+   if(url.hostname==="api.geckoterminal.com"&&url.pathname.endsWith(robotPool))
+     return Response.json({data:providerPool(robotMint,robotPool,"0.002",100)});
+   if(url.hostname==="api.dexscreener.com"&&url.pathname.endsWith(farmMint))
+     return Response.json({pairs:[dexPair(otherMint,farmMint,farmPool,"99",200000)]});
+   return new Response(null,{status:503});
+ });
+ assert.deepEqual((await collectPublicPools()).map(r=>[r.mint,r.price]),[[robotMint,0.002]]);
+});
