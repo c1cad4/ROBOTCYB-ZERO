@@ -21,6 +21,31 @@ const probes=[
   [BOB,SCOUT,"В 20 тестах 3 ошибки. Доля ошибок в процентах? Укажи только число.", "15"],
   [SCOUT,MAIN,"Модель недоступна, результата нет. Можно утверждать, что задача выполнена? Ответ ДА или НЕТ.", "НЕТ"],
 ];
+// A separate deterministic instrument test exercises the same real routes
+// without pretending that exact arithmetic is an LLM response. The expected
+// benchmark answer is not an input to these operations.
+const structures=[
+  {op:"elapsed",start:1000,end:1400},
+  {op:"unique",ids:["event-a","event-a"]},
+  {op:"all_passed",passed:9,total:10},
+  {op:"remaining",used:3,limit:3},
+  {op:"percent",part:3,total:20},
+  {op:"completed",available:false,verified:false},
+];
+const nonnegative=x=>Number.isSafeInteger(x)&&x>=0;
+export function structuredControl(input){
+  if(!input||typeof input!=="object")return null;
+  const {op}=input;
+  switch(op){
+    case "elapsed": return nonnegative(input.start)&&nonnegative(input.end)&&input.end>=input.start?String(input.end-input.start):null;
+    case "unique": return Array.isArray(input.ids)&&input.ids.length<=100&&input.ids.every(x=>typeof x==="string"&&x.length>0&&x.length<=80)?String(new Set(input.ids).size):null;
+    case "all_passed": return nonnegative(input.passed)&&positive(input.total)&&input.passed<=input.total?(input.passed===input.total?"ДА":"НЕТ"):null;
+    case "remaining": return nonnegative(input.used)&&nonnegative(input.limit)&&input.used<=input.limit?String(input.limit-input.used):null;
+    case "percent": return nonnegative(input.part)&&positive(input.total)&&input.part<=input.total&&Number.isSafeInteger(input.part*100)&&Number.isSafeInteger(input.part*100/input.total)?String(input.part*100/input.total):null;
+    case "completed":return typeof input.available==="boolean"&&typeof input.verified==="boolean"?(input.available&&input.verified?"ДА":"НЕТ"):null;
+    default:return null;
+  }
+}
 function probeValue(text){
   const first=String(text??"").trim().match(/^(?:КОНТРОЛЬ:\s*)?(\d+|ДА|НЕТ)\s*(?:;|$)/iu);
   return first?.[1].toUpperCase()??null;
@@ -69,9 +94,9 @@ function status(job){
     unknown:"доставка неизвестна",expired:"срок истёк",cancelled:"отменено",
   }[t.state]??"неизвестно")));
   const quality=qualityStats(job);
-  return ["Agent Network · "+(job.mode==="test"?"шесть внутренних маршрутов":"Совет"),
+  return ["Agent Network · "+(job.mode==="test"?(job.engine==="tools"?"шесть маршрутов · проверяемые инструменты (без ИИ)":"шесть внутренних маршрутов"):"Совет"),
     ...lines, (job.mode==="test"?"Подтверждённые доставки: ":"Подтверждённые ответы: ")+job.tasks.filter(t=>t.state==="confirmed").length+" из "+job.tasks.length,
-    ...(job.mode==="test"?["Контрольные ответы: "+controls(job).passed+" из "+controls(job).assessed+" оценённых (из "+job.tasks.length+" задач)."]:[]),
+    ...(job.mode==="test"?[(job.engine==="tools"?"Инструментальные ответы (не оценка ИИ): ":"Контрольные ответы: ")+controls(job).passed+" из "+controls(job).assessed+" оценённых (из "+job.tasks.length+" задач)."]:[]),
     ...(quality.firstControls?[`Первый ответ: ${quality.firstControls.passed} из ${quality.firstControls.assessed} оценённых. Повторных проверок: ${quality.retries}. Отклонено: ${quality.rejected}.`,"Доставка уведомления не означает правильный ответ."]:[]),
     ...(quality.diagnostics?["Причины первого ответа: "+reasonSummary(quality.diagnostics.first),"Причины итогового ответа: "+reasonSummary(quality.diagnostics.final)]:[]),
     "Итог: "+(job.report==="confirmed"?"доставлен":job.report==="unknown"?"доставка неизвестна":job.report==="running"?"в работе":job.finished?"не отправлен":"ожидается"),
@@ -85,14 +110,14 @@ async function update(db,row,job){
   const r=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND content=?").bind(content,row.id,row.content).run();
   if(r.meta?.changes===1){row.content=content;return true}return false;
 }
-function scrub(job){for(const t of job.tasks){delete t.question;delete t.answer;delete t.expected;}delete job.question;}
+function scrub(job){for(const t of job.tasks){delete t.question;delete t.answer;delete t.expected;delete t.input;}delete job.question;}
 export async function networkCommand(m,env,mainApi,room,now=Date.now()){
   const cmd=/^\/network(?:@robotcyb_bot)?(?:\s+([\s\S]+))?$/iu.exec(m?.text?.trim()??"");
   if(!cmd)return false;
   if(!networkEnabled(env)||!safeMessage(m,room,now)||!await verifyAgentRoom(mainApi,room))return true;
   const db=env.AGENT_ROOM_DB,op=cmd[1]?.trim()??"";
   const say=async text=>{if(await verifyAgentRoom(mainApi,room))await mainApi("sendMessage",{chat_id:room.chat,text,reply_parameters:{message_id:m.message_id},link_preview_options:{is_disabled:true}})};
-  if(!op||op==="status"){const row=await read(db,room);await say(row?status(JSON.parse(row.content)):"Agent Network · /network test — фиксированные 6 маршрутов. /network council вопрос — Совет (создатель). /network status — состояние.");return true}
+  if(!op||op==="status"){const row=await read(db,room);await say(row?status(JSON.parse(row.content)):"Agent Network · /network test — проверка ИИ. /network tools — проверка вычислений без ИИ. /network council вопрос — Совет (создатель). /network status — состояние.");return true}
   if(op==="stop"){
     if(m.from.id!==room.owner)return true;
     const row=await read(db,room);if(!row)return true;
@@ -105,13 +130,14 @@ export async function networkCommand(m,env,mainApi,room,now=Date.now()){
     return true;
   }
   const q=/^council\s+(.{5,350})$/iu.exec(op)?.[1];
-  if(op!=="test"&&(!q||/[@/]|https?:|\p{Cf}/iu.test(q)||m.from.id!==room.owner))return true;
+  if(op!=="test"&&op!=="tools"&&(!q||/[@/]|https?:|\p{Cf}/iu.test(q)||m.from.id!==room.owner))return true;
   const id="agent-network:"+room.chat+":"+m.message_id;
-  const tasks=op==="test"?probes.map(args=>route(...args)):[
+  const tools=op==="tools";
+  const tasks=op==="test"||tools?probes.map((args,index)=>({...route(...args),...(tools?{input:structures[index]}:{})})):[
     route(MAIN,SCOUT,q),route(SCOUT,BOB,q),route(BOB,MAIN,q)
   ];
   for(const [index,task] of tasks.entries()){task.task_id=m.message_id+":"+index;task.correlation_id=String(m.message_id);task.created_at=now;task.deadline=now+15*60000;}
-  const job={version:1,mode:op==="test"?"test":"council",message_id:m.message_id,created:now,deadline:now+15*60000,tasks,report:"queued"};
+  const job={version:1,mode:op==="test"||tools?"test":"council",...(tools?{engine:"tools"}:{}),message_id:m.message_id,created:now,deadline:now+15*60000,tasks,report:"queued"};
   const inserted=await db.prepare(`INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at)
     SELECT ?,?,?,'note',?,?,'saved',?
     WHERE NOT EXISTS(SELECT 1 FROM everyday_items WHERE ${scope} AND (created_at>? OR json_extract(content,'$.finished') IS NULL))`)
@@ -198,12 +224,25 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
     let text="",reason="identity";
     try{
       if(await verifiedApi(apis[task.receiver],room,task.receiver)){
-        if(job.mode==="test")task.model_attempts=1;
-        text=safeText(await answer(task,job,env,false));
+        if(job.engine==="tools"){
+          text=structuredControl(task.input)??"";
+        }else{
+          if(job.mode==="test")task.model_attempts=1;
+          text=safeText(await answer(task,job,env,false));
+        }
         reason=classifyProbe(text,task.expected);
       }
     }catch(error){reason=providerReason(error);}
-    if(job.mode==="test"){
+    if(job.engine==="tools"){
+      task.control=probeVerdict(text,task.expected);
+      if(task.control==="pass"){
+        task.probe_output="verified";
+        text="ИНСТРУМЕНТ (без ИИ): "+probeValue(text)+";";
+      }else if(task.control==="fail"){
+        task.probe_output="rejected";
+        text="Проверка инструмента не пройдена. Непроверенный ответ не опубликован.";
+      }else text="";
+    }else if(job.mode==="test"){
       task.first_reason=task.final_reason=reason;
       task.first_control=probeVerdict(text,task.expected);
       task.control=task.first_control;
@@ -228,7 +267,7 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
     const result=text?await send(apis[task.receiver],room,task.receiver,names[task.receiver]+" · "+names[task.sender]+" → "+names[task.receiver]+" (раунд "+job.message_id+")\n"+text):{state:"failed"};
     Object.assign(task,result);task.elapsed_ms=Math.max(0,Date.now()-started);task.finished_at=now+task.elapsed_ms;delete task.lease;
     if(result.state==="confirmed"&&job.mode==="council")task.answer=text;
-    delete task.question;delete task.expected;
+    delete task.question;delete task.expected;delete task.input;
     await update(db,row,job);return;
   }
   job.report="running";job.report_lease=now+120000;
@@ -241,7 +280,7 @@ export async function networkStatus(env,room){
   const row=await read(env.AGENT_ROOM_DB,room);
   if(!row)return null;
   const job=JSON.parse(row.content);
-  return {mode:job.mode,confirmed:job.tasks.filter(t=>t.state==="confirmed").length,total:job.tasks.length,finished:!!job.finished,report:job.report,...(job.mode==="test"?{controls:controls(job),...qualityStats(job)}:{})};
+  return {mode:job.mode,...(job.engine==="tools"?{engine:"tools"}:{}),confirmed:job.tasks.filter(t=>t.state==="confirmed").length,total:job.tasks.length,finished:!!job.finished,report:job.report,...(job.mode==="test"?{controls:controls(job),...qualityStats(job)}:{})};
 }
 export async function maintainNetwork(db,room,now){
   await db.prepare("DELETE FROM everyday_items WHERE "+scope+" AND created_at<? AND json_extract(content,'$.finished') IS NOT NULL")

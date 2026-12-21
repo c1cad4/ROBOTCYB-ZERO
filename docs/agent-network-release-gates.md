@@ -204,3 +204,22 @@ people in a rolling minute rather than only service messages. Old schema
 fallback preserves the existing detector; apply the additive schema only to
 an isolated GUARD DB. No sanctions, permission changes or live activation.
 Regression tests use synthetic Telegram updates and upstream responses.
+
+## Instrument acceptance is separate from LLM acceptance
+
+The live model round 999 on candidate c3a91789 recorded incorrect numeric
+values on its first two primary attempts; the backups were wrong by format
+and value respectively. These categories are from the isolated D1 aggregate,
+not model transcripts. Do not retry an identical round to hide this defect.
+
+`/network tools` runs the six existing directed routes with a typed, local,
+deterministic instrument instead of LLM inference: elapsed time, distinct
+identifiers, all-checks pass, remaining budget, percentage and verified
+completion. Inputs are validated; malformed or non-integral results fail
+closed. Expected answers remain only in the evaluator. Output and the
+aggregate explicitly identify instrument results as **not AI accuracy**.
+The original `/network test` remains an independent model benchmark, and
+`/network council` is unchanged. The new route has no new provider, quota,
+secret, permission or schema requirement. A passing local simulation does
+not establish live tool delivery; perform one isolated round after the next
+approved staging deployment. Do not substitute tool scores for model scores.
