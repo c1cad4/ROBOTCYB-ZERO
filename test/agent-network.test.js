@@ -337,3 +337,24 @@ test("probe retries an unavailable primary once using the backup",async t=>{
   const task=f.row().tasks[0];assert.equal(task.first_reason,"provider");assert.equal(task.final_reason,"pass");
   assert.equal(task.first_control,"unassessed");assert.equal(task.control,"pass");assert.equal(models.length,2);assert.notEqual(...models);
 });
+
+
+test("separate instrument round uses deterministic typed data, never invokes LLM or claims model accuracy",async t=>{
+  const f=fixture(t),actual=["400","1","НЕТ","0","15","НЕТ"];
+  await f.run(message("/network tools"));
+  for(let i=0;i<7;i++)await f.tick(time+i*60000,async()=>assert.fail("instrument round called model"));
+  assert.deepEqual(f.posts.slice(1,7).map(p=>p.b.text.split("\n").at(-1)),actual.map(v=>"ИНСТРУМЕНТ (без ИИ): "+v+";"));
+  const status=await networkStatus(f.env,cfg);assert.equal(status.engine,"tools");assert.equal(status.confirmed,6);
+  assert.deepEqual(status.controls,{passed:6,assessed:6});assert.equal(status.firstControls,undefined);
+  assert.match(f.posts.at(-1).b.text,/Инструментальные ответы \(не оценка ИИ\): 6 из 6/u);
+  assert.ok(f.row().tasks.every(x=>!x.input&&!x.expected&&!x.model_attempts));
+});
+test("structured tool rejects invalid, unsafe or fabricated inputs and cannot use benchmark answer as fallback",async t=>{
+  const {structuredControl}=await import("../src/agent-network.js");
+  for(const x of [null,{op:"percent",part:3,total:0},{op:"percent",part:2,total:3},{op:"elapsed",start:5,end:3},{op:"unique",ids:[1]},{op:"completed",available:1,verified:true},{op:"remaining",used:3,limit:2},{op:"all_passed",passed:11,total:10},{op:"percent",part:Number.MAX_SAFE_INTEGER,total:Number.MAX_SAFE_INTEGER},{op:"unknown",expected:"400"}])assert.equal(structuredControl(x),null);
+  const f=fixture(t);await f.run(message("/network tools"));
+  const job=f.row();job.tasks[0].input={op:"elapsed",start:5,end:3};
+  f.sql.prepare("UPDATE everyday_items SET content=?").run(JSON.stringify(job));
+  await f.tick(time,async()=>assert.fail("tool round must not call model"));
+  assert.equal(f.row().tasks[0].state,"failed");assert.equal(f.posts.length,1);
+});
