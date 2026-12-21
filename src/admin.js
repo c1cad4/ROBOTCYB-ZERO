@@ -86,7 +86,7 @@ export async function acceptanceReport(env,now){
       try{
         const {networkStatus}=await import("./agent-network.js");
         const n=await networkStatus(env,room);
-        lines.push(n?"Внутренняя сеть · "+n.confirmed+" из "+n.total+" · итог "+n.report+(n.controls?" · контрольные "+n.controls.passed+" из "+n.controls.assessed+" оценённых":""):"Внутренняя сеть · нет запусков");
+        lines.push(n?"Внутренняя сеть · доставки "+n.confirmed+" из "+n.total+" · итог "+n.report+(n.controls?" · контрольные "+n.controls.passed+" из "+n.controls.assessed+" оценённых":"")+(n.firstControls?" · с первого раза "+n.firstControls.passed+" из "+n.firstControls.assessed+" · повторов "+n.retries+" · отклонено "+n.rejected:""):"Внутренняя сеть · нет запусков");
       }catch{lines.push("Внутренняя сеть · состояние недоступно");}
     }
     lines.push("Реакции в пилоте · "+(env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off"?"разрешены настройкой":"выключены"));
