@@ -161,15 +161,26 @@ async function batchPool(token) {
   return pool ? {...snapshot,pool,source:"GeckoTerminal"} : null;
 }
 
-async function displayedPool(address, token) {
+// Scheduled refresh must not stop at an invalid or archival response. The
+// interactive card still supports explicitly labeled archival snapshots.
+async function displayedPool(address, token, requireFresh=false) {
+  const checked=result=>{
+    if(!requireFresh)return result;
+    const pool=result?.pool,a=pool?.attributes,side=tokenSide(pool??{},token?.mint);
+    if(!side||!solanaAddress.test(a?.address??"")||token?.pool&&token.pool!==a.address||
+       result.stale||!Number.isSafeInteger(result.fetchedAt)||Date.now()-result.fetchedAt>300000||
+       result.fetchedAt>Date.now()+30000||!(marketNumber(a[side+"_token_price_usd"])>0)||
+       !(marketNumber(a.reserve_in_usd)>0))throw Error("No fresh verified USD pool");
+    return result;
+  };
   try {
-    return await (token ? projectPool(token) : solanaPool(address));
+    return checked(await (token ? projectPool(token) : solanaPool(address)));
   } catch (primary) {
-    try { return await dexPool(address ?? token?.pool, token?.mint); }
+    try { return checked(await dexPool(address ?? token?.pool, token?.mint)); }
     catch(error){
       if(!token?.mint) throw error;
       console.warn("market_primary_sources_unavailable");
-      try { return await dexPool(token.pool,token.mint,true); }
+      try { return checked(await dexPool(token.pool,token.mint,true)); }
       catch(last){
         if(!token.mint) throw last;
         const path=token.pool?"/pools/"+token.pool:"/tokens/"+token.mint+"/pools";
@@ -178,11 +189,11 @@ async function displayedPool(address, token) {
           const pools=[snap.payload.data].flat().filter(p=>solanaAddress.test(p?.attributes?.address??"")&&
             (!token.pool||p.attributes.address===token.pool)&&tokenSide(p,token.mint));
           pools.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
-          if(pools.length) return {...snap,pool:pools[0],source:"CoinGecko Onchain"};
+          if(pools.length) return checked({...snap,pool:pools[0],source:"CoinGecko Onchain"});
         } catch { /* Report the public DEX source failure below. */ }
         if (primary?.status !== 429) {
           const batch=await batchPool(token).catch(()=>null);
-          if(batch) return batch;
+          if(batch) return checked(batch);
         }
         throw last;
       }
@@ -344,7 +355,7 @@ async function indicativeQuote(token){
 export async function collectPublicPools(){
   return (await Promise.all(Object.values(tokens).map(async token=>{
     try {
-      const {pool,fetchedAt,source="GeckoTerminal",stale}=await displayedPool(undefined,token);
+      const {pool,fetchedAt,source="GeckoTerminal",stale}=await displayedPool(undefined,token,true);
       const side=tokenSide(pool,token.mint),a=pool.attributes;
       if(stale||!side||!solanaAddress.test(a.address)||token.pool&&token.pool!==a.address)return;
       const price=marketNumber(a[side+"_token_price_usd"]);
@@ -385,7 +396,7 @@ export async function storedReserve(db,token,now=Date.now()){
   }catch{return null}
 }
 export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
-  const rows=await collect().catch(()=>[]);
+  const rows=await Promise.resolve().then(collect).catch(()=>[]);
   let accepted=0;
   let reserves;
   for(const token of Object.values(tokens)){
@@ -396,16 +407,18 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
       const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
         source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
         volume:Number.isFinite(row.volume)?row.volume:null};
-      const saved=await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
+      let saved;
+      try{saved=await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
         ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
-        WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();
+        WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();}
+      catch{console.warn("market_quote_write_failed");continue;}
       const changed=(saved.meta?.changes??saved.changes)===1;
       outcome=changed?"updated":"unchanged";
       if(changed)accepted++;
     }
     let rpc=null;
     if(outcome==="no_verified_usd"){
-      reserves??=await chain().catch(()=>[]);
+      reserves??=await Promise.resolve().then(chain).catch(()=>[]);
       const candidate=reserves.find(r=>validReserve(r,token,now+30000));
       if(candidate)rpc={mint:token.mint,address:candidate.address,base:candidate.base,sol:candidate.sol,slot:candidate.slot,at:candidate.at};
     }

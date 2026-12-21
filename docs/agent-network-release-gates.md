@@ -189,3 +189,18 @@ This follow-up keeps closed probe answers separate from transport:
   Re-run in the same closed room only after an approved staging rollout;
   require 6/6 final controls and disclose first-attempt accuracy. Keep open-
   ended council quality, GUARD, live OCR and USD quotes as separate gates.
+
+## Follow-up hardening: join populations and quote failover
+
+The scheduled quote collector now rejects stale, missing-price, wrong-mint,
+invalid-pool or zero-liquidity results before terminating provider fallback.
+An unusable successful primary HTTP response no longer prevents a verified
+backup quote from being accepted. An isolated failed DB write for one token
+cannot prevent refreshing the other token. Existing archival display and USD
+validation rules remain in force; no real USD price is inferred from fixtures.
+
+GUARD adds an optional aggregate join-batch table, so its raid detector counts
+people in a rolling minute rather than only service messages. Old schema
+fallback preserves the existing detector; apply the additive schema only to
+an isolated GUARD DB. No sanctions, permission changes or live activation.
+Regression tests use synthetic Telegram updates and upstream responses.

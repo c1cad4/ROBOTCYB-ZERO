@@ -66,7 +66,21 @@ export async function processUpdate(u,env,api,now=Date.now()){
   const say=(text,extra={})=>api("sendMessage",{chat_id:chat,...(m.is_topic_message?{message_thread_id:m.message_thread_id}:{}),text,...extra});
   const count=async (type,ms,uid=null)=>(await q("SELECT count(*) n FROM events WHERE chat=? AND kind=? AND at>? AND at<=? AND (? IS NULL OR actor=?)",chat,type,now-ms,now,uid,uid).first()).n;
   const verified=async uid=>!!await q("SELECT 1 FROM challenges WHERE chat=? AND actor=? AND verified_until>?",chat,uid,now).first();
-  const lock=until=>q("INSERT INTO rooms VALUES(?,?) ON CONFLICT(chat) DO UPDATE SET locked_until=excluded.locked_until",chat,until).run();
+  const lock=(until,extend=false)=>q("INSERT INTO rooms VALUES(?,?) ON CONFLICT(chat) DO UPDATE SET locked_until="+(extend?"max(rooms.locked_until,excluded.locked_until)":"excluded.locked_until"),chat,until).run();
+  async function joinedPopulation(members){
+    // During a rolling upgrade the older schema may not have this optional
+    // table. Retain the former event-count detection rather than fail open.
+    try{
+      await q("INSERT OR IGNORE INTO guard_join_batches(chat,seq,at,members) VALUES(?,?,?,?)",chat,u.update_id,now,members).run();
+      const row=await q(`SELECT coalesce(sum(coalesce(b.members,1)),0) n FROM events e
+        LEFT JOIN guard_join_batches b ON b.chat=e.chat AND b.seq=e.seq
+        WHERE e.chat=? AND e.kind='join' AND e.at>? AND e.at<=?`,chat,now-minute,now).first();
+      return row.n;
+    }catch(error){
+      if(!/no such table|does not exist/i.test(error?.message||""))throw error;
+      return count("join",minute);
+    }
+  }
   async function handle(){
     if(callback){
       const parts=/^g:([a-f0-9]{32}):([1-9])$/.exec(callback.data||"");
@@ -79,11 +93,17 @@ export async function processUpdate(u,env,api,now=Date.now()){
       return ok?"verified":row?"wrong":"invalid-click";
     }
     if(kind==="join"){
-      const raid=m.new_chat_members.length>=10||await count("join",minute)>=10;
-      if(raid)await lock(now+10*minute);
+      if(!Array.isArray(m.new_chat_members)||!m.new_chat_members.length)return "invalid-join";
+      const members=Math.min(10000,new Set(m.new_chat_members.filter(member=>id(member?.id)).map(member=>member.id)).size);
+      if(!members)return "invalid-join";
+      const raid=members>=10||await joinedPopulation(members)>=10;
+      // Record large individual batches as well, so later smaller batches in
+      // the same window cannot resume interactive prompts.
+      if(members>=10)await joinedPopulation(members);
+      if(raid)await lock(now+10*minute,true);
       let result=raid?"raid":"join";
       for(const member of m.new_chat_members){
-        if(!id(member.id))continue;
+        if(!id(member?.id))continue;
         if(member.is_bot){if(!trusted(member.id)&&!raid)result="unknown-agent";continue}
         if(!active||raid||m.new_chat_members.length>3||await verified(member.id))continue;
         const nonce=crypto.randomUUID().replaceAll("-",""),a=crypto.getRandomValues(new Uint8Array(2));
@@ -124,6 +144,8 @@ export async function processUpdate(u,env,api,now=Date.now()){
 export async function purge(db,now){
   await purgeCases(db,now);
   await purgeNotices(db,now);
+  try{await bind(db,"DELETE FROM guard_join_batches WHERE at<?",now-7*1440*minute).run()}
+  catch(error){if(!/no such table|does not exist/i.test(error?.message||""))throw error;}
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
 const observerMethods = new Set(["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"]);

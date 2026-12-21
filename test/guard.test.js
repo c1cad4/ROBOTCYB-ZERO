@@ -393,3 +393,29 @@ test("GUARD warning uncertain receipt is not replayed; disabled or multi-room fl
  assert.deepEqual(calls,["getChat","sendMessage"]);
  assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"uncertain");
 });
+
+test("GUARD counts members across join batches, not messages; isolated observe remains silent",async t=>{
+ const f=setup(t,"observe");
+ const batch=(seq,start,n,chat=-1)=>{const u=msg(seq,"",2,chat);u.message.new_chat_members=Array.from({length:n},(_,i)=>({id:start+i}));return u};
+ assert.equal(await f.send(batch(1,100,6)),"join");
+ assert.equal(await f.send(batch(2,200,4,-2)),"join");
+ assert.equal(await f.send(batch(3,300,4),1001000),"raid");
+ assert.equal(await f.send(batch(3,300,4),1001000),"duplicate");
+ assert.equal(f.calls.length,0);
+ assert.equal(f.db.prepare("select sum(members) n from guard_join_batches where chat=-1").get().n,10);
+ assert.equal(f.db.prepare("select locked_until from rooms where chat=-2").get(),undefined);
+ assert.equal(await f.send(batch(4,400,11),1002000),"raid");
+ const until=f.db.prepare("select locked_until from rooms where chat=-1").get().locked_until;
+ assert.equal(await f.send(batch(5,500,11),1001500),"raid");
+ assert.equal(f.db.prepare("select locked_until from rooms where chat=-1").get().locked_until,until);
+ await purge(f.env.GUARD_DB,1000000000);
+ assert.equal(f.db.prepare("select count(*) n from guard_join_batches").get().n,0);
+});
+
+test("GUARD rolling upgrade without optional join table retains original raid detector",async t=>{
+ const f=setup(t,"observe");f.db.exec("DROP TABLE guard_join_batches");
+ for(let i=1;i<=9;i++)assert.equal(await f.send(join(i)),"join");
+ assert.equal(await f.send(join(10)),"raid");
+ await purge(f.env.GUARD_DB,1000000000);
+ assert.equal(f.calls.length,0);
+});
