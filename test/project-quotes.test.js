@@ -61,3 +61,41 @@ test("failed USD polls persist separate verified chain ratios and never fabricat
  assert.deepEqual(await storedReserve(db,a,now+60000),a);
  assert.equal((await projectQuoteStatus(db,now+60000))[0].attemptedAt,now+60000);
 });
+
+test("scheduled quote refresh falls back after stale or invalid primary success",async t=>{
+ const {collectPublicPools}=await import("../src/market.js?fresh-provider-fallback");
+ const robot="8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",farm="9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump";
+ const ra="5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",fa="4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii";
+ let now=Date.now(),round=0; t.mock.method(Date,"now",()=>now);
+ const pool=(mint,address,price)=>({attributes:{address,base_token_price_usd:price,reserve_in_usd:100},relationships:{base_token:{data:{id:"solana_"+mint}}}});
+ const dex=(mint,address)=>({chainId:"solana",pairAddress:address,baseToken:{address:mint},quoteToken:{address:"So11111111111111111111111111111111111111112"},priceUsd:"0.01",liquidity:{usd:100}});
+ const calls=[];
+ t.mock.method(globalThis,"fetch",async raw=>{
+   const url=new URL(raw);calls.push(url.hostname+url.pathname);
+   if(url.hostname==="api.geckoterminal.com"){
+     if(round&&url.pathname.endsWith(ra))return new Response(null,{status:503});
+     if(url.pathname.endsWith(ra))return Response.json({data:pool(robot,ra,1)});
+     if(url.pathname.endsWith(farm+"/pools"))return Response.json({data:[pool(farm,fa,round?null:1)]});
+   }
+   if(url.hostname==="api.dexscreener.com")return Response.json(url.pathname.endsWith(ra)?{pairs:[dex(robot,ra)]}:[dex(farm,fa)]);
+   assert.fail("unexpected upstream: "+url.hostname);
+ });
+ assert.equal((await collectPublicPools()).length,2);
+ round=1;now+=120000;
+ const rows=await collectPublicPools();
+ assert.equal(rows.length,2);
+ assert.deepEqual(rows.map(r=>r.source),["DEX Screener","DEX Screener"]);
+ assert.ok(rows.every(r=>r.price===0.01&&r.fetchedAt===now));
+ assert.ok(calls.some(s=>s.includes("api.dexscreener.com")));
+});
+
+test("one token database write failure does not suppress the other token refresh",async t=>{
+ const sql=new DatabaseSync(":memory:");t.after(()=>sql.close());
+ sql.exec(readFileSync(new URL("../pilot/market.sql",import.meta.url),"utf8"));
+ const now=Date.now(),a={mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",source:"GeckoTerminal",price:1,reserve:100,fetchedAt:now};
+ const b={...a,mint:"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump",address:"4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii"};
+ const db={prepare(s){const stmt=sql.prepare(s);return {bind(...v){return {first:()=>stmt.get(...v),run:()=>{if(s.includes("INSERT INTO project_quotes")&&v[0]===a.mint)throw Error("synthetic write failure");return stmt.run(...v)}}}}}};
+ assert.equal(await refreshProjectQuotes(db,now,async()=>[a,b]),1);
+ assert.equal(sql.prepare("select mint from project_quotes").get().mint,b.mint);
+ assert.equal(sql.prepare("select outcome from project_quote_health where mint=?").get(b.mint).outcome,"updated");
+});
