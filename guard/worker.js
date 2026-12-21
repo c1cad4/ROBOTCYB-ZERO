@@ -219,6 +219,31 @@ export async function observePoll(env,api,now){
       WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,now,state).run();
   }
 }
+// The interactive webhook must not trust a cached allowlist or the Chat
+// object supplied by the incoming update to establish current room privacy.
+// This also prevents a repurposed room from receiving challenges, case
+// notices or callback actions. Observation polling is unchanged.
+export async function webhookUpdate(update,env,api,now=Date.now()){
+  const m=update?.callback_query?.message||update?.message||update?.edited_message;
+  const chat=m?.chat?.id;
+  if(!Number.isSafeInteger(chat)||chat>=0||!String(env.GUARD_CHATS||"").split(",").includes(String(chat)))return "ignored";
+  if(env.GUARD_MODE==="challenge"){
+    // Interactive acceptance is explicitly limited to one isolated room.
+    if(env.GUARD_CHATS!==String(chat)||env.GUARD_USERNAME!=="robotcyb_guard_bot"||!/^\d+:/.test(env.GUARD_TOKEN||""))return "blocked-config";
+    if(m.chat.username||m.chat.active_usernames?.length||m.chat.is_forum||m.chat.has_visible_history||m.is_topic_message||m.message_thread_id!=null)return "blocked-room";
+    const me=await api("getMe",{});
+    if(!me?.is_bot||String(me.id)!==env.GUARD_TOKEN.split(":")[0]||me.username?.toLowerCase()!==env.GUARD_USERNAME)return "blocked-bot";
+    const room=await api("getChat",{chat_id:chat});
+    if(room?.id!==chat||room.title!=="robotcyb agent"||room.username||room.active_usernames?.length||room.is_forum===true||room.has_visible_history===true||!["group","supergroup"].includes(room.type))return "blocked-room";
+    const member=await api("getChatMember",{chat_id:chat,user_id:me.id});
+    if(member?.user?.id!==me.id||member.status!=="member")return "blocked-membership";
+    // Fresh message/update or callback (its original prompt can be up to a
+    // minute old); edits use edit_date. No stale challenge on delayed queues.
+    const timestamp=update.edited_message?m.edit_date:m.date;
+    if(!id(timestamp)||timestamp*1000>now+15000||now-timestamp*1000>120000)return "blocked-stale";
+  }
+  return processUpdate(update,env,api,now);
+}
 export default {
   scheduled(event,env,ctx){
     if(event.cron==="17 2 * * *")ctx.waitUntil(purge(env.GUARD_DB,event.scheduledTime));
@@ -228,7 +253,7 @@ export default {
     if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});
     if(!env.GUARD_SECRET||env.GUARD_SECRET.length<32||req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.GUARD_SECRET)return new Response(null,{status:403});
     if(!env.GUARD_DB||!env.GUARD_TOKEN||!env.GUARD_CHATS)return new Response(null,{status:503});
-    try{await processUpdate(await req.json(),env,telegram(env.GUARD_TOKEN));return new Response("ok")}
+    try{await webhookUpdate(await req.json(),env,telegram(env.GUARD_TOKEN));return new Response("ok")}
     catch{return new Response(null,{status:503})}
   }
 };
