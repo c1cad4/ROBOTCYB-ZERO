@@ -76,3 +76,13 @@ The seven-day cleanup also removes batch aggregates. Observe remains silent;
 this is not a ban or a change to any Telegram rights. Apply only to the
 verified isolated GUARD database and verify the aggregate detector before
 activating interactive features.
+
+## Interactive webhook boundary
+
+The active webhook now permits interactive actions only in the single explicitly
+configured closed room `robotcyb agent`, with the actual `robotcyb_guard_bot`
+identity and ordinary membership. The live chat is checked before any state
+write or publication; public, repurposed, forum/history-visible rooms, stale
+updates and mismatched identities are rejected. This is intentionally a staging
+safety gate, not general public moderation or an administrator permission
+grant. Observation remains silent and requires no interactive preflight.
