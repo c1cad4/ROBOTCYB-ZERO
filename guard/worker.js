@@ -1,4 +1,5 @@
 import {caseCommand,purgeCases} from "./cases.js";
+import {warn,purgeNotices} from "./notices.js";
 const minute=60000;
 const id=x=>Number.isSafeInteger(x)&&x>0;
 const bind=(db,sql,...args)=>db.prepare(sql).bind(...args);
@@ -109,7 +110,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       if(!await isAdmin())return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
       const room=await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first();
-      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal')",chat,now-1440*minute).first();
+      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal','report-open','appeal-open')",chat,now-1440*minute).first();
       await say("🛡 GUARD · Проверка входа. Усиленный анализ ссылок: "+(room?.locked_until>now?"вкл":"выкл")+". Сигналов за сутки: "+stats.n+". Автоблокировки отключены.");
       return op;
     }
@@ -117,11 +118,12 @@ export async function processUpdate(u,env,api,now=Date.now()){
     return policy(m,{count:n,locked,trusted:trusted(user),verified:locked&&await verified(user)});
   }
   let result="uncertain";
-  try{result=await handle();return result}
+  try{result=await handle();await warn({env,m,kind,actor,result,now,q,api});return result}
   finally{await q("UPDATE events SET result=? WHERE chat=? AND seq=?",result,chat,u.update_id).run()}
 }
 export async function purge(db,now){
   await purgeCases(db,now);
+  await purgeNotices(db,now);
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
 const observerMethods = new Set(["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"]);

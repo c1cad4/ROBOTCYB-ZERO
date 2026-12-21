@@ -32,3 +32,10 @@ CREATE TABLE IF NOT EXISTS guard_cases (
 );
 CREATE INDEX IF NOT EXISTS guard_cases_reporter ON guard_cases(chat,reporter,created_at);
 CREATE INDEX IF NOT EXISTS guard_cases_state ON guard_cases(chat,state,created_at);
+-- Optional warning-only pilot. This is a room throttle, not a user log.
+CREATE TABLE IF NOT EXISTS guard_notices (
+ chat INTEGER PRIMARY KEY,
+ attempted_at INTEGER NOT NULL,
+ category TEXT NOT NULL CHECK(category IN ('phishing-review','link-mismatch','scam-review','flood','raid')),
+ outcome TEXT NOT NULL CHECK(outcome IN ('uncertain','blocked','confirmed'))
+);

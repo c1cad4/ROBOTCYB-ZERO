@@ -349,3 +349,47 @@ test('GUARD case feature stays disabled by default; no new DB records or message
  assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,0);
  assert.equal(f.calls.length,0);
 });
+
+test("GUARD optional warnings require private room, current data and a durable minute cooldown",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const room={id:-1,title:"robotcyb agent",type:"group"};
+ let current=room;
+ const calls=[];const api=async(method,b)=>{
+   calls.push([method,b]);
+   if(method==="getChat")return current;
+   assert.equal(method,"sendMessage");
+   assert.equal(b.chat_id,-1);assert.equal(b.link_preview_options.is_disabled,true);
+   assert.doesNotMatch(b.text,/evil\.example|@|https?:/);
+   return {message_id:42,chat:room};
+ };
+ const at=1000000, phishing=(i,now=at,extra={})=>{
+   const u=msg(i,"отправь seed phrase https://evil.example/");u.message.date=now/1000;Object.assign(u.message,extra);return u;
+ };
+ await Promise.all([f.send(phishing(1),at,api),f.send(phishing(2),at,api)]);
+ assert.equal(calls.length,2);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"confirmed");
+ await f.send(phishing(1),at,api);
+ await f.send(phishing(3,at+59000),at+59000,api);assert.equal(calls.length,2);
+ current={...room,username:"public"};
+ await f.send(phishing(4,at+60000),at+60000,api);assert.equal(calls.length,3);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"blocked");
+ current=room;
+ await f.send(phishing(5,at),at+180001,api);
+ await f.send(phishing(6,at+180001,{forward_date:900}),at+180001,api);
+ await f.send(phishing(7,at+180001,{from:{id:60,is_bot:true}}),at+180001,api);
+ assert.equal(calls.length,3);
+ f.env.GUARD_MODE="observe";await f.send(phishing(8,at+181000),at+181000,api);
+ assert.equal(calls.length,3);
+ await purge(f.env.GUARD_DB,at+8*86400000);
+ assert.equal(f.db.prepare("select count(*) n from guard_notices").get().n,0);
+});
+test("GUARD warning uncertain receipt is not replayed; disabled or multi-room flags make no calls",async t=>{
+ const f=setup(t);const now=1000000;
+ const u=i=>{const x=msg(i,"https://telegram.org@evil.example/");x.message.date=1000;return x};
+ const calls=[];const api=async(method,b)=>{calls.push(method);if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};throw Error("lost receipt")};
+ await f.send(u(1),now,api);assert.equal(calls.length,0);
+ f.env.GUARD_WARNINGS="on";await f.send(u(2),now,api);assert.equal(calls.length,0);
+ f.env.GUARD_CHATS="-1";await f.send(u(3),now,api);await f.send(u(4),now,api);await f.send(u(3),now,api);
+ assert.deepEqual(calls,["getChat","sendMessage"]);
+ assert.equal(f.db.prepare("select outcome from guard_notices").get().outcome,"uncertain");
+});
