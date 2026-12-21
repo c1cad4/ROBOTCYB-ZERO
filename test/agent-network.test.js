@@ -54,7 +54,7 @@ test("six directed internal routes send once from verified recipient identities 
   const routes=[];
   for(let i=0;i<7;i++){
     const step=time+i*60000;
-    await Promise.all([f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "Ответ без ссылок";}),f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "Ответ без ссылок";})]);
+    await Promise.all([f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "КОНТРОЛЬ: "+task.expected+";";}),f.tick(step,async task=>{routes.push(task.sender+" → "+task.receiver);return "КОНТРОЛЬ: "+task.expected+";";})]);
     f.restart();
   }
   assert.equal(new Set(routes).size,6);
@@ -62,7 +62,7 @@ test("six directed internal routes send once from verified recipient identities 
   assert.deepEqual(f.posts.slice(1,7).map(p=>p.name),[SCOUT,BOB,MAIN,BOB,SCOUT,MAIN]);
   assert.ok(f.posts.slice(1).every(p=>p.b[roomReceipt]===true&&!p.b.reply_parameters&&/раунд 7/iu.test(p.b.text)));
   const result=await networkStatus(f.env,cfg);
-  assert.deepEqual(result,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:0,assessed:6}});
+  assert.deepEqual(result,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
   assert.ok(f.row().tasks.every(t=>t.attempts===1&&t.receipt>0&&!t.question&&!t.answer));
   await f.tick(time+600000);await f.run(message("/network test",{message_id:8}),time+600000);
   assert.equal(f.posts.length,8);
@@ -154,11 +154,12 @@ test("Telegram explicit rejection is distinguished from lost receipt; no reply t
   await f.tick(time+60000);
   assert.equal(f.posts.filter(p=>p.name===SCOUT).length,1);
 });
-test("safe role answers preserve arithmetic and strip command-like text; task metadata is correlated",async t=>{
+test("closed probes publish only validated values; task metadata is correlated",async t=>{
   const f=fixture(t);await f.run(message("/network test"));
-  await f.tick(time,async()=>"Доля = ошибки / все примеры * 100. /ask@robotcyb_bot https://example.invalid/");
+  await f.tick(time,async()=>"КОНТРОЛЬ: 400; Доля = ошибки / все примеры * 100. /ask@robotcyb_bot https://example.invalid/");
   const text=f.posts.at(-1).b.text;
-  assert.match(text,/ошибки ÷ все примеры/);
+  assert.match(text,/КОНТРОЛЬ: 400;$/);
+  assert.doesNotMatch(text,/ошибки/);
   assert.doesNotMatch(text,/\/ask|example.invalid|@robotcyb_bot/);
   const task=f.row().tasks[0];
   assert.equal(task.task_id,"7:0");assert.equal(task.correlation_id,"7");
@@ -184,6 +185,11 @@ test("delivery and accuracy are independent; fixed controls do not accept revers
   assert.equal(f.row().tasks.filter(t=>t.control==="pass").length,5);
   assert.match(f.posts.at(-1).b.text,/Контрольные ответы: 5 из 6/);
   assert.deepEqual((await networkStatus(f.env,cfg)).controls,{passed:5,assessed:6});
+  assert.deepEqual((await networkStatus(f.env,cfg)).firstControls,{passed:5,assessed:6});
+  assert.equal((await networkStatus(f.env,cfg)).retries,1);
+  assert.equal((await networkStatus(f.env,cfg)).rejected,1);
+  assert.ok(f.posts.some(p=>p.b.text.includes("Непроверенный ответ не опубликован")));
+  assert.ok(f.posts.every(p=>!p.b.text.includes("85;")));
   assert.ok(f.row().tasks.every(t=>!t.question&&!t.expected&&!t.answer));
 });
 
@@ -217,7 +223,7 @@ test("RobotCYB, SCOUT, BOB and GUARD share a closed room without loops or cross-
     current=time+i*60000;
     await f.tick(current,async()=>"КОНТРОЛЬ: "+answers[i]+"; пояснение");
   }
-  assert.deepEqual(await networkStatus(f.env,cfg),{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6}});
+  assert.deepEqual(await networkStatus(f.env,cfg),{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
   assert.equal(observed.length,7);assert.ok(observed.every(x=>x==="trusted-agent"));
   const intruder={chat,from:{id:999,is_bot:true,username:"robotcyb_bot"},message_id:900,text:"/resolve 1 confirm"};
   assert.equal(await observe(intruder),"unknown-agent");
@@ -228,4 +234,71 @@ test("RobotCYB, SCOUT, BOB and GUARD share a closed room without loops or cross-
   assert.equal(await observe({chat:{...chat,id:-999},from:human(11),message_id:903,text:"/report spam",reply_to_message:intruder}),"ignored");
   assert.equal(guardSql.prepare("SELECT count(*) n FROM guard_cases").get().n,1);
   assert.equal(guardSql.prepare("SELECT count(*) n FROM events WHERE result='trusted-agent'").get().n,7);
+});
+
+
+test("live regression: independent retry hides invalid drafts, preserves first score and sends once",async t=>{
+  const f=fixture(t);
+  const bad=["Контроль: 260; неверный результат", "КОНТРОЛЬ: 0;", "НЕТ;", "ДА;", "КОНТРОЛЬ: 15; неверное пояснение", "ДА;"];
+  const correct=["400","1","НЕТ","0","15","НЕТ"];
+  const calls=[];
+  await f.run(message("/network test"));
+  for(let i=0;i<7;i++){
+    const answer=async(task,job,env,retry)=>{
+      calls.push({i,retry});
+      if(!retry)return bad[i];
+      if(i===5)throw Error("provider timeout");
+      return "КОНТРОЛЬ: "+correct[i]+"; не публиковать пояснение";
+    };
+    await Promise.all([f.tick(time+i*60000,answer),f.tick(time+i*60000,answer)]);
+    f.restart();
+  }
+  assert.equal(calls.length,11);
+  assert.equal(f.posts.length,8);
+  const s=await networkStatus(f.env,cfg);
+  assert.deepEqual(s.firstControls,{passed:1,assessed:6});
+  assert.deepEqual(s.controls,{passed:5,assessed:6});
+  assert.equal(s.retries,5);assert.equal(s.rejected,1);assert.equal(s.confirmed,6);
+  assert.ok(f.posts.slice(1,6).every(p=>/КОНТРОЛЬ: (?:\d+|НЕТ);$/u.test(p.b.text)));
+  assert.match(f.posts[6].b.text,/Контроль не пройден/);
+  assert.ok(f.posts.every(p=>!/(260|неверное пояснение|не публиковать пояснение)/u.test(p.b.text)));
+  assert.match(f.posts.at(-1).b.text,/Первый ответ: 1 из 6.*Повторных проверок: 5.*Отклонено: 1/u);
+  assert.ok(f.row().tasks.every(task=>task.attempts===1&&!task.expected&&!task.answer));
+});
+
+test("real model adapter gets no answer key, retries at most once and strips unverified explanation",async t=>{
+  const f=fixture(t),requests=[];
+  f.env.AI={run:async(model,input)=>{
+    requests.push(input);
+    return {response:requests.length===1?"КОНТРОЛЬ: 260;":"КОНТРОЛЬ: 400; пояснение не проверено"};
+  }};
+  await f.run(message("/network test"));
+  await networkTick(f.env,f.apis,time);
+  assert.equal(requests.length,2);
+  for(const input of requests){
+    const payload=JSON.parse(input.messages[1].content);
+    assert.deepEqual(Object.keys(payload).sort(),["context","from","question"]);
+    assert.ok(!JSON.stringify(input).includes('"expected"'));
+    assert.match(payload.question,/1000 мс.*1400 мс/u);
+    assert.ok(!input.messages[0].content.includes("400"));
+  }
+  assert.match(requests[1].messages[0].content,/Предыдущая попытка не прошла/u);
+  assert.match(f.posts.at(-1).b.text,/КОНТРОЛЬ: 400;$/u);
+  assert.equal(f.row().tasks[0].first_control,"fail");
+  assert.equal(f.row().tasks[0].control,"pass");
+});
+
+test("missing probe key fails closed; insufficient round budget suppresses retry",async t=>{
+  const f=fixture(t);await f.run(message("/network test"));
+  const job=f.row();delete job.tasks[0].expected;
+  f.sql.prepare("UPDATE everyday_items SET content=?").run(JSON.stringify(job));
+  await f.tick(time,async()=>"КОНТРОЛЬ: 400; непроверенные данные");
+  assert.equal(f.row().tasks[0].state,"failed");
+  assert.equal(f.posts.length,1);
+  let calls=0;
+  await f.tick(time+15*60000-1000,async()=>{calls++;return "КОНТРОЛЬ: 0;"});
+  assert.equal(calls,1);
+  assert.equal(f.row().tasks[1].control,"fail");
+  assert.equal(f.row().tasks[1].model_attempts,1);
+  assert.match(f.posts.at(-1).b.text,/Контроль не пройден/);
 });
