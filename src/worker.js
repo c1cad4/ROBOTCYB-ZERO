@@ -1,3 +1,4 @@
+import {hubGames} from "./hub-games.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
 import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
@@ -1129,6 +1130,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env, mediaAttem
 
 export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now(), mediaAttempt=0) {
   if (update?.message?.chat?.type==="private" && update.message.from?.is_bot) return;
+  if (env.HUB_NAVIGATION_ENABLED === "on" && await hubGames(update,env,api)) return;
   if (update?.inline_query) return inlineDemo(update.inline_query, api);
   const query = update?.callback_query;
   const message = query ? query.message : update?.message;
