@@ -174,6 +174,10 @@ test("delivery and accuracy are independent; fixed controls do not accept revers
     ["КОНТРОЛЬ: 15.5;","15","fail"],
     ["КОНТРОЛЬ: 15 000;","15","fail"],
     ["КОНТРОЛЬ: НЕТ;","НЕТ","pass"],
+    ["НЕТ; пояснение не оценивается","НЕТ","pass"],
+    ["400","400","pass"],
+    ["400.5","400","fail"],
+    ["ДА НЕТ","НЕТ","fail"],
     ["не знаю","15","fail"],
     ["","15","unassessed"]
   ])assert.equal(probeVerdict(text,expected),verdict);
@@ -253,29 +257,32 @@ test("live regression: independent retry hides invalid drafts, preserves first s
     await Promise.all([f.tick(time+i*60000,answer),f.tick(time+i*60000,answer)]);
     f.restart();
   }
-  assert.equal(calls.length,11);
+  assert.equal(calls.length,10);
   assert.equal(f.posts.length,8);
   const s=await networkStatus(f.env,cfg);
-  assert.deepEqual(s.firstControls,{passed:1,assessed:6});
+  assert.deepEqual(s.firstControls,{passed:2,assessed:6});
   assert.deepEqual(s.controls,{passed:5,assessed:6});
-  assert.equal(s.retries,5);assert.equal(s.rejected,1);assert.equal(s.confirmed,6);
+  assert.equal(s.retries,4);assert.equal(s.rejected,1);assert.equal(s.confirmed,6);
   assert.ok(f.posts.slice(1,6).every(p=>/КОНТРОЛЬ: (?:\d+|НЕТ);$/u.test(p.b.text)));
   assert.match(f.posts[6].b.text,/Контроль не пройден/);
   assert.ok(f.posts.every(p=>!/(260|неверное пояснение|не публиковать пояснение)/u.test(p.b.text)));
-  assert.match(f.posts.at(-1).b.text,/Первый ответ: 1 из 6.*Повторных проверок: 5.*Отклонено: 1/u);
+  assert.match(f.posts.at(-1).b.text,/Первый ответ: 2 из 6.*Повторных проверок: 4.*Отклонено: 1/u);
   assert.ok(f.row().tasks.every(task=>task.attempts===1&&!task.expected&&!task.answer));
 });
 
 test("real model adapter gets no answer key, retries at most once and strips unverified explanation",async t=>{
-  const f=fixture(t),requests=[];
+  const f=fixture(t),requests=[],models=[];
   f.env.AI={run:async(model,input)=>{
-    requests.push(input);
+    requests.push(input);models.push(model);
     return {response:requests.length===1?"КОНТРОЛЬ: 260;":"КОНТРОЛЬ: 400; пояснение не проверено"};
   }};
   await f.run(message("/network test"));
   await networkTick(f.env,f.apis,time);
   assert.equal(requests.length,2);
+  assert.notEqual(models[0],models[1]);
   for(const input of requests){
+    assert.equal(input.max_tokens,32);
+    assert.doesNotMatch(input.messages[0].content,/Формулы объясняй|координатор|исследователь/u);
     const payload=JSON.parse(input.messages[1].content);
     assert.deepEqual(Object.keys(payload).sort(),["context","from","question"]);
     assert.ok(!JSON.stringify(input).includes('"expected"'));
