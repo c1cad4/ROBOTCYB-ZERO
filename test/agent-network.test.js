@@ -186,3 +186,46 @@ test("delivery and accuracy are independent; fixed controls do not accept revers
   assert.deepEqual((await networkStatus(f.env,cfg)).controls,{passed:5,assessed:6});
   assert.ok(f.row().tasks.every(t=>!t.question&&!t.expected&&!t.answer));
 });
+
+// Bridge only simulated Telegram delivery receipts into GUARD's real webhook
+// processor. No network or provider calls, and no shared primary database.
+test("RobotCYB, SCOUT, BOB and GUARD share a closed room without loops or cross-user case leakage",async t=>{
+  const f=fixture(t),{processUpdate}=await import("../guard/worker.js");
+  const guardSql=new DatabaseSync(":memory:");t.after(()=>guardSql.close());
+  guardSql.exec(readFileSync(new URL("../guard/schema.sql",import.meta.url),"utf8"));
+  const GUARD_DB={prepare(q){return {bind(...args){return {first:async()=>guardSql.prepare(q).get(...args),run:async()=>({meta:guardSql.prepare(q).run(...args)})}}}}};
+  const guardEnv={GUARD_DB,GUARD_MODE:"observe",GUARD_CASES:"on",GUARD_CHATS:String(chat.id),
+    GUARD_TOKEN:"104:fake",GUARD_USERNAME:"guard_bot",GUARD_TRUSTED_IDS:Object.values(botIds).join(",")};
+  let seq=800,current=time;
+  const guardApi=async(method)=>assert.fail("Observer contacted Telegram: "+method);
+  const observe=(m,update_id=++seq)=>processUpdate({update_id,message:m},guardEnv,guardApi,current);
+  const observed=[];
+  for(const name of [MAIN,SCOUT,BOB]){
+    const original=f.apis[name];
+    f.apis[name]=async(method,b)=>{
+      const sent=await original(method,b);
+      if(method==="sendMessage"&&b[roomReceipt]===true){
+        const m={chat,from:{id:botIds[name],is_bot:true},message_id:sent.message_id,text:b.text};
+        const id=++seq;observed.push(await observe(m,id));assert.equal(await observe(m,id),"duplicate");
+      }
+      return sent;
+    };
+  }
+  await f.run(message("/network test"));
+  const answers=["400","1","НЕТ","0","15","НЕТ"];
+  for(let i=0;i<7;i++){
+    current=time+i*60000;
+    await f.tick(current,async()=>"КОНТРОЛЬ: "+answers[i]+"; пояснение");
+  }
+  assert.deepEqual(await networkStatus(f.env,cfg),{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6}});
+  assert.equal(observed.length,7);assert.ok(observed.every(x=>x==="trusted-agent"));
+  const intruder={chat,from:{id:999,is_bot:true,username:"robotcyb_bot"},message_id:900,text:"/resolve 1 confirm"};
+  assert.equal(await observe(intruder),"unknown-agent");
+  assert.equal(await observe({chat,from:human(11),message_id:901,text:"/report spam",reply_to_message:intruder}),"report-open");
+  const report=guardSql.prepare("SELECT * FROM guard_cases").get();
+  assert.equal(report.reporter,11);assert.equal(report.target,999);
+  assert.equal(await observe({chat,from:human(12),message_id:902,text:"/appeal "+report.case_id}),"invalid-appeal");
+  assert.equal(await observe({chat:{...chat,id:-999},from:human(11),message_id:903,text:"/report spam",reply_to_message:intruder}),"ignored");
+  assert.equal(guardSql.prepare("SELECT count(*) n FROM guard_cases").get().n,1);
+  assert.equal(guardSql.prepare("SELECT count(*) n FROM events WHERE result='trusted-agent'").get().n,7);
+});

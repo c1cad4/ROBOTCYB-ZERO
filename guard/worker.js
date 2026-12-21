@@ -1,8 +1,9 @@
+import {caseCommand,purgeCases} from "./cases.js";
 const minute=60000;
 const id=x=>Number.isSafeInteger(x)&&x>0;
 const bind=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const changed=async stmt=>(await stmt.run()).meta.changes>0;
-const command=/^\/(guard|lockdown|unlock|stats|report|appeal)(?:@([a-z0-9_]+))?(?:\s|$)/i;
+const command=/^\/(guard|lockdown|unlock|stats|report|appeal|cases|resolve)(?:@([a-z0-9_]+))?(?:\s|$)/i;
 // Compare displayed and actual destinations locally. Never fetch user URLs.
 function host(value){
   if(typeof value!=="string"||!value||/\s/u.test(value))return "";
@@ -98,10 +99,14 @@ export async function processUpdate(u,env,api,now=Date.now()){
     if(cmd&&(!cmd[2]||cmd[2].toLowerCase()===env.GUARD_USERNAME)){
       if(n>7)return "flood";
       const op=cmd[1].toLowerCase();
-      if(["report","appeal"].includes(op))return op;
+      const isAdmin=async()=>{const role=await api("getChatMember",{chat_id:chat,user_id:user});
+        return role?.user?.id===user&&(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members===true)};
+      if(["report","appeal","cases","resolve"].includes(op)){
+        if(env.GUARD_CASES!=="on")return ["report","appeal"].includes(op)?op:"observe-command";
+        return caseCommand({op,args:m.text.slice(cmd[0].length).trim(),m,u,chat,user,now,q,say,active,isAdmin,guardId:env.GUARD_TOKEN.split(":")[0]});
+      }
       if(!active)return "observe-command";
-      const role=await api("getChatMember",{chat_id:chat,user_id:user});
-      if(role?.user?.id!==user||!(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members))return "denied";
+      if(!await isAdmin())return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
       const room=await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first();
       const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal')",chat,now-1440*minute).first();
@@ -116,6 +121,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
   finally{await q("UPDATE events SET result=? WHERE chat=? AND seq=?",result,chat,u.update_id).run()}
 }
 export async function purge(db,now){
+  await purgeCases(db,now);
   await db.batch([bind(db,"DELETE FROM events WHERE at<?",now-7*1440*minute),bind(db,"DELETE FROM challenges WHERE expires<=? AND verified_until<=?",now,now),bind(db,"DELETE FROM rooms WHERE locked_until<=?",now)]);
 }
 const observerMethods = new Set(["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"]);

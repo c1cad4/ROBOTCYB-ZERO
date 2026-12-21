@@ -303,3 +303,49 @@ test("closed observer sorts a shuffled update batch before advancing cursor",asy
   assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,4);
   assert.equal(f.calls.length,0);
 });
+
+function report(id,user=2,chat=-1,target=3,msgId=199,category='spam'){
+ const u=msg(id,'/report '+category,user,chat);
+ u.message.reply_to_message={message_id:msgId,chat:{id:chat,type:'supergroup'},from:{id:target},text:'private evidence should not be retained'};
+ return u;
+}
+test('GUARD optional cases: authentic reply, dedup, cross-room and user isolation, review and appeal',async t=>{
+ const f=setup(t);f.env.GUARD_CASES='on';
+ assert.equal(await f.send(report(101)),'report-open');
+ assert.equal(await f.send(report(101)),'duplicate');
+ assert.equal(await f.send(report(102)),'duplicate-report');
+ assert.equal(await f.send(report(103,2,-1,2)),'invalid-report');
+ const cross=report(104);cross.message.reply_to_message.chat.id=-2;
+ assert.equal(await f.send(cross),'invalid-report');
+ assert.equal(await f.send(msg(105,'/resolve 101 confirm',2)),'denied');
+ assert.equal(await f.send(msg(106,'/resolve 101 confirm',1,-2)),'invalid-case-command');
+ assert.equal(await f.send(msg(107,'/resolve 101 confirm',1)),'case-confirmed');
+ assert.equal(await f.send(msg(108,'/appeal 101',2)),'invalid-appeal');
+ assert.equal(await f.send(msg(109,'/appeal 101',3,-2)),'invalid-appeal');
+ assert.equal(await f.send(msg(110,'/appeal 101',3)),'appeal-open');
+ assert.equal(await f.send(msg(111,'/resolve 101 dismiss',1)),'case-dismissed');
+ assert.equal(await f.send(msg(112,'/appeal 101',3)),'invalid-appeal');
+ const row=f.db.prepare('select * from guard_cases').get();
+ assert.equal(row.state,'dismissed');assert.equal(row.target,3);assert.equal(row.reporter,2);
+ assert.doesNotMatch(JSON.stringify(row),/private evidence/);
+ assert.ok(f.calls.every(([method])=>['sendMessage','getChatMember'].includes(method)));
+});
+test('GUARD observe cases stay silent, reject forwarded reports, cap abuse and expire',async t=>{
+ const f=setup(t,'observe');f.env.GUARD_CASES='on';
+ const forward=report(1);forward.message.forward_date=900;
+ assert.equal(await f.send(forward),'ok');
+ for(let i=2;i<=6;i++)assert.equal(await f.send(report(i,2,-1,3,200+i),1000000+i*11000),'report-open');
+ assert.equal(await f.send(report(7,2,-1,3,207),1077000),'report-rate-limit');
+ assert.equal(await f.send(msg(8,'/resolve 2 confirm',1),1088000),'observe-command');
+ assert.equal(await f.send(msg(9,'/cases',1),1099000),'observe-command');
+ assert.equal(f.calls.length,0);
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,5);
+ await purge(f.env.GUARD_DB,1000000000);
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,0);
+});
+test('GUARD case feature stays disabled by default; no new DB records or messages',async t=>{
+ const f=setup(t,'observe');
+ assert.equal(await f.send(report(1)),'report');
+ assert.equal(f.db.prepare('select count(*) n from guard_cases').get().n,0);
+ assert.equal(f.calls.length,0);
+});
