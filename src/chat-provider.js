@@ -20,6 +20,13 @@ export async function chatCompletion(ai,input){
       }
     }
   }
+  return chatFallback(ai,input);
+}
+
+// The same already-configured backup is also available for one independent
+// quality retry; no new model, credential or inference provider.
+export async function chatFallback(ai,input){
   console.info("chat_fallback");
   return bounded(ai.run("@cf/meta/llama-3.2-3b-instruct",input),8000);
 }
+
