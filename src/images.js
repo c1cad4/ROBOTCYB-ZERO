@@ -137,6 +137,7 @@ async function inspectPhoto(message, env, ru) {
       ["@cf/moondream/moondream3.1-9B-A2B",{task:"query",image,question:prompt+" "+question,reasoning:false,max_tokens:300}]
     ];
     const pending=new Set();
+    let sparse=null;
     for (const [model,input] of attempts) {
       // Keep late results in this request, without starting all models at once.
       const started=Date.now();
@@ -148,6 +149,13 @@ async function inspectPhoto(message, env, ru) {
         if (!value || !/\d/u.test(value) ||
             /^(?:не (?:могу|удалось|смог|получилось)|изображение недоступно|i (?:can.?t|cannot)|unable to)/iu.test(value.trim()))
           throw Error("No receipt text");
+        // A date, serial number or other isolated digits are not evidence of
+        // a recognized payment. Keep the fragment read-only and let another
+        // provider try; never let a weak early result win the race.
+        if(!/(?:итог|к оплате|всего|покупка:|руб|₽|\bRUB\b|\btotal\b|\d[.,]\d{2}\s*$)/imu.test(value)){
+          sparse??=value.trim().slice(0,1200);
+          throw Error("Incomplete receipt text");
+        }
         console.info("receipt_provider_ok",{model,elapsed_ms:Date.now()-started});
         return value.trim().slice(0,3200);
       });
@@ -181,6 +189,7 @@ async function inspectPhoto(message, env, ru) {
       if(value)return receiptResult(value);
     }
     timedOut=pending.size>0;
+    if(sparse&&!timedOut)return "Удалось прочитать только фрагмент чека. Итог не подтверждён. Ничего не сохранил. Пришли более чёткое фото.\n\n"+sparse;
     throw Object.assign(new Error("Receipt reading unavailable"),{stage:timedOut?"timeout":"vision",retryableReceipt:true});
   }
   const answer = await env.AI.run("@cf/meta/llama-3.2-11b-vision-instruct", {
