@@ -3,18 +3,23 @@ import {validStyle,promptFor,recordPrompt,recordResponse,tone} from "./social-vo
 // Group-only settings: no transcript, member list or private profile.
 const title="RobotCYB · Сообщество 1";
 const hour=3600000;
-const modes={"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
+const modes={"дайджест":[8,13,19],"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
 const topics={
  "идеи":["Какую задачу вы давно хотите автоматизировать?","Какой совет вы проверили на практике и передумали?","Что можно улучшить в нашем сообществе за один день?","Какой проект вы бы начали с нулевым бюджетом?","Какая мелочь экономит вам час в неделю?","Чему вы научились у человека из другой профессии?","Какой вопрос вы хотели бы задать всей группе?","Каким результатом недели хочется поделиться?"],
  "ферма":["Что первым делом проверяете утром в хозяйстве?","Как вы считаете запас корма до следующей поставки?","Какой датчик на ферме оказался действительно полезным?","Что бы вы автоматизировали при нехватке электричества?","Как сравниваете цену мешков разного веса?","Какую ошибку в начале сезона можно предотвратить зимой?","Что из самодельного служит дольше покупного?","Какие записи помогают вам планировать закупки?"],
  "ии":["Какую задачу вы бы доверили двум ИИ с разными мнениями?","По чему вы замечаете ошибку в уверенном ответе ИИ?","Как проверить полезность агента за пять минут?","Какой навык вы хотите оставить только людям?","Какой вопрос вы задали бы ИИ через десять лет?","Что помощник должен забывать сразу после разговора?","Где локальная модель оказалась удобнее облачной?","Какую повторяющуюся работу пора передать роботу?"]
 };
 const scope="owner_id=? AND message_id=-8 AND kind='note' AND title=? AND state='saved'";
-export async function admin(api,chat,id){
+export async function adminStatus(api,chat,id){
   try{
     const list=await api("getChatAdministrators",{chat_id:chat});
-    return Array.isArray(list)&&list.some(a=>a.user?.id===id&&["administrator","creator"].includes(a.status));
-  }catch{return false;}
+    const valid=a=>Number.isSafeInteger(a?.user?.id)&&a.user.id>0&&["administrator","creator"].includes(a.status);
+    if(!Array.isArray(list)||!list.length||!list.every(valid))return "unavailable";
+    return list.some(a=>a.user.id===id)?"admin":"not-admin";
+  }catch{return "unavailable";}
+}
+export async function admin(api,chat,id){
+  return await adminStatus(api,chat,id)==="admin";
 }
 export function nextSlot(now,mode){
   const day=Math.floor((now+10*hour)/(24*hour))*24*hour-10*hour;
@@ -49,21 +54,21 @@ export async function socialCommand(m,env,api,name,now){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(chat,title).run();
     await say("Инициатива отключена. Настройки группы удалены.");return true;
   }
-  if((mode==="новости"&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
+  if((["новости","дайджест"].includes(mode)&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
     const row=await db.prepare("SELECT content FROM everyday_items WHERE "+scope).bind(chat,title).first();
     const c=row&&JSON.parse(row.content);
     await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(!c.user?" · пауза до повторной настройки":c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
-      "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
+      "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social дайджест ии — новости без паузы и воскресный обзор в 19:00\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
     return true;
   }
   const data={mode,topic,style,thread,user,index:0,silent:0};
   const result=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES(?,?,-8,'note',?,?,'saved',?,?) ON CONFLICT(owner_id,message_id,kind) DO UPDATE SET content=excluded.content,created_at=excluded.created_at,due_at=excluded.due_at WHERE everyday_items.title=excluded.title")
     .bind(crypto.randomUUID(),chat,title,JSON.stringify(data),now,nextSlot(now,mode)).run();
-  await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп.":"Не удалось сохранить настройки.");
+  await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+(mode==="дайджест"?"\nПо воскресеньям вечером обзор недели. Без паузы. Отключить — /social стоп.":"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп."):"Не удалось сохранить настройки.");
   return true;
 }
 // Group-specific news receipts outlive stop/start (settings are a separate row).
-// Release eligibility is 72h. Keep receipts 96h so an ambiguous send cannot be replayed.
+// Daily release eligibility is 72h. Keep receipts 96h; Sunday slots have distinct day IDs so an ambiguous send cannot be replayed.
 const newsReceiptTitle="RobotCYB · Доставка новостей 1";
 const newsReceiptScope="owner_id=? AND message_id=-12 AND kind='note' AND title=? AND state='saved'";
 const receiptRetention=96*hour;
@@ -97,44 +102,73 @@ async function claimNews(db,chat,release,now,row,next){
 
 async function finishNews(db,chat,release,now,state,id){
   const path='$."'+release+'"';
-  await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
+  const result=await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
     WHERE ${newsReceiptScope} AND json_extract(content,?)='started' AND json_extract(content,?)=?`)
     .bind(path,JSON.stringify({state,at:now,...(positiveId(id)?{id}:{})}),chat,newsReceiptTitle,path+".state",path+".at",now).run();
+  return result.meta.changes===1;
 }
 
-export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews){
-  const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
+const runTitle="RobotCYB · Слоты новостей 1";
+const slotScope="owner_id=? AND message_id=-13 AND kind='note' AND title=? AND state='saved'";
+async function newsSlot(db,chat,slot,mode,state){
+  const weekly=mode==="дайджест"&&new Date(slot+10*hour).getUTCDay()===0&&new Date(slot+10*hour).getUTCHours()===19;
+  const path=weekly?"$.sunday":"$.daily";
+  const data=JSON.stringify({slot,state});
+  await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-13,'note',?,'{}','saved',?)")
+    .bind(crypto.randomUUID(),chat,runTitle,slot).run();
+  await db.prepare(`UPDATE everyday_items SET content=json_set(content,?,json(?))
+    WHERE ${slotScope} AND (json_type(content,?) IS NULL OR json_extract(content,?)<? OR
+       (json_extract(content,?)=? AND json_extract(content,?)='started'))`)
+    .bind(path,data,chat,runTitle,path,path+".slot",slot,path+".slot",slot,path+".state").run();
+}
+export async function newsDeliveryStatus(db,chat){
+  const row=await db.prepare("SELECT content,due_at FROM everyday_items WHERE "+scope).bind(chat,title).first();
+  const stats=await db.prepare("SELECT content FROM everyday_items WHERE "+slotScope).bind(chat,runTitle).first();
+  return {mode:row?JSON.parse(row.content).mode:"off",next:row?.due_at??null,...JSON.parse(stats?.content??"{}")};
+}
+
+export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews,room=null,excludedChat=null){
+  const {results}=await db.prepare("SELECT id,owner_id,content,due_at FROM everyday_items WHERE kind='note' AND state='saved' AND owner_id<0 AND title=? AND message_id=-8 AND due_at<=? AND (? IS NULL OR owner_id=?) AND (? IS NULL OR owner_id<>?) ORDER BY due_at LIMIT 5").bind(title,now,room?.chat??null,room?.chat??null,excludedChat,excludedChat).all();
   for(const r of results){
     const c=JSON.parse(r.content),chat=r.owner_id;
+    if(room&&(chat!==room.chat||c.user!==room.owner||c.thread!==0||c.topic!=="ии"||
+      !["новости","дайджест"].includes(c.mode)))continue;
     const next=nextSlot(now,c.mode);
     const move=async due=>(await db.prepare("UPDATE everyday_items SET due_at=? WHERE id=? AND due_at=? AND content=?").bind(due,r.id,r.due_at,r.content).run()).meta.changes;
-    if(!allowed.includes(String(c.user))||c.silent>=2){await move(null);continue;}
-    if(now-r.due_at>=15*60000||!await admin(api,chat,c.user)){await move(next);continue;}
+    const news=["новости","дайджест"].includes(c.mode);
+    const slotState=state=>news?newsSlot(db,chat,r.due_at,c.mode,state):Promise.resolve();
+    if(!allowed.includes(String(c.user))||c.silent>=2){if(await move(null))await slotState("paused");continue;}
+    if(now-r.due_at>=15*60000){if(await move(next))await slotState("missed");continue;}
+    if(!await admin(api,chat,c.user)){if(await move(next))await slotState("not-authorized");continue;}
     if(!await move(next))continue;
-    const news=c.mode==="новости";
+    await slotState("started");
     const seen=news?new Set([...(c.seen??[]),...await newsReceipts(db,chat,now)]):null;
     const prompt=news?await newsSource({...c,seen:[...seen]},now):await promptFor(c,topics[c.topic],ai);
-    if(!prompt)continue;
-    if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next)))continue;
+    if(!prompt){await slotState("no-source-or-release");continue;}
+    if(news&&(!await admin(api,chat,c.user)||!await claimNews(db,chat,prompt.id,now,r,next))){await slotState("not-sent");continue;}
     const current=await db.prepare("SELECT id FROM everyday_items WHERE id=? AND due_at=? AND content=?").bind(r.id,next,r.content).first();
     if(!current){
       if(news)await finishNews(db,chat,prompt.id,now,"failed");
+      await slotState("cancelled");
       continue;
     }
     const text="🟢 RobotCYB · "+c.topic+"\n"+prompt.q;
     try{
       const sent=await api("sendMessage",{chat_id:chat,text,...(c.thread?{message_thread_id:c.thread}:{})});
       if(news){
-        if(!positiveId(sent?.message_id)||sent.chat?.id!==chat){await finishNews(db,chat,prompt.id,now,"unknown");continue;}
-        await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
+        if(!positiveId(sent?.message_id)||sent.chat?.id!==chat){await finishNews(db,chat,prompt.id,now,"unknown");await slotState("unknown");continue;}
+        const recorded=await finishNews(db,chat,prompt.id,now,"confirmed",sent.message_id);
+        if(!recorded){await slotState("unknown");continue;}
+        await slotState("confirmed");
         c.seen=[...(c.seen||[]),prompt.id].slice(-30);
       }
       else recordPrompt(c,prompt);
-      c.index++;c.silent++;c.last=sent?.message_id??null;
+      c.index++;if(c.mode!=="дайджест")c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
     }catch(error){
-      if(news)await finishNews(db,chat,prompt.id,now,
-        Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown");
+      const state=Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown";
+      if(news)await finishNews(db,chat,prompt.id,now,state);
+      await slotState(state);
       console.warn("social_post_failed");
     }
   }

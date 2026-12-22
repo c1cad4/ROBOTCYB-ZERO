@@ -20,6 +20,17 @@ const farmReports=Object.freeze({
   [scout]:"Спрос · 14 дней по одной объявленной цене. Отмечать повторные и подтверждённые заявки, считать подтверждённый объём в десятках за неделю. Не считать устный интерес заказом. Нужны плановый выпуск и объём подтверждённых заявок.",
   [bob]:"Расходы · Замерить стоимость пробной партии и доставки за 14 дней. Записать корм, упаковку и маршрут, разделить переменные расходы на объём в десятках. Метрика: рублей на десяток. Нужны цена продажи, фактические расходы и допустимая себестоимость.",
 });
+const pilotProtocols=[
+  {match:/антиспам|спам.{0,30}(?:guard|модерац)|(?:guard|модерац).{0,30}спам|anti.spam/iu,
+   [scout]:"Защита · На размеченной выборке измерить долю обнаруженного спама среди всех спам-сообщений.",
+   [bob]:"Ошибки модерации · Измерить долю ошибочно отмеченных обычных сообщений среди всех обычных. При ложной блокировке оставить режим наблюдения."},
+  {match:/распозна.{0,32}чек|чек.{0,32}распозна|receipt OCR/iu,
+   [scout]:"Чеки · Сверить валюту и итог с эталоном на наборе обезличенных фотографий. Метрика — доля точных совпадений среди всех чеков.",
+   [bob]:"Тайм-ауты · Записать время каждой попытки и число ответов по тайм-ауту. Сравнить долю тайм-аутов до и после изменения на одном наборе."},
+  {match:/доставк.{0,35}(?:новост|дайджест)|(?:новост|дайджест).{0,35}доставк|news delivery/iu,
+   [scout]:"Доставка · Сопоставить слоты с подтверждениями Telegram в нужной группе и теме. Метрика — доля подтверждённых выпусков.",
+   [bob]:"Дубли · Для одного слота посчитать лишние сообщения с разными ID. Не повторять отправку с неизвестным результатом."}
+];
 function farmDemandCheck(q){
   if(typeof q!=="string")return false;
   const egg=/\b(?:eggs?|layers?)\b|(?:^|[^\p{L}])(?:яйц[\p{L}]*|яиц|несуш[\p{L}]*)(?=$|[^\p{L}])/iu;
@@ -64,11 +75,31 @@ function evidenceAxis(name,question){
   return null;
 }
 const names=Object.freeze({[scout]:"SCOUT",[bob]:"BOB"});
+// Explicit read-only seven-day format. A reported zero is not a missing value.
+const eggWeekInput=/^уч[её]т яиц за 7 дней:\s*([^.!?]+)[.!]?\s*$/iu;
+function eggWeek(question){
+  const match=typeof question==="string"&&eggWeekInput.exec(question.trim());
+  if(!match)return null;
+  const cells=match[1].split(",").map(value=>value.trim().toLowerCase());
+  if(cells.length!==7||cells.some(cell=>!(/^\d{1,6}$/u.test(cell)||cell==="пропуск"||cell==="—")))return {invalid:true};
+  const days=cells.map(cell=>/^\d/u.test(cell)?Number(cell):null);
+  const known=days.filter(value=>value!==null);
+  const indices=value=>days.flatMap((day,i)=>day===value?[i+1]:[]).join(", ")||"нет";
+  const sum=known.reduce((a,b)=>a+b,0);
+  return {known:known.length,sum,
+    [scout]:`Полнота · Дней с данными: ${known.length} из 7. Дни с нулём: ${indices(0)}. Дни без данных: ${indices(null)}.`,
+    [bob]:known.length?`Расчёт · ${sum} яиц за ${known.length} из 7 дней с данными. Пропуски не подставлялись.`
+      :"Расчёт · Нет ни одного дня с данными. Итог неизвестен."};
+}
 export const missingRoleReport="Нет пригодной метрики для моей роли.";
 export async function chooseRoleReport(name,p,request) {
   const options=Object.hasOwn(reports,name)?reports[name]:null;
   if(!options)return missingRoleReport;
+  const week=eggWeek(p?.q);
+  if(week)return week.invalid?missingRoleReport:week[name];
   if(farmDemandCheck(p?.q))return farmReports[name];
+  const protocol=typeof p?.q==="string"&&pilotProtocols.find(rule=>rule.match.test(p.q));
+  if(protocol)return protocol[name];
   const implied=evidenceAxis(name,p?.q);
   if(name===scout&&implied==="latency"&&milliseconds.test(p.q))return latencyMs;
   if(name===bob&&implied!=="waste"){
@@ -102,8 +133,21 @@ export async function chooseRoleReport(name,p,request) {
 export function isolatedCouncilSummary(r) {
   const expected=[scout,bob];
   const answers=expected.map(name=>r.answers[r.names.indexOf(name)]||"");
+  const week=eggWeek(r.question);
+  if(week){
+    const valid=answers.map((answer,i)=>!week.invalid&&answer===names[expected[i]]+" · "+week[expected[i]]);
+    const qualified=valid.filter(Boolean).length;
+    return [
+      `Доставлено: ${answers.filter(Boolean).length} из 2. Роли: ${qualified} из 2.`,
+      ...expected.map((name,i)=>`${names[name]}: ${valid[i]?week[name]:"результат не подтверждён."}`),
+      week.invalid?"Нужны ровно 7 значений: целые неотрицательные числа или «пропуск»."
+        :qualified!==2?"Итог не подтверждён обеими ролями."
+        :week.known?`Итог: ${week.sum} яиц за ${week.known} из 7 дней.`:"Итог неизвестен: данных нет.",
+      "В журнал фермы ничего не записано."
+    ].join("\n");
+  }
   const variants=[[latencyMs],Object.values(resourceReports)];
-  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]]]
+  const valid=answers.map((answer,i)=>[...Object.values(reports[expected[i]]),...variants[i],farmReports[expected[i]],...pilotProtocols.filter(rule=>typeof r.question==="string"&&rule.match.test(r.question)).map(rule=>rule[expected[i]])]
     .find(text=>answer===names[expected[i]]+" · "+text)||"");
   const farm=typeof r.question==="string"?farmDemandCheck(r.question)
     :valid.some((report,i)=>report===farmReports[expected[i]]);

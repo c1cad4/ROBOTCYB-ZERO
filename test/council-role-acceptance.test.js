@@ -131,3 +131,30 @@ test("resource measures recognize Russian and English without turning device men
   assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Measure response time in ms."}),/миллисекундах/u);
   assert.match(await chooseRoleReport("robotcyb_scout_bot",{q:"Измерить время ответа в секундах."}),/в секундах/u);
 });
+for(const question of ["Как проверить антиспам GUARD?","Как проверить распознавание чеков?","Как проверить доставку новостей?"]){
+ test("Offline council requires two matching protocols: "+question,async()=>{
+  const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+  const answers=await Promise.all(names.map(async(name,i)=>(i?"BOB":"SCOUT")+" · "+await chooseRoleReport(name,{q:question})));
+  assert.match(isolatedCouncilSummary({names,answers,question}),/Роли: 2 из 2/);
+  assert.match(isolatedCouncilSummary({names,answers,question:"Другое"}),/Роли: 0 из 2/);
+ });
+}
+
+test("weekly egg totals distinguish zero from missing without using AI",async()=>{
+ const names=["robotcyb_scout_bot","robotcyb_bob_bot"];
+ const question="Учёт яиц за 7 дней: 15, 14, 0, пропуск, 16, 15, 17.";
+ let modelCalls=0;
+ const model=()=>{modelCalls++;return null;};
+ const answers=await Promise.all(names.map(async (n,i)=>["SCOUT","BOB"][i]+" · "+await chooseRoleReport(n,{q:question},model)));
+ assert.equal(modelCalls,0);
+ assert.match(answers[0],/Дни с нулём: 3. Дни без данных: 4./u);
+ assert.match(isolatedCouncilSummary({question,names,answers}),/Итог: 77 яиц за 6 из 7 дней/u);
+ answers[1]=answers[1].replace("77","78");
+ assert.match(isolatedCouncilSummary({question,names,answers}),/Роли: 1 из 2.*Итог не подтверждён/su);
+ const empty="Учет яиц за 7 дней: —, пропуск, —, пропуск, —, —, —.";
+ assert.match(await chooseRoleReport(names[1],{q:empty}),/Итог неизвестен/u);
+ const zero="Учёт яиц за 7 дней: 0, 0, 0, 0, 0, 0, 0.";
+ assert.match(await chooseRoleReport(names[1],{q:zero}),/0 яиц за 7 из 7 дней/u);
+ assert.match(await chooseRoleReport(names[1],{q:"Учёт яиц за 7 дней: 15, -1, 0, пропуск, 16, 15, 17."},model),/Нет пригодной метрики/u);
+ assert.equal(modelCalls,0);
+});

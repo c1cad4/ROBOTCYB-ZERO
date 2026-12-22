@@ -1,5 +1,5 @@
 import samples from "./market-sample.js";
-import { reserveCards, reserveText } from "./solana-reserves.js";
+import { knownReservePool, reserveCards, reserveText } from "./solana-reserves.js";
 const tokens = {
   robotcyb: { name: "RobotCYB", mint: "8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump", pool: "5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ" },
   cicadafarm: { name: "CicadaFarm", mint: "9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump" },
@@ -126,19 +126,14 @@ export async function solanaPool(address) {
   return { pool, fetchedAt, stale };
 }
 
-async function dexPool(address, mint, alternate=false) {
+async function dexPool(address, mint, alternate=false, requireUsd=false) {
   const part = alternate ? "latest/dex/tokens/"+mint : address ? "latest/dex/pairs/solana/" + address : "token-pairs/v1/solana/" + mint;
   const { payload, fetchedAt, stale } = await data("https://api.dexscreener.com/" + part);
-  const pairs = (Array.isArray(payload) ? payload : payload.pairs ?? []).filter((pair) =>
-    pair.chainId === "solana" && solanaAddress.test(pair.pairAddress ?? "")
-    && (!address || pair.pairAddress === address)
-    && (!mint || [pair.baseToken?.address, pair.quoteToken?.address].includes(mint)));
-  pairs.sort((a, b) => (marketNumber(b.liquidity?.usd) ?? -1) - (marketNumber(a.liquidity?.usd) ?? -1));
-  const pair = pairs[0];
-  if (!pair) throw new Error("No matching Solana pool at DEX Screener");
-  return { fetchedAt, stale, source: "DEX Screener", pool: {
+  const items = Array.isArray(payload) ? payload : payload?.pairs;
+  const pools = (Array.isArray(items) ? items : []).filter(pair => pair?.chainId === "solana").map(pair => ({
     attributes: {
       address: pair.pairAddress, name: [pair.baseToken?.symbol, pair.quoteToken?.symbol].join(" / "),
+      // DEX Screener priceUsd belongs to the base token, never the quote token.
       base_token_price_usd: pair.priceUsd, reserve_in_usd: pair.liquidity?.usd,
       volume_usd: pair.volume, price_change_percentage: pair.priceChange,
       fdv_usd: pair.fdv, market_cap_usd: pair.marketCap,
@@ -147,7 +142,10 @@ async function dexPool(address, mint, alternate=false) {
       base_token: { data: { id: "solana_" + pair.baseToken?.address } },
       quote_token: { data: { id: "solana_" + pair.quoteToken?.address } },
     },
-  } };
+  }));
+  const pool = selectProjectPool(pools, {mint, pool:address}, requireUsd);
+  if (!pool) throw new Error("No matching Solana pool at DEX Screener");
+  return { fetchedAt, stale, source: "DEX Screener", pool };
 }
 
 // Exact-pool fallback for the two project cards only. Never feed this to subscriptions.
@@ -161,28 +159,35 @@ async function batchPool(token) {
   return pool ? {...snapshot,pool,source:"GeckoTerminal"} : null;
 }
 
-async function displayedPool(address, token) {
+// Scheduled refresh must not stop at an invalid or archival response. The
+// interactive card still supports explicitly labeled archival snapshots.
+async function displayedPool(address, token, requireFresh=false) {
+  const checked=result=>{
+    if(!requireFresh)return result;
+    if(!validProjectPool(result?.pool,token)||
+       result.stale||!Number.isSafeInteger(result.fetchedAt)||Date.now()-result.fetchedAt>300000||
+       result.fetchedAt>Date.now()+30000)throw Error("No fresh verified USD pool");
+    return result;
+  };
   try {
-    return await (token ? projectPool(token) : solanaPool(address));
+    return checked(await (token ? projectPool(token,requireFresh) : solanaPool(address)));
   } catch (primary) {
-    try { return await dexPool(address ?? token?.pool, token?.mint); }
+    try { return checked(await dexPool(address ?? token?.pool, token?.mint, false, requireFresh)); }
     catch(error){
       if(!token?.mint) throw error;
       console.warn("market_primary_sources_unavailable");
-      try { return await dexPool(token.pool,token.mint,true); }
+      try { return checked(await dexPool(token.pool,token.mint,true,requireFresh)); }
       catch(last){
         if(!token.mint) throw last;
         const path=token.pool?"/pools/"+token.pool:"/tokens/"+token.mint+"/pools";
         try {
           const snap=await data("https://api.coingecko.com/api/v3/onchain/networks/solana"+path);
-          const pools=[snap.payload.data].flat().filter(p=>solanaAddress.test(p?.attributes?.address??"")&&
-            (!token.pool||p.attributes.address===token.pool)&&tokenSide(p,token.mint));
-          pools.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
-          if(pools.length) return {...snap,pool:pools[0],source:"CoinGecko Onchain"};
+          const pool=selectProjectPool([snap.payload?.data].flat(),token,requireFresh);
+          if(pool) return checked({...snap,pool,source:"CoinGecko Onchain"});
         } catch { /* Report the public DEX source failure below. */ }
         if (primary?.status !== 429) {
           const batch=await batchPool(token).catch(()=>null);
-          if(batch) return batch;
+          if(batch) return checked(batch);
         }
         throw last;
       }
@@ -210,22 +215,43 @@ async function coinbaseCard(ids) {
 function tokenSide(pool, mint) {
   if (!mint) return "base";
   for (const side of ["base", "quote"]) {
-    if (pool.relationships?.[side + "_token"]?.data?.id === "solana_" + mint) return side;
+    if (pool?.relationships?.[side + "_token"]?.data?.id === "solana_" + mint) return side;
   }
   return null;
 }
 
-async function projectPool(token) {
+function matchesProjectPool(pool,token){
+  const address=pool?.attributes?.address;
+  return typeof address==="string"&&solanaAddress.test(address)&&(!token?.pool||token.pool===address)&&Boolean(tokenSide(pool,token?.mint));
+}
+
+function validProjectPool(pool,token){
+  if(!matchesProjectPool(pool,token))return false;
+  const side=tokenSide(pool,token?.mint),a=pool.attributes;
+  return marketNumber(a[side+"_token_price_usd"])>0&&marketNumber(a.reserve_in_usd)>0;
+}
+
+// Rank only eligible prices first, not merely the largest reserve. Interactive
+// cards may still display partial pool facts when no priced candidate exists;
+// scheduled refresh must never persist that partial card as a verified quote.
+function selectProjectPool(pools,token,requireUsd){
+  const matches=(Array.isArray(pools)?pools:[]).filter(pool=>matchesProjectPool(pool,token));
+  const priced=token?.mint||requireUsd?matches.filter(pool=>validProjectPool(pool,token)):[];
+  const eligible=priced.length||requireUsd?priced:matches;
+  eligible.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
+  return eligible[0]??null;
+}
+
+async function projectPool(token,requireUsd=false) {
   if (token.pool) {
     const result = await solanaPool(token.pool);
-    if (!tokenSide(result.pool, token.mint)) throw new Error("Mint mismatch");
+    if (!matchesProjectPool(result.pool,token)) throw new Error("Mint mismatch");
     return result;
   }
   const { payload, fetchedAt, stale } = await data(gecko + "/tokens/" + token.mint + "/pools");
-  const pools = (payload.data ?? []).filter((pool) => tokenSide(pool, token.mint) && solanaAddress.test(pool.attributes?.address ?? ""));
-  pools.sort((a, b) => (marketNumber(b.attributes.reserve_in_usd) ?? -1) - (marketNumber(a.attributes.reserve_in_usd) ?? -1));
-  if (!pools.length) throw new Error("No matching pools");
-  return { pool: pools[0], fetchedAt, stale };
+  const pool=selectProjectPool(payload?.data,token,requireUsd);
+  if (!pool) throw new Error("No matching pools");
+  return { pool, fetchedAt, stale };
 }
 
 export function poolCard({ pool, fetchedAt, stale, source = "GeckoTerminal" }, token) {
@@ -295,9 +321,11 @@ export async function marketReply(source, env) {
         return poolCard(await displayedPool(undefined, token), token);
       } catch (error) {
         chain ??= reserveCards();
-        const row=(await chain).find(r=>r.mint===token.mint);
+        const live=(await chain).find(r=>r.mint===token.mint);
+        const cached=await storedReserve(env?.MARKET_DB,token);
+        const row=live&&(!cached||live.at>=cached.at)?live:cached;
         if(row) return reserveText(row,token);
-        const sample=sampleCard(samples,token);
+        const sample=await storedQuote(env?.MARKET_DB,token)??sampleCard(samples,token);
         if(sample) return sample;
         const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
           Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
@@ -342,7 +370,7 @@ async function indicativeQuote(token){
 export async function collectPublicPools(){
   return (await Promise.all(Object.values(tokens).map(async token=>{
     try {
-      const {pool,fetchedAt,source="GeckoTerminal",stale}=await displayedPool(undefined,token);
+      const {pool,fetchedAt,source="GeckoTerminal",stale}=await displayedPool(undefined,token,true);
       const side=tokenSide(pool,token.mint),a=pool.attributes;
       if(stale||!side||!solanaAddress.test(a.address)||token.pool&&token.pool!==a.address)return;
       const price=marketNumber(a[side+"_token_price_usd"]);
@@ -364,4 +392,90 @@ export function sampleCard(rows,token,now=Date.now()){
     "Ликвидность: "+money(row.reserve),
     "Объём за предшествующие 24 ч: "+money(row.volume),
     "https://www.geckoterminal.com/ru/solana/pools/"+row.address].join("\n");
+}
+
+// Separate D1 binding. Partial feed failures must not erase the other quote.
+// Save verified chain ratios separately; never invent USD prices or volume.
+function validReserve(row,token,now){
+  return row?.mint===token.mint&&knownReservePool(token.mint,row.address)&&
+    Number.isFinite(row.base)&&row.base>0&&Number.isFinite(row.sol)&&row.sol>0&&
+    Number.isSafeInteger(row.slot)&&row.slot>0&&Number.isSafeInteger(row.at)&&
+    row.at<=now&&now-row.at<=1800000;
+}
+export async function storedReserve(db,token,now=Date.now()){
+  if(!db)return null;
+  try{
+    const data=await db.prepare("SELECT rpc_fetched_at,rpc_payload FROM project_quote_health WHERE mint=?").bind(token.mint).first();
+    const row=JSON.parse(data?.rpc_payload??"null");
+    return row?.at===data?.rpc_fetched_at&&validReserve(row,token,now)?row:null;
+  }catch{return null}
+}
+export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
+  const rows=await Promise.resolve().then(collect).catch(()=>[]);
+  let accepted=0;
+  let reserves;
+  for(const token of Object.values(tokens)){
+    const row=rows.find(r=>r.mint===token.mint);
+    let outcome="no_verified_usd";
+    if(row&&sampleCard([row],token,now+30000)&&row.fetchedAt-now<=30000&&now-row.fetchedAt<=300000&&
+       Number.isFinite(row.price)&&Number.isFinite(row.reserve)&&typeof row.source==="string"){
+      const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
+        source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
+        volume:Number.isFinite(row.volume)?row.volume:null};
+      let saved;
+      try{saved=await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
+        ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
+        WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();}
+      catch{console.warn("market_quote_write_failed");continue;}
+      const changed=(saved.meta?.changes??saved.changes)===1;
+      outcome=changed?"updated":"unchanged";
+      if(changed)accepted++;
+    }
+    let rpc=null;
+    if(outcome==="no_verified_usd"){
+      reserves??=await Promise.resolve().then(chain).catch(()=>[]);
+      const candidate=reserves.find(r=>validReserve(r,token,now+30000));
+      if(candidate)rpc={mint:token.mint,address:candidate.address,base:candidate.base,sol:candidate.sol,slot:candidate.slot,at:candidate.at};
+    }
+    try{
+      await db.prepare(`INSERT INTO project_quote_health(mint,attempted_at,outcome,rpc_fetched_at,rpc_payload) VALUES(?,?,?,?,?)
+        ON CONFLICT(mint) DO UPDATE SET attempted_at=excluded.attempted_at,outcome=excluded.outcome,
+        rpc_fetched_at=CASE WHEN excluded.rpc_fetched_at>coalesce(project_quote_health.rpc_fetched_at,0) THEN excluded.rpc_fetched_at ELSE project_quote_health.rpc_fetched_at END,
+        rpc_payload=CASE WHEN excluded.rpc_fetched_at>coalesce(project_quote_health.rpc_fetched_at,0) THEN excluded.rpc_payload ELSE project_quote_health.rpc_payload END
+        WHERE excluded.attempted_at>=project_quote_health.attempted_at`)
+        .bind(token.mint,now,outcome,rpc?.at??null,rpc?JSON.stringify(rpc):null).run();
+    }catch{console.warn("market_health_write_failed")}
+  }
+  if(accepted!==2)console.warn("incomplete_project_quotes",{accepted});
+  return accepted;
+}
+export async function storedQuote(db,token,now=Date.now()){
+  if(!db)return null;
+  try{
+    const row=await db.prepare("SELECT payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
+    return row?sampleCard([JSON.parse(row.payload)],token,now):null;
+  }catch{return null}
+}
+
+// An accepted stale snapshot is not a successful quote refresh.
+export async function projectQuoteStatus(db,now=Date.now()){
+  return Promise.all(Object.values(tokens).map(async token=>{
+    if(!db)return {name:token.name,state:"disabled"};
+    try{
+      const data=await db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
+      let health={};
+      try{
+        const poll=await db.prepare("SELECT attempted_at,outcome FROM project_quote_health WHERE mint=?").bind(token.mint).first();
+        if(poll&&Number.isSafeInteger(poll.attempted_at)&&poll.attempted_at<=now)health={attemptedAt:poll.attempted_at,outcome:poll.outcome};
+        const rpc=await storedReserve(db,token,now);
+        if(rpc)health.rpcAge=now-rpc.at;
+      }catch{}
+      if(!data)return {name:token.name,state:"missing",...health};
+      const row=JSON.parse(data.payload);
+      const age=now-row.fetchedAt;
+      if(row.fetchedAt!==data.fetched_at||!Number.isSafeInteger(row.fetchedAt)||age<0||
+        !sampleCard([row],token,row.fetchedAt))return {name:token.name,state:"invalid"};
+      return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age,...health};
+    }catch{return {name:token.name,state:"unavailable"}}
+  }));
 }

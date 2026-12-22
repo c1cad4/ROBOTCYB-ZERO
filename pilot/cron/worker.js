@@ -123,13 +123,16 @@ export default {
     if (!db) return;
     const config = await configFor(db);
     const now = Date.now();
-    // Absolute timestamp is the authority: the recurring cron syntax can never replay it.
-    if (!config || event.cron !== config.cron_spec || event.scheduledTime !== config.scheduled_at ||
+    // A provider timestamp can have a seconds offset. Accept only the
+    // authorized UTC minute, and never an early, future or expired event.
+    if (!config || event.cron !== config.cron_spec || !positive(event.scheduledTime) ||
+        event.scheduledTime>now || config.scheduled_at%60000!==0 ||
+        Math.floor(event.scheduledTime/60000)*60000!==config.scheduled_at ||
         !positive(config.scheduled_at) || now < config.scheduled_at ||
         now >= config.expires_at || config.expires_at > config.scheduled_at + 180000) return;
     const gate = await db.prepare(`UPDATE delivery_pilot_run SET trigger_seen=?,trigger_status='invoked'
       WHERE id=? AND trigger_seen IS NULL AND scheduled_at=? AND expires_at>?`)
-      .bind(now, runId, event.scheduledTime, now).run();
+      .bind(now, runId, config.scheduled_at, now).run();
     if (gate.meta.changes !== 1) return;
     let status = "unknown";
     try {

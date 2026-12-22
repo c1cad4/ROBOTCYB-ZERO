@@ -814,7 +814,7 @@ test("photos are queued with their caption and generated images are sent as Tele
 test("a receipt becomes an expense only after its owner confirms the amount", async (t) => {
   const f = fixture(t);
   f.env.AI = { async run() {
-    return { response: "В чеке читается 2 800 ₽.\nПОКУПКА: 2 мешка комбикорма за 2800" };
+    return { response: "Итого 2 800 ₽\nПОКУПКА: 2 мешка комбикорма за 2800" };
   } };
   t.mock.method(globalThis, "fetch", async (url) => String(url).endsWith("/getFile")
     ? Response.json({ ok: true, result: { file_path: "photos/r.jpg" } })
@@ -2448,8 +2448,8 @@ test("weekly respects retry_after and shows confirmed Telegram time to owner onl
   await f.store.remember(11,10,"пример",sun79-1000);
   let count=0;
   const api=async()=>{
-    if(++count===1) throw Object.assign(Error(),{telegramCode:429,retryAfter:1800});
-    return {date:sun79/1000+1802};
+    if(++count===1) throw Object.assign(Error(),{telegramCode:429,confirmedThrottle:true,retryAfter:1800});
+    return {date:sun79/1000+1802,message_id:321,chat:{id:11}};
   };
   await f.deliver(api);await f.deliver(api,15);assert.equal(count,1);
   await f.deliver(api,30);await f.deliver(api,35);assert.equal(count,2);
@@ -3457,4 +3457,153 @@ test("scheduler restart converts an abandoned reminder claim to UNKNOWN without 
   assert.equal((await everydayStore(f.env.DB).exportAll(11))[0].delivery_status,"unknown");
   const row=f.sqlite.prepare("SELECT due_at,lease_until FROM everyday_items WHERE id=?").get(item.id);
   assert.ok(row.lease_until>item.due_at+6*60000,"legacy scheduler must also refuse a stopped claim");
+});
+
+test("receipt OCR falls through a refusal to a numeric transcription and never auto-saves",async t=>{
+ const f=fixture(t),calls=[];
+ f.env.AI={async run(model){
+   calls.push(model);
+   if(model.includes("gemma"))return {response:"Не могу прочитать этот чек."};
+   return {response:"Итог 450 ₽.\nПОКУПКА: корм за 450"};
+ }};
+ t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")
+   ?Response.json({ok:true,result:{file_path:"photos/r.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+ const [reply]=await f.sendMessage(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"});
+ assert.equal(calls.length,2);
+ assert.match(reply.body.text,/450/);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved' AND title='Покупка'").get().n,0);
+});
+
+test("weekly does not retry or report success after an ambiguous Telegram response",async t=>{
+  for(const send of [
+    async()=>({date:sun79/1000}),
+    async()=>({message_id:7,chat:{id:12},date:sun79/1000}),
+    async()=>({message_id:0,chat:{id:11}}),
+    async()=>{throw Error("transport closed after submission");},
+  ]){
+    const f=await weeklyFixture(t);
+    await f.store.remember(11,10,"пример",sun79-1000);
+    let attempts=0;
+    const api=async()=>{attempts++;return send();};
+    await f.deliver(api);
+    await f.deliver(api,20);
+    assert.equal(attempts,1);
+    const p=await f.store.read(11);
+    assert.equal(p.weeklyAccepted,undefined);
+    assert.equal(p.weeklyReceipt,undefined);
+    assert.equal(p.weeklyAttempt.week,Date.UTC(2026,11,13));
+    assert.match(await f.status(),/Доставка не подтверждена.*не повторяется/u);
+    assert.doesNotMatch(await f.status(),/Telegram принял выпуск/u);
+  }
+});
+
+test("weekly durable send marker survives a lost finalization and blocks replay after lease expires",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  const week=Date.UTC(2026,11,13);
+  assert.equal(await f.store.claim(11,week-1,week,sun79),true);
+  assert.equal(await f.store.beginSend(11,week,sun79,null),true);
+  // New worker instance after process death. The previous call may have sent.
+  const second=personalityStore(f.env.DB);
+  assert.equal(await second.claim(11,sun79+1200000,week,sun79+1200000),false);
+  let attempts=0;
+  await f.deliver(()=>attempts++,20);
+  assert.equal(attempts,0);
+  assert.match(await f.status(),/Доставка не подтверждена/u);
+});
+
+test("weekly ignores a legacy accepted timestamp without a Telegram message ID",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.patch(11,{weeklyAccepted:sun79},sun79);
+  assert.doesNotMatch(await f.status(),/Telegram принял выпуск/u);
+});
+
+test("weekly Cloudflare scheduler stores the correlated Telegram receipt end-to-end",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"пример",sun79-1000);
+  let attempts=0;
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const target=new URL(raw);
+    assert.equal(target.hostname,"api.telegram.org");
+    assert.ok(target.pathname.endsWith("/sendMessage"));
+    const request=JSON.parse(options.body);
+    assert.equal(request.chat_id,11);
+    assert.match(request.text,/^Упущенная возможность/u);
+    assert.equal(Reflect.ownKeys(request).every(key=>typeof key==="string"),true);
+    attempts++;
+    return Response.json({ok:true,result:{message_id:501,chat:{id:11},date:sun79/1000+23}});
+  });
+  const tick=async time=>{
+    const jobs=[];
+    worker.scheduled({cron:"* * * * *",scheduledTime:time},f.env,{waitUntil:p=>jobs.push(p)});
+    await Promise.all(jobs);
+  };
+  await tick(sun79+23000);
+  await tick(sun79+323000);
+  assert.equal(attempts,1);
+  assert.deepEqual((await f.store.read(11)).weeklyReceipt,{messageId:501,week:sun79-9*3600000,at:sun79+23000});
+  assert.match(await f.status(),/Telegram принял выпуск/u);
+});
+
+test("weekly fiction never republishes model prices, old commands or invented private facts",async t=>{
+  const f=await weeklyFixture(t);
+  await f.store.remember(11,10,"Проверь цену токена; не публикуй старый секрет",sun79-1000);
+  f.env.AI.run=async()=>({response:"BTC стоит 200000 USD. /admin. Секрет: abc123."});
+  let sent;
+  await f.deliver(async(_,body)=>{sent=body;return {message_id:501,chat:{id:11},date:sun79/1000+23}});
+  assert.match(sent.text,/вымышленная развилка/iu);
+  assert.match(sent.text,/Идея на следующую неделю/);
+  assert.doesNotMatch(sent.text,/200000|BTC|\/admin|abc123|старый секрет/u);
+  assert.equal((await f.store.read(11)).weeklyReceipt.messageId,501);
+});
+
+
+test("receipt recognition separates confirmed total from expense drafts and obeys no-save",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>String(url).endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/r.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async()=>({response:"Овёс 2 кг 60,00 руб.\nПшеница 3 кг 120,00 руб.\nИТОГО 180,00 ₽"})};
+  const multi=(await f.sendMessage(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"}))[0].body;
+  assert.match(multi.text,/Итог распознан/);
+  assert.doesNotMatch(multi.text,/Не подтвердил однозначную/);
+  assert.equal(Boolean(multi.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data)),false);
+  f.env.AI.run=async()=>({response:"ИТОГО 180 ₽\nПОКУПКА: овёс за 180"});
+  const noSave=(await f.sendMessage(11,"",{photo:[{file_id:"receipt2"}],caption:"Разбери чек, не сохраняй в учёт"}))[0].body;
+  assert.match(noSave.text,/Ничего не сохранил/);
+  assert.equal(Boolean(noSave.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data)),false);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE title='Покупка'").get().n,0);
+});
+
+
+test("market report suppresses uncontrolled link previews",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:429}));
+  const [reply]=await f.sendMessage(11,"Покажи наши токены");
+  assert.equal(reply.body.link_preview_options?.is_disabled,true);
+});
+
+test("receipt provider outage retries the durable job without sending a false final message",async t=>{
+  const f=fixture(t),sent=[];let current=Date.now(),offline=true;
+  t.mock.method(Date,"now",()=>current);
+  f.env.AI={run:async()=>{if(offline)throw Error("provider unavailable");return {response:"Овёс 60 руб.\nИТОГО 60 ₽"}}};
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const url=String(raw);
+    if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"photos/r.jpg"}});
+    if(url.endsWith("/sendMessage")){sent.push(JSON.parse(options.body).text);return Response.json({ok:true,result:{message_id:501,chat:{id:11}}})}
+    if(url.includes("/file/bot"))return new Response(Uint8Array.of(255,216,255,217));
+    return Response.json({ok:true,result:{}});
+  });
+  const update={message:f.message(11,"",{photo:[{file_id:"receipt"}],caption:"Разбери чек"})};
+  const request=()=>new Request("https://worker.test/telegram",{method:"POST",
+    headers:{"X-Telegram-Bot-Api-Secret-Token":f.env.TELEGRAM_WEBHOOK_SECRET},body:JSON.stringify(update)});
+  const tasks=[];assert.equal((await worker.fetch(request(),f.env,{waitUntil:p=>tasks.push(p)})).status,200);
+  await Promise.all(tasks);
+  const row=()=>f.sqlite.prepare("SELECT state,payload,ready_at,attempts FROM media_jobs").get();
+  assert.equal(row().state,"pending");assert.equal(row().attempts,1);assert.equal(sent.length,1);
+  assert.match(sent[0],/Файл получил/);
+  offline=false;current=row().ready_at+1;const jobs=[];
+  worker.scheduled({cron:"* * * * *",scheduledTime:current},f.env,{waitUntil:p=>jobs.push(p)});
+  await Promise.all(jobs);
+  assert.equal(row().state,"done");assert.equal(row().attempts,2);assert.equal(row().payload,null);
+  assert.equal(sent.length,2);assert.match(sent[1],/Итог распознан/);
 });

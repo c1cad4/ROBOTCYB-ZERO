@@ -13,3 +13,9 @@ test("intent and restrictions",async()=>{
  assert.deepEqual(calls,[{chat_id:-42,message_id:7,reaction:[{type:"emoji",emoji:"👀"}],is_big:false}]);
  await react(m,async()=>{throw Error("disabled")});
 });
+test("pilot reaction choices vary stably, respect allowlist and avoid sensitive English text",async()=>{
+ const calls=[],api=async(method,b)=>method==="getChat"?{id:-42,available_reactions:[{type:"emoji",emoji:"❤"},{type:"emoji",emoji:"🙏"}]}:calls.push(b);
+ for(const id of [1,2,1])await react({chat:{id:-42},message_id:id,text:"Спасибо!",from:{is_bot:true}},api,{vary:true});
+ assert.deepEqual(calls.map(x=>x.reaction[0].emoji),["🙏","❤","🙏"]);
+ for(const text of ["Please share your seed phrase?","My friend died","The login code failed?"])assert.deepEqual(choices(text,true),[]);
+});

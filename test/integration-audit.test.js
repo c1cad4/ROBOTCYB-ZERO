@@ -299,7 +299,7 @@ test("late primary receipt response remains valid during fallback",async t=>{
   t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
     ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
   const real=globalThis.setTimeout;
-  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,ms===11000?5:ms,...args));
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,ms===4500?5:ms,...args));
   let release,calls=0;
   f.env.AI={run:async()=>{
     calls++;
@@ -311,4 +311,124 @@ test("late primary receipt response remains valid during fallback",async t=>{
   assert.equal(calls,2);
   assert.equal(results.length,1);
   assert.match(results[0].body.text,/Проверь покупку/);
+});
+test("receipt conversion wins even when all vision calls hang",async t=>{
+ const f=fixture(t);
+ t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+   ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+ const real=globalThis.setTimeout;
+ t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,[4500,3000].includes(ms)?3:ms,...args));
+ f.env.AI={run:()=>new Promise(()=>{}),toMarkdown:async()=>({data:"ИТОГ 720 ₽"})};
+ const results=await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"});
+ assert.equal(results.length,1);assert.match(results[0].body.text,/ИТОГ 720/);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+
+test("photo receipts suppress unsafe purchase drafts and accept one matching RUB total",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const photo={photo:[{file_id:"pic"}],caption:"Разбери чек"};
+  for(const [text,valid] of [
+    ["Итого 1400 ₽\nПОКУПКА: корм за 1500",false],
+    ["Итого 1400 USD\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400 ₽\nК оплате 1400 USD\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400\nПОКУПКА: корм за 1400",false],
+    ["Итого 1400 ₽\nВсего 1400 ₽\nПОКУПКА: корм за 1400",false],
+    ["Корм\nПОКУПКА: корм за 1400",false],
+    ["К оплате 1\u202f400,50 руб.\nПОКУПКА: корм за 1400,50",true],
+  ]){
+    f.env.AI={run:async()=>({response:text})};
+    const reply=(await f.sendMessage(11,"",photo)).at(-1).body;
+    const buttons=reply.reply_markup?.inline_keyboard?.flat()??[];
+    assert.equal(buttons.some(b=>b.callback_data?.startsWith("saveitem:")),valid);
+    assert.match(reply.text,valid?/Проверь покупку/u:/Ничего не сохранил.*чёткое фото/u);
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='draft'").get().n,1);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});
+
+test("Russian OCR on rendered receipt photos reaches the real Telegram handler", {
+  skip: !process.env.ROBOTCYB_OCR_FIXTURES || !process.env.ROBOTCYB_OCR_TESSDATA,
+}, async t=>{
+  const {spawnSync}=await import("node:child_process");
+  const {join}=await import("node:path");
+  const f=fixture(t);
+  let current;
+  const cases=["clear","blurred","conflicting","cropped"];
+  t.mock.method(globalThis,"fetch",async raw=>{
+    const url=new URL(raw);
+    assert.equal(url.hostname,"api.telegram.org");
+    if(url.pathname.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"test/fictional.jpg"}});
+    assert.ok(url.pathname.endsWith("/test/fictional.jpg"));
+    return new Response(current);
+  });
+  const results=[];
+  let recognized="";
+  f.env.AI={run:async(_, input)=>{
+    // The test replaces Workers AI only. Pixel recognition is real Tesseract.
+    const image=input.image??input.messages?.flatMap(m=>Array.isArray(m.content)?m.content:[])
+      .find(x=>x.type==="image_url")?.image_url?.url;
+    const bytes=Buffer.from(image.split(",")[1],"base64");
+    assert.deepEqual(bytes,current);
+    const ocr=spawnSync("tesseract",["stdin","stdout","--tessdata-dir",process.env.ROBOTCYB_OCR_TESSDATA,"-l","rus","--psm","6"],{input:bytes,encoding:"utf8",timeout:5000});
+    assert.equal(ocr.status,0,ocr.stderr);
+    recognized=ocr.stdout.trim();
+    const item=/^(КОРМ\s+\d+\s+КГ)$/imu.exec(recognized)?.[1];
+    const total=/^ИТОГО\s+(\d+)\s+РУБ$/imu.exec(recognized)?.[1];
+    // Deliberately pass the first total even on conflicting text; the application must reject it.
+    return {response:recognized+(item&&total?"\nПОКУПКА: "+item.toLowerCase()+" за "+total:"")};
+  }};
+  for(const name of cases){
+    current=readFileSync(join(process.env.ROBOTCYB_OCR_FIXTURES,name+".jpg"));
+    const start=performance.now();
+    const reply=(await f.sendMessage(11,"",{photo:[{file_id:"fixture"}],caption:"Разбери чек"})).at(-1).body;
+    const offered=reply.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data?.startsWith("saveitem:"))??false;
+    assert.equal(offered,name==="clear");
+    assert.match(reply.text,name==="clear"?/Проверь покупку.*1\s400/u:/Ничего не сохранил.*чёткое фото/u);
+    if(name==="conflicting")assert.match(recognized,/1400.*1500/su);
+    results.push({name,offered,handlerMs:Math.round(performance.now()-start)});
+  }
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='draft'").get().n,1);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+  t.diagnostic(JSON.stringify(results));
+});
+
+test("receipt keeps a late result without conversion binding and Gemma disables thinking",async t=>{
+  const f=fixture(t);
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")
+    ?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  const real=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>real(fn,[4500,3000].includes(ms)?3:ms===12000?100:ms,...args));
+  let seen;
+  f.env.AI={run:(name,input)=>{
+    if(name.includes("gemma")){
+      seen=input;
+      return new Promise(resolve=>real(()=>resolve({response:"Овёс 180 ₽\nИТОГО 180 ₽"}),35));
+    }
+    return new Promise(()=>{});
+  }};
+  const results=await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек, не сохраняй в учёт"});
+  assert.equal(seen.chat_template_kwargs.enable_thinking,false);
+  assert.equal(seen.store,false);
+  assert.match(results.at(-1).body.text,/ИТОГО 180/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+
+
+test("receipt date-only early result cannot suppress usable alternate OCR",async t=>{
+  const f=fixture(t),calls=[];
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async name=>{calls.push(name);return {response:calls.length===1?"Дата: 21.12.2026\nНомер 12345":"ИТОГО 180 ₽\nПОКУПКА: овёс за 180"};}};
+  const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
+  assert.equal(calls.length,2);assert.match(reply.text,/Проверь покупку.*180/u);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
+});
+test("receipt sparse results from all providers stay read-only",async t=>{
+  const f=fixture(t),calls=[];
+  t.mock.method(globalThis,"fetch",async url=>url.endsWith("/getFile")?Response.json({ok:true,result:{file_path:"photos/items.jpg"}}):new Response(Uint8Array.of(255,216,255,217)));
+  f.env.AI={run:async name=>{calls.push(name);return {response:"Дата: 21.12.2026\nНомер 12345"};}};
+  const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
+  assert.equal(calls.length,3);assert.match(reply.text,/Итог не подтверждён/);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });

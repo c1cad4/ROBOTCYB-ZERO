@@ -1,9 +1,9 @@
 name: ROBOTCYB ZERO tests
 on:
   push:
-    branches: [main, fix/privacy-export-delete-pilot]
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight, "pilot/audit-*"]
   pull_request:
-    branches: [main]
+    branches: [main, pilot/cron-acceptance, pilot/guard-integration]
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.head_ref || github.ref_name }}
+      # checkout@v4 interprets a SHA-256 object ID as a ref name.
+      # Verify the exact event commit before running any repository tests.
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

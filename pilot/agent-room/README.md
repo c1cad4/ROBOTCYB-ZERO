@@ -14,3 +14,29 @@ The pilot is **off by default**. It uses the existing RobotCYB, SCOUT and BOB id
 5. Acceptance: test all six directed bot pairs with one new short topic each and both people with `/ask`. Verify one human-seeded council receives both agents and emits one summary. Replay an update once; confirm no second message. Check the original group still follows its legacy route before and after deployment; remove the room config secret to disable the pilot.
 
 Local: `node --test test/agent-room.test.js` or `npm test`. Local harness uses real SQLite and simulated Telegram/AI; it does not prove a live Telegram deployment.
+
+## Integrated group schedule and reactions
+- The verified creator can enable `/social дайджест ии` in the closed root group. It schedules 08:00, 13:00 and 19:00 Vladivostok time; Sunday 19:00 is a weekly release roundup. `/social новости ии` and `/social стоп` are also available. The primary scheduler excludes this room. No configuration or messages are imported from the primary database.
+- Only the existing minute trigger on the assistant runs the pilot news job (on five-minute boundaries). Live owner and private room checks precede publication; no matching source, missed slot, unknown receipt and confirmed send are distinct states. No news is published by default.
+- Set `AGENT_ROOM_REACTIONS=on` on a vetted candidate to enable contextual reactions from RobotCYB, SCOUT and BOB after a confirmed reply. Global `TELEGRAM_REACTIONS=off` always wins. One reaction chosen from the enabled chat emoji; no commands, sensitive topics or forwarded content.
+- A private `/admin acceptance` report for ROBOTCYB_OWNER_ID shows aggregate same-room 24-hour receipts, latest normal and Sunday news slot, configured reaction mode and the freshness of each token snapshot. It does not expose chat IDs, message text, secrets or prove reading/AI accuracy. GUARD remains a separate service.
+- Agent reply metadata is retained for seven days. Once a started claim is older than five minutes it becomes unknown; it is never automatically repeated. No extra schema is required for these updates.
+- Test: `npm test` (Node 24); in particular test/agent-room.test.js covers owner permissions, three Sunday slots, racing ticks, missing source, wrong owner, context reactions, lost reply receipts and retention. Tests are simulations, not live Telegram delivery receipts.
+
+## Release candidate gate
+The manual staging workflow on the integration branch uploads a non-active version of the existing staging Worker with its verified database identities and reaction option enabled. It keeps existing bot secrets, does not re-point a webhook, and never starts a second polling consumer. The protected preview checks the three exact bot identities, webhook routes, ordinary membership and isolated schema before returning readiness. The public readiness URL returns 404 without the short-lived key. A verified room creator can request only the aggregate private acceptance report; other administrator commands still require the explicitly configured owner ID. GUARD remains independent and observation-only.
+
+## Internal Agent Network (opt-in candidate)
+- The new `AGENT_ROOM_NETWORK=on` switch enables a durable, closed-room network on the existing minute trigger. No new webhook, polling consumer, permission, binding or D1 migration. Existing `/ask` and `/council` remain unchanged.
+- Both configured people can request `/network test`: six fixed synthetic directed routes. Each recipient is verified against the exact configured numeric Telegram identity and ordinary group membership before the AI call and the send. The recipient's own bot token publishes the answer, not the coordinator impersonating a bot. A successful response requires a confirmed Telegram receipt. This checks internal logical routes plus real outgoing deliveries; it does not pretend a Telegram bot received another bot's message.
+- Only the verified creator may use `/network council <question>` or `/network stop`. The internal council runs RobotCYB → SCOUT → BOB → RobotCYB; each completed, confirmed result supplies context to the next role. Missing results cancel subsequent steps. No arbitrary model-initiated external action. `/network status` is available to the two authorized people inside the isolated room.
+- One active run, at most one new task per minute and one run per 15 minutes. Claims are persisted with compare-and-swap before inference or delivery. Unknown outcomes never replay. The job expires in 15 minutes; the state of a running claim becomes unknown after two minutes. Payloads are scrubbed after completion/cancellation/expiry; terminal receipts retained for seven days. The reserved negative message IDs begin below -1000000000000 in the isolated everyday_items table.
+- Acceptance: run /network test, wait for the real six outgoing bot responses and final aggregate, compare the 6 task receipts in isolated D1 and check no duplicate. Then use creator-only council and verify context progression. Worker code is shared; roles are virtual workers with distinct Telegram identities, not independent processes. Unit/integration tests use real SQLite and simulated model/Telegram adapters. They do not prove live inference or receipt delivery.
+- To disable the new network, use the preceding stable worker version or turn AGENT_ROOM_NETWORK off. Existing ordinary membership and privacy remain unchanged. No production change.
+
+Live acceptance follow-up: the first real network route did not obtain a
+confirmed send receipt. Outgoing internal work now uses standalone group
+messages with a round label rather than a Telegram reply to a command
+addressed to a different bot. This removes dependency on message visibility
+under Group Privacy Mode. Explicit Telegram 400/403/429 rejection is recorded
+separately from unknown delivery. Never automatically replay the prior attempt.

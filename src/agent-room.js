@@ -1,3 +1,4 @@
+import {react} from "./reactions.js";
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
 import {councilScoutSuffix,chooseRoleReport} from "./council-roles.js";
@@ -32,19 +33,19 @@ export function privateRoom(chat,cfg) {
   return chat?.id === cfg.chat && ["group","supergroup"].includes(chat.type) && chat.title === title
     && !chat.username && !chat.active_usernames?.length && chat.is_forum !== true && chat.has_visible_history !== true;
 }
-export async function verifyAgentRoom(api,cfg) {
+export async function verifyAgentRoom(api,cfg,{deferOnTransportError=false}={}) {
   try {
     const [chat, admins] = await Promise.all([
       api("getChat",{chat_id:cfg.chat}), api("getChatAdministrators",{chat_id:cfg.chat}),
     ]);
     const owners = Array.isArray(admins) ? admins.filter(a=>a?.status==="creator") : [];
     return privateRoom(chat,cfg) && owners.length===1 && owners[0].user?.id===cfg.owner && owners[0].user.is_bot===false;
-  } catch { return false; }
+  } catch(error){if(deferOnTransportError)throw error;return false}
 }
 
 export function scopedRoomApi(api,cfg) {
   return async (method,body) => {
-    if(body?.chat_id!==cfg.chat || !["getChatAdministrators","sendMessage"].includes(method))return;
+    if(body?.chat_id!==cfg.chat || !["getChat","getChatAdministrators","sendMessage","setMessageReaction"].includes(method))return;
     if(!await verifyAgentRoom(api,cfg))return;
     return api(method,body);
   };
@@ -87,8 +88,37 @@ export function classifyAgentRequest(m,cfg,name,now) {
   return q.length>=3&&q.length<=350 ? {q,context:"",...(tagged?{relay:tagged[2]}:{}),...(scoutRound||tagged?{council:true}:{})} : null;
 }
 
+// Use words for division: outgoing Telegram text strips slash commands.
+function moderationMetric(question){
+  if(!/(?:\bguard\b|антиспам|модераци)/iu.test(question) ||
+     !/дол[яию]|процент|формул|recall|false positive rate|полнот[ау]/iu.test(question))return;
+  const rates=[];
+  if(/обнаруженн[а-яё]*\s+спам|выявленн[а-яё]*\s+спам|recall|полнот[ау]/iu.test(question))
+    rates.push("Полнота обнаружения спама — число верно обнаруженных спам-сообщений разделить на все размеченные спам-сообщения, включая пропущенные, и умножить на 100%.");
+  if(/ложн[а-яё]*\s+срабатыван|false positive rate/iu.test(question)&&
+     /обычн|нормальн|безопасн|false positive rate/iu.test(question))
+    rates.push("Доля ложных срабатываний среди обычных сообщений — число ошибочно отмеченных обычных сообщений разделить на все размеченные обычные сообщения и умножить на 100%.");
+  if(rates.length)return rates.join(" ")+" При нулевом знаменателе показатель не определён.";
+}
+// Small deterministic support protocols for measured failure modes. They
+// describe methods only; no external action, result or model claim.
+function supportProtocol(name,question){
+  if(/^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро|hello|hi|hey)[!.\s]*$/iu.test(question)){
+    const role=name===SCOUT?"Я проверяю факты и предлагаю способы измерений.":name===BOB?"Я редактирую ответы и помогаю проверить риски.":"Я помогу разобрать вопрос или организовать обсуждение.";
+    return "Привет! "+role+" Чем займёмся?";
+  }
+  if(/(?:метрик|измер|замер|как\s+посчит|как\s+рассчит|measure|metric|calculate)/iu.test(question)&&
+     /(?:задержк|врем[яени]+\s+ответа|latency|response time)/iu.test(question))
+    return "Метрика — медиана времени ответа, в миллисекундах (p50). Для каждого запроса вычти момент отправки из момента получения ответа, отсортируй задержки и возьми медиану. Среднее арифметическое — другая метрика.";
+  if(/(?:правил|как|способ|rule|prevent)/iu.test(question)&&
+     /(?:повторн.{0,30}отправ|дублирован.{0,30}сообщен|дубли\s+сообщений|duplicate\s+(?:send|message)|idempotency)/iu.test(question))
+    return "Правило — одна устойчиво записанная попытка отправки на уникальный запрос. Перед отправкой атомарно закрепи ключ идемпотентности; если подтверждение Telegram потеряно, отметь исход неизвестным и не отправляй повторно автоматически.";
+  return null;
+}
 async function defaultAnswer(name,p,ai) {
   if(p.council)return chooseRoleReport(name,p,ai?async input=>(await bounded(chatCompletion(ai,input),4200))?.response:undefined);
+  const metric=moderationMetric(p.q)??supportProtocol(name,p.q);
+  if(metric)return metric;
   if(!ai)return null;
   const result=await bounded(chatCompletion(ai,{
     messages:[
@@ -100,11 +130,11 @@ async function defaultAnswer(name,p,ai) {
 }
 const sendSafe = raw => typeof raw==="string" ? safeText(raw).replace(/(?:https?:\/\/|www\.|t\.me\/)[^\s]+/giu,"[ссылка не проверена]").replace(/[@/]/gu," ").replace(/\s+/gu," ").trim().slice(0,750) : "";
 
-export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe) {
+export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe,{deferOnTransportError=false}={}) {
   if(!cfg || m?.chat?.id!==cfg.chat)return false;
   const p=classifyAgentRequest(m,cfg,name,now);
   if(!p)return false;
-  if(!await verifyAgentRoom(api,cfg))return true;
+  if(!await verifyAgentRoom(api,cfg,{deferOnTransportError}))return true;
   const db=env.AGENT_ROOM_DB;
   const claim=await db.prepare(`INSERT INTO agent_room_attempts(chat_id,receiver,incoming_id,started_at,state)
     SELECT ?,?,?,?,'started' WHERE (SELECT COUNT(*) FROM agent_room_attempts WHERE chat_id=? AND receiver=? AND started_at>?)<8
@@ -124,6 +154,10 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
       .bind(sent.message_id,cfg.chat,name,m.message_id).run();
     if(result.meta?.changes!==1)throw new Error("Unconfirmed receipt");
     if(p.relay&&observe)try{await observe(p,answerText||"Не удалось подготовить ответ.",sent.message_id);}catch{}
+    // Explicit, separately configurable pilot feature. Only after a confirmed
+    // answer and one durable claim; reaction failure cannot change the receipt.
+    if(answerText&&env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off")
+      await react({...m,text:p.q},scopedRoomApi(api,cfg),{vary:true});
   } catch {
     try { await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'").bind(cfg.chat,name,m.message_id).run(); }catch{}
   }
@@ -139,10 +173,39 @@ export async function pollBob(env,api,now=Date.now(),observe) {
   const offset=(await db.prepare("SELECT next_update FROM agent_room_cursors WHERE bot=?").bind(BOB).first())?.next_update??0;
   const pending=await api("getUpdates",{offset,timeout:0,limit:30,allowed_updates:["message"]});
   if(!Array.isArray(pending))return;
-  for(const entry of pending){
-    if(!Number.isSafeInteger(entry.update_id)||entry.update_id<offset)continue;
-    const claim=await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
-      ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,entry.update_id+1).run();
-    if(claim.meta?.changes===1)await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe);
+  const ordered=pending.filter(entry=>Number.isSafeInteger(entry?.update_id) &&
+    entry.update_id>=offset && entry.update_id<Number.MAX_SAFE_INTEGER)
+    .sort((a,b)=>a.update_id-b.update_id);
+  let acknowledged=offset;
+  for(const entry of ordered){
+    if(entry.update_id<acknowledged)continue;
+    // Do not acknowledge an update until it has been classified and handled.
+    // If a write/verification fails before the attempt claim, the next poll can recover.
+    // If the outbound attempt already exists, replay is blocked by its durable key.
+    await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe,{deferOnTransportError:true});
+    const next=entry.update_id+1;
+    await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
+      ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,next).run();
+    acknowledged=next;
   }
+}
+
+// The room stores delivery metadata, not request text. Unknown sends never replay.
+export async function maintainAgentRoom(db,room,now){
+  await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND state='started' AND started_at<=?")
+    .bind(room.chat,now-300000).run();
+  await db.prepare("DELETE FROM agent_room_attempts WHERE chat_id=? AND started_at<?")
+    .bind(room.chat,now-7*86400000).run();
+}
+export async function roomDeliveryStatus(db,room,now){
+  const {results}=await db.prepare(`SELECT receiver,state,count(*) n,
+      count(*) FILTER (WHERE state='confirmed' AND telegram_message_id>0) receipts
+      FROM agent_room_attempts WHERE chat_id=? AND started_at>=? GROUP BY receiver,state`)
+    .bind(room.chat,now-86400000).all();
+  return names.map(receiver=>{
+    const rows=results.filter(r=>r.receiver===receiver);
+    const n=state=>rows.find(r=>r.state===state)?.n??0;
+    return {receiver,confirmed:rows.find(r=>r.state==="confirmed")?.receipts??0,
+      unknown:n("unknown"),started:n("started")};
+  });
 }

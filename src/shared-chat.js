@@ -1,3 +1,4 @@
+import {networkCommand} from "./agent-network.js";
 import {agentRoomConfig, handleRoomAsk, scopedRoomApi, privateRoom, verifyAgentRoom, MAIN, SCOUT, BOB} from "./agent-room.js";
 import {team} from "./team.js";
 import {directoryGroup} from "./directory.js";
@@ -47,6 +48,23 @@ export async function sharedChat(update, env, api, allowed, now=Date.now(),scout
   if (room && message.chat.id===room.chat) {
     // Opt-in room does not fall through to legacy handlers, tools or the live database.
     if(!privateRoom(message.chat,room)||message.is_topic_message||message.message_thread_id!=null)return;
+    if(await networkCommand(message,env,api,room,now))return;
+    // News is opt-in by the verified creator, and never uses the primary DB.
+    if(/^\/social(?:@\w+)?(?:\s|$)/iu.test(message.text?.trim()??"")){
+      if(message.from?.is_bot!==false||!room.people.includes(message.from.id)||
+         message.sender_chat||message.forward_origin||message.forward_date||message.via_bot)return;
+      if(!await verifyAgentRoom(api,room))return;
+      const roomApi=scopedRoomApi(api,room);
+      if(message.from.id!==room.owner){
+        await roomApi("sendMessage",{chat_id:room.chat,text:"Расписание настраивает создатель закрытой группы."});
+        return;
+      }
+      if(!/^\/social(?:@robotcyb_bot)?(?:\s+(?:(?:дайджест|новости)\s+ии|стоп|off))?\s*$/iu.test(message.text.trim())){
+        await roomApi("sendMessage",{chat_id:room.chat,text:"Для закрытой группы: /social дайджест ии, /social новости ии, /social стоп."});
+        return;
+      }
+      return socialCommand(message,{DB:env.AGENT_ROOM_DB},roomApi,MAIN,now);
+    }
     const committee= /^\/council(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text?.trim()??"")
       || (message.from?.is_bot===true && message.reply_to_message?.from?.id===room.bots[MAIN]
         && /^\/ask@(?:robotcyb_scout_bot|robotcyb_bob_bot)\s/iu.test(message.reply_to_message.text??""));

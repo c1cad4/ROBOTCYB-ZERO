@@ -265,3 +265,23 @@ test("news transport success without a valid Telegram receipt is UNKNOWN, not a 
   const c=JSON.parse(f.sqlite.prepare("SELECT content FROM everyday_items WHERE message_id=-8").get().content);
   assert.equal(c.index,0);
 });
+test("Digest opt-in: three Sunday slots, weekly primary links, no replay after reset",async t=>{
+ const f=group(t),h=3600000,start=Date.UTC(2026,11,19,21);
+ await f.cmd("/social дайджест ии",{},start);
+ assert.match(f.posts[0].text,/Без паузы/);
+ let version=1;
+ t.mock.method(globalThis,"fetch",async url=>{
+   const repo=url.split("/repos/")[1].split("/releases")[0];
+   const index=["openai/openai-agents-python","google/adk-python","langchain-ai/langgraph"].indexOf(repo);
+   const tag="v"+version;
+   return Response.json({id:version*10+index,tag_name:tag,published_at:new Date(start-index*60*h).toISOString(),
+     html_url:"https://github.com/"+repo+"/releases/tag/"+tag});
+ });
+ await f.tick(start+h);version++;await f.tick(start+6*h);
+ await Promise.all([f.tick(start+12*h),f.tick(start+12*h)]);
+ assert.equal(f.posts.length,4);
+ assert.match(f.posts[3].text,/за 7 дней/);
+ assert.match(f.posts[3].text,/langchain-ai\/langgraph/);
+ await f.cmd("/social дайджест ии",{},start+11*h);
+ await f.tick(start+12*h);assert.equal(f.posts.length,5);
+});
