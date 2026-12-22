@@ -126,19 +126,14 @@ export async function solanaPool(address) {
   return { pool, fetchedAt, stale };
 }
 
-async function dexPool(address, mint, alternate=false) {
+async function dexPool(address, mint, alternate=false, requireUsd=false) {
   const part = alternate ? "latest/dex/tokens/"+mint : address ? "latest/dex/pairs/solana/" + address : "token-pairs/v1/solana/" + mint;
   const { payload, fetchedAt, stale } = await data("https://api.dexscreener.com/" + part);
-  const pairs = (Array.isArray(payload) ? payload : payload.pairs ?? []).filter((pair) =>
-    pair.chainId === "solana" && solanaAddress.test(pair.pairAddress ?? "")
-    && (!address || pair.pairAddress === address)
-    && (!mint || [pair.baseToken?.address, pair.quoteToken?.address].includes(mint)));
-  pairs.sort((a, b) => (marketNumber(b.liquidity?.usd) ?? -1) - (marketNumber(a.liquidity?.usd) ?? -1));
-  const pair = pairs[0];
-  if (!pair) throw new Error("No matching Solana pool at DEX Screener");
-  return { fetchedAt, stale, source: "DEX Screener", pool: {
+  const items = Array.isArray(payload) ? payload : payload?.pairs;
+  const pools = (Array.isArray(items) ? items : []).filter(pair => pair?.chainId === "solana").map(pair => ({
     attributes: {
       address: pair.pairAddress, name: [pair.baseToken?.symbol, pair.quoteToken?.symbol].join(" / "),
+      // DEX Screener priceUsd belongs to the base token, never the quote token.
       base_token_price_usd: pair.priceUsd, reserve_in_usd: pair.liquidity?.usd,
       volume_usd: pair.volume, price_change_percentage: pair.priceChange,
       fdv_usd: pair.fdv, market_cap_usd: pair.marketCap,
@@ -147,7 +142,10 @@ async function dexPool(address, mint, alternate=false) {
       base_token: { data: { id: "solana_" + pair.baseToken?.address } },
       quote_token: { data: { id: "solana_" + pair.quoteToken?.address } },
     },
-  } };
+  }));
+  const pool = selectProjectPool(pools, {mint, pool:address}, requireUsd);
+  if (!pool) throw new Error("No matching Solana pool at DEX Screener");
+  return { fetchedAt, stale, source: "DEX Screener", pool };
 }
 
 // Exact-pool fallback for the two project cards only. Never feed this to subscriptions.
@@ -166,30 +164,26 @@ async function batchPool(token) {
 async function displayedPool(address, token, requireFresh=false) {
   const checked=result=>{
     if(!requireFresh)return result;
-    const pool=result?.pool,a=pool?.attributes,side=tokenSide(pool??{},token?.mint);
-    if(!side||!solanaAddress.test(a?.address??"")||token?.pool&&token.pool!==a.address||
+    if(!validProjectPool(result?.pool,token)||
        result.stale||!Number.isSafeInteger(result.fetchedAt)||Date.now()-result.fetchedAt>300000||
-       result.fetchedAt>Date.now()+30000||!(marketNumber(a[side+"_token_price_usd"])>0)||
-       !(marketNumber(a.reserve_in_usd)>0))throw Error("No fresh verified USD pool");
+       result.fetchedAt>Date.now()+30000)throw Error("No fresh verified USD pool");
     return result;
   };
   try {
-    return checked(await (token ? projectPool(token) : solanaPool(address)));
+    return checked(await (token ? projectPool(token,requireFresh) : solanaPool(address)));
   } catch (primary) {
-    try { return checked(await dexPool(address ?? token?.pool, token?.mint)); }
+    try { return checked(await dexPool(address ?? token?.pool, token?.mint, false, requireFresh)); }
     catch(error){
       if(!token?.mint) throw error;
       console.warn("market_primary_sources_unavailable");
-      try { return checked(await dexPool(token.pool,token.mint,true)); }
+      try { return checked(await dexPool(token.pool,token.mint,true,requireFresh)); }
       catch(last){
         if(!token.mint) throw last;
         const path=token.pool?"/pools/"+token.pool:"/tokens/"+token.mint+"/pools";
         try {
           const snap=await data("https://api.coingecko.com/api/v3/onchain/networks/solana"+path);
-          const pools=[snap.payload.data].flat().filter(p=>solanaAddress.test(p?.attributes?.address??"")&&
-            (!token.pool||p.attributes.address===token.pool)&&tokenSide(p,token.mint));
-          pools.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
-          if(pools.length) return checked({...snap,pool:pools[0],source:"CoinGecko Onchain"});
+          const pool=selectProjectPool([snap.payload?.data].flat(),token,requireFresh);
+          if(pool) return checked({...snap,pool,source:"CoinGecko Onchain"});
         } catch { /* Report the public DEX source failure below. */ }
         if (primary?.status !== 429) {
           const batch=await batchPool(token).catch(()=>null);
@@ -221,22 +215,43 @@ async function coinbaseCard(ids) {
 function tokenSide(pool, mint) {
   if (!mint) return "base";
   for (const side of ["base", "quote"]) {
-    if (pool.relationships?.[side + "_token"]?.data?.id === "solana_" + mint) return side;
+    if (pool?.relationships?.[side + "_token"]?.data?.id === "solana_" + mint) return side;
   }
   return null;
 }
 
-async function projectPool(token) {
+function matchesProjectPool(pool,token){
+  const address=pool?.attributes?.address;
+  return typeof address==="string"&&solanaAddress.test(address)&&(!token?.pool||token.pool===address)&&Boolean(tokenSide(pool,token?.mint));
+}
+
+function validProjectPool(pool,token){
+  if(!matchesProjectPool(pool,token))return false;
+  const side=tokenSide(pool,token?.mint),a=pool.attributes;
+  return marketNumber(a[side+"_token_price_usd"])>0&&marketNumber(a.reserve_in_usd)>0;
+}
+
+// Rank only eligible prices first, not merely the largest reserve. Interactive
+// cards may still display partial pool facts when no priced candidate exists;
+// scheduled refresh must never persist that partial card as a verified quote.
+function selectProjectPool(pools,token,requireUsd){
+  const matches=(Array.isArray(pools)?pools:[]).filter(pool=>matchesProjectPool(pool,token));
+  const priced=token?.mint||requireUsd?matches.filter(pool=>validProjectPool(pool,token)):[];
+  const eligible=priced.length||requireUsd?priced:matches;
+  eligible.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
+  return eligible[0]??null;
+}
+
+async function projectPool(token,requireUsd=false) {
   if (token.pool) {
     const result = await solanaPool(token.pool);
-    if (!tokenSide(result.pool, token.mint)) throw new Error("Mint mismatch");
+    if (!matchesProjectPool(result.pool,token)) throw new Error("Mint mismatch");
     return result;
   }
   const { payload, fetchedAt, stale } = await data(gecko + "/tokens/" + token.mint + "/pools");
-  const pools = (payload.data ?? []).filter((pool) => tokenSide(pool, token.mint) && solanaAddress.test(pool.attributes?.address ?? ""));
-  pools.sort((a, b) => (marketNumber(b.attributes.reserve_in_usd) ?? -1) - (marketNumber(a.attributes.reserve_in_usd) ?? -1));
-  if (!pools.length) throw new Error("No matching pools");
-  return { pool: pools[0], fetchedAt, stale };
+  const pool=selectProjectPool(payload?.data,token,requireUsd);
+  if (!pool) throw new Error("No matching pools");
+  return { pool, fetchedAt, stale };
 }
 
 export function poolCard({ pool, fetchedAt, stale, source = "GeckoTerminal" }, token) {
