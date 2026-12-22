@@ -3,6 +3,7 @@ import {chatCompletion,chatProbe,modelText} from "./chat-provider.js";
 import {bounded} from "./deadline.js";
 
 const title="RobotCYB · Agent Network v1";
+const feedbackTitle="RobotCYB · Agent Network feedback v1";
 const names={[MAIN]:"ROBOTCYB",[SCOUT]:"SCOUT",[BOB]:"BOB"};
 const roles={[MAIN]:"координатор, сформулируй итог и следующий шаг",
   [SCOUT]:"исследователь, предложи проверяемый факт или метод проверки; не выдумывай исследования",
@@ -117,9 +118,17 @@ export async function networkCommand(m,env,mainApi,room,now=Date.now()){
   if(!networkEnabled(env)||!safeMessage(m,room,now)||!await verifyAgentRoom(mainApi,room))return true;
   const db=env.AGENT_ROOM_DB,op=cmd[1]?.trim()??"";
   const say=async text=>{if(await verifyAgentRoom(mainApi,room))await mainApi("sendMessage",{chat_id:room.chat,text,reply_parameters:{message_id:m.message_id},link_preview_options:{is_disabled:true}})};
+  // Claim a static notice before sending it. No user text or identity is
+  // retained; the same reserved message key also prevents a later start
+  // when Telegram retries the original command.
+  const feedback=async text=>{
+    const claim=await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,?,'note',?,'{}','saved',?)")
+      .bind("agent-network:"+room.chat+":"+m.message_id,room.chat,-1000000000000-m.message_id,feedbackTitle,now).run();
+    if(claim.meta?.changes===1)await say(text);
+  };
   if(!op||op==="status"){const row=await read(db,room);await say(row?status(JSON.parse(row.content)):"Agent Network · /network test — проверка ИИ. /network tools — проверка вычислений без ИИ. /network council вопрос — Совет (создатель). /network status — состояние.");return true}
   if(op==="stop"){
-    if(m.from.id!==room.owner)return true;
+    if(m.from.id!==room.owner){await feedback("Agent Network · Остановить совет может только создатель закрытой группы.");return true;}
     const row=await read(db,room);if(!row)return true;
     const job=JSON.parse(row.content);
     if(job.finished)return true;
@@ -130,7 +139,8 @@ export async function networkCommand(m,env,mainApi,room,now=Date.now()){
     return true;
   }
   const q=/^council\s+(.{5,350})$/iu.exec(op)?.[1];
-  if(op!=="test"&&op!=="tools"&&(!q||/[@/]|https?:|\p{Cf}/iu.test(q)||m.from.id!==room.owner))return true;
+  if(op!=="test"&&op!=="tools"&&(!q||/[@/]|https?:|\p{Cf}/iu.test(q)))return true;
+  if(q&&m.from.id!==room.owner){await feedback("Agent Network · Запустить совет может только создатель закрытой группы. Участникам доступны /network test, /network tools и /network status.");return true;}
   const id="agent-network:"+room.chat+":"+m.message_id;
   const tools=op==="tools";
   const tasks=op==="test"||tools?probes.map((args,index)=>({...route(...args),...(tools?{input:structures[index]}:{})})):[
@@ -143,6 +153,7 @@ export async function networkCommand(m,env,mainApi,room,now=Date.now()){
     WHERE NOT EXISTS(SELECT 1 FROM everyday_items WHERE ${scope} AND (created_at>? OR json_extract(content,'$.finished') IS NULL))`)
     .bind(id,room.chat,-1000000000000-m.message_id,title,JSON.stringify(job),now,room.chat,title,now-900000).run();
   if(inserted.meta?.changes===1)await say("Agent Network · "+tasks.length+" задач поставлено в очередь. Ответы придут от соответствующих агентов; состояние — /network status.");
+  else await feedback("Agent Network · Новый раунд пока недоступен: дождись завершения текущего раунда и 15 минут от его запуска. Состояние — /network status.");
   return true;
 }
 
@@ -285,5 +296,7 @@ export async function networkStatus(env,room){
 export async function maintainNetwork(db,room,now){
   await db.prepare("DELETE FROM everyday_items WHERE "+scope+" AND created_at<? AND json_extract(content,'$.finished') IS NOT NULL")
     .bind(room.chat,title,now-7*86400000).run();
+  await db.prepare("DELETE FROM everyday_items WHERE "+scope+" AND created_at<?")
+    .bind(room.chat,feedbackTitle,now-7*86400000).run();
 }
 

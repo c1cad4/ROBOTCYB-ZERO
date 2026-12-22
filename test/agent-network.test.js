@@ -66,8 +66,11 @@ test("six directed internal routes send once from verified recipient identities 
   assert.equal(diagnostics.first.pass,6);assert.equal(diagnostics.final.pass,6);
   assert.deepEqual(summary,{mode:"test",confirmed:6,total:6,finished:true,report:"confirmed",controls:{passed:6,assessed:6},firstControls:{passed:6,assessed:6},retries:0,rejected:0});
   assert.ok(f.row().tasks.every(t=>t.attempts===1&&t.receipt>0&&!t.question&&!t.answer));
-  await f.tick(time+600000);await f.run(message("/network test",{message_id:8}),time+600000);
-  assert.equal(f.posts.length,8);
+  await f.tick(time+600000);await f.run(message("/network test",{message_id:8,date:(time+600000)/1000}),time+600000);
+  assert.equal(f.posts.length,9);
+  assert.match(f.posts[8].b.text,/15 минут/);
+  await f.run(message("/network test",{message_id:8,date:(time+600000)/1000}),time+600000);
+  assert.equal(f.posts.length,9);
 });
 test("closed group routing; disabled, forwarded, stale, unauthorized, public or transferred room fails closed",async t=>{
   const f=fixture(t);
@@ -83,9 +86,31 @@ test("closed group routing; disabled, forwarded, stale, unauthorized, public or 
   await sharedChat({message:cmd},f.env,f.apis[MAIN],[],time);
   assert.equal(f.posts.length,1);
 });
+test("nonowner council and stop receive one private-room explanation without starting or changing a job",async t=>{
+  const f=fixture(t),q=message("/network council Как проверить качество ответа?");
+  await Promise.all([f.run(q),f.run(q)]);
+  f.restart();await f.run(q);
+  assert.equal(f.posts.length,1);
+  assert.match(f.posts[0].b.text,/создатель/iu);
+  assert.equal(f.posts[0].b.reply_parameters.message_id,q.message_id);
+  assert.ok(!f.posts[0].b.text.includes("качество"));
+  assert.equal(await networkStatus(f.env,cfg),null);
+  await f.run(message("/network test",{message_id:8}));
+  const job=await networkStatus(f.env,cfg);
+  const stop=message("/network stop",{message_id:9});
+  await Promise.all([f.run(stop),f.run(stop)]);
+  assert.equal(f.posts.length,3);
+  assert.match(f.posts[2].b.text,/создатель/iu);
+  assert.deepEqual(await networkStatus(f.env,cfg),job);
+  await f.run(message(q.text,{message_id:10,from:human(99)}));
+  await f.run(message(q.text,{message_id:11,forward_origin:{}}));
+  await f.run(message("/network council https://fake.invalid",{message_id:12}));
+  assert.equal(f.posts.length,3);
+  await maintainNetwork(f.db,cfg,time+8*86400000);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items WHERE title!='RobotCYB · Agent Network v1'").get().n,0);
+});
 test("owner council carries verified preceding result, suppresses unsupported links and commands; private payload removed",async t=>{
   const f=fixture(t),q="/network council Как проверить качество ответа?";
-  await f.run(message(q));assert.equal(f.posts.length,0);
   await f.run(message(q,{from:human(11)}));
   const seen=[];
   for(let i=0;i<4;i++)await f.tick(time+i*60000,async(task,job)=>{
