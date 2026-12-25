@@ -33,7 +33,10 @@ Destination checks parse hosts locally. They never open user-supplied links.
 ## Additional acceptance safeguards
 The observer rejects forum rooms and rooms with visible history before polling.
 Safety warnings and independent credential requests in the same message are
-evaluated separately. A join burst is retained as a raid signal even if it
+evaluated separately, even within a single sentence. Negation is scoped to the
+individual request or directly coordinated warning, not the whole sentence.
+The Russian/English lexical detector flags review signals; it is not a
+complete multilingual phishing classifier and must not trigger sanctions. A join burst is retained as a raid signal even if it
 includes an unknown bot. The policy tests are simulated labelled cases, not a
 measured production spam-detection rate. Keep observe mode until a separate live
 challenge and false-positive audit has passed.

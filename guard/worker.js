@@ -33,6 +33,27 @@ function suspiciousDestination(text,entities){
   // Also catch explicit links when Telegram has not supplied URL entities.
   return (text.match(/https?:\/\/[^\s<>"']+/giu)??[]).some(deceptiveUserInfo);
 }
+// A safety warning must not exempt a second, independent request in the
+// same sentence. Associate each secret with the nearest request verb and
+// apply negation only to that verb (or a directly coordinated warning).
+function credentialRequest(text){
+  const verbs=/(?<![\p{L}\p{N}_])(?:введи(?:те)?|вводи(?:те)?|отправь(?:те)?|отправляй(?:те)?|пришли(?:те)?|присылай(?:те)?|сообщи(?:те)?|сообщай(?:те)?|укажи(?:те)?|передай(?:те)?|передавай(?:те)?|send|enter|share)(?![\p{L}\p{N}_])/giu;
+  const secret=/(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
+  const negation=/(?<![\p{L}\p{N}_])(?:не|never|do not|don['’]t)(?:\s+ever)?\s*$/iu;
+  for(const clause of text.split(/[.!?;\n]+/u)){
+    const requests=[...clause.matchAll(verbs)];
+    let previousEnd=0,previousNegated=false;
+    for(const [i,verb] of requests.entries()){
+      const start=verb.index,end=start+verb[0].length;
+      const prefix=clause.slice(previousEnd,start);
+      const negated=negation.test(prefix)||(previousNegated&&/^\s*(?:и|или|and|or)\s*$/iu.test(prefix));
+      const target=clause.slice(end,Math.min(end+55,requests[i+1]?.index??clause.length));
+      if(!negated&&secret.test(target))return true;
+      previousEnd=end;previousNegated=negated;
+    }
+  }
+  return false;
+}
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
   if(m.from.is_bot&&!trusted)return "unknown-agent";
@@ -43,10 +64,7 @@ export function policy(m,{count,locked,trusted,verified}){
   if(m.from.is_bot)return count>12?"agent-loop":"trusted-agent";
   if(count>7)return "flood";
   const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
-  const warnings=/(?:не|никогда не)\s+(?:вводите|вводи|присылай|отправляй|отправьте|передавай)|\b(?:never|do not|don't)\s+(?:send|enter|share)\b/iu;
-  const request=/(?:введи|отправь|пришли|сообщи|укажи|send|enter|share).{0,55}(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
-  if(s.split(/[.!?;\n]+/u).some(clause=>request.test(clause)&&!warnings.test(clause)))return "phishing-review";
-  if(link&&request.test(s)&&!warnings.test(s))return "phishing-review";
+  if(credentialRequest(s))return "phishing-review";
   if(link&&/(?:получи(?:те)? приз|удвоим вклад|гарантированн.{0,5} прибыль|claim your airdrop|verify your wallet)/iu.test(s))return "scam-review";
   if(link&&locked&&!verified)return "link-review";
   return "ok";
