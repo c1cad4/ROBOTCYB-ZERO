@@ -469,3 +469,139 @@ test("hub stays usable if the isolated market cache hangs or returns malformed d
  f.env.MARKET_DB={prepare:()=>({bind:()=>({all:async()=>({results:[{mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",payload:"{"}]})})})};
  assert.match((await f.sendMessage(11,"/menu"))[0].body.text,/ROBOTCYB.*—/);
 });
+
+function missionFixture(t) {
+  const f = fixture(t);
+  f.env.MISSION_SANDBOX = "on";
+  const from = id => ({ id, language_code: "ru", is_bot: false });
+  const send = (id, text, extras = {}) => f.sendMessage(id, text, { from: from(id), ...extras });
+  const press = async (id, data, chatId = id) => {
+    const calls = [];
+    await handleUpdate({ callback_query: {
+      id: "demo", from: from(id), data,
+      message: { message_id: 100, chat: { id: chatId, type: "private" } },
+    } }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+    assert.equal(calls[0]?.method, "answerCallbackQuery");
+    assert.ok(calls.slice(1).every(call => call.method === "editMessageText" && call.body.chat_id === id));
+    return calls[1]?.body;
+  };
+  const read = id => personalityStore(f.env.DB).read(id);
+  const count = () => f.sqlite.prepare("SELECT count(*) AS n FROM everyday_items").get().n;
+  return { ...f, send, press, read, count };
+}
+
+test("private feed mission handles clicks, replay and evidence without contacting a peer or a model", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no external request"));
+  const inference = t.mock.fn(async () => assert.fail("no model"));
+  f.env.AI = { run: inference };
+  const [first] = await f.send(11, "/mission");
+  assert.equal(first.method, "sendMessage");
+  assert.equal(first.body.protect_content, true);
+  assert.match(first.body.text, /Симуляция/);
+  const [finish, step] = first.body.reply_markup.inline_keyboard[0];
+  const intro = await f.press(11, "mission:intro");
+  assert.match(intro.text, /Черновик.*Не отправлен/);
+  assert.match(intro.text, /CicadaFarm/);
+  assert.equal(f.count(), 0);
+  const a = await f.press(11, step.callback_data);
+  assert.match(a.text, /оплата не подтверждена/);
+  assert.match(a.text, /Остаток -50 ₽/);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  await f.press(11, step.callback_data);
+  await f.press(11, finish.callback_data);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  const b = await f.press(11, a.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match(b.text, /Остаток 1\s400 ₽.*до цели 0 ₽/);
+  assert.match(b.text, /повторный заказ/);
+  const proof = await f.press(11, "mission:proof");
+  assert.match(proof.text, /12 \+ 10 \+ 11 \+ 0 \+ 11 \+ 14 \+ 12 = 70/);
+  assert.equal((await f.send(11, "/mission run"))[0].body.text, b.text);
+  assert.equal(f.count(), 1);
+  assert.equal(external.mock.callCount(), 0);
+  assert.equal(inference.mock.callCount(), 0);
+});
+
+test("two private pilots keep separate progress across concurrent callbacks, export and erasure", async t => {
+  const f = missionFixture(t);
+  const prefs = personalityStore(f.env.DB);
+  await prefs.set(11, "language", "en", f.time);
+  await Promise.all([f.press(11, "mission:step:0"), f.press(11, "mission:step:0")]);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  assert.equal((await f.read(11)).language, "en");
+  assert.equal(await f.press(12, "mission:run:1", 11), undefined);
+  assert.equal((await f.read(12)).feedDemo, undefined);
+  const report = await f.send(12, "Заработай на следующий мешок корма!");
+  assert.match(report[0].body.text, /Цель достигнута в симуляции/);
+  assert.equal((await f.read(12)).feedDemo.steps, 3);
+  const file = await (await f.send(11, "/export_data")).at(-1).body.document.text();
+  assert.match(file, /feed-demo-v1/);
+  assert.doesNotMatch(file, /demo-meadow|demo-north|demo-south/);
+  const token = (await f.send(11, "/delete_data")).at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(11, token);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  await f.press(11, "mission:step:1");
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  assert.equal((await f.read(12)).feedDemo.steps, 3);
+});
+
+test("sandbox is opt-in, direct, pilot-only, respects paused memory and rejects corrupt progress", async t => {
+  const f = missionFixture(t);
+  for (const extras of [{ forward_date: 1 }, { forward_origin: {} }, { sender_chat: {} },
+    { via_bot: {} }, { reply_to_message: {} }, { from: { id: 11, is_bot: true } }]) {
+    assert.deepEqual(await f.send(11, "/mission run", extras), []);
+  }
+  assert.deepEqual(await f.send(333, "/mission run"), []);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.doesNotMatch(JSON.stringify(await f.send(333, "/mission run")), /demo-meadow|feed-demo-v1/);
+  assert.equal((await f.read(333)).feedDemo, undefined);
+  delete f.env.MISSION_SANDBOX;
+  assert.doesNotMatch(JSON.stringify(await f.send(11, "/mission run")), /demo-meadow|feed-demo-v1/);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  f.env.MISSION_SANDBOX = "on";
+  const prefs = personalityStore(f.env.DB);
+  await prefs.set(11, "memoryPaused", true, f.time);
+  assert.match((await f.send(11, "/mission run"))[0].body.text, /на паузе/);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  await prefs.patch(11, { memoryPaused: false, feedDemo: { exercise: "unknown", steps: 2 } }, f.time);
+  assert.match((await f.send(11, "/mission run"))[0].body.text, /Версия упражнения/);
+  assert.equal((await f.read(11)).feedDemo.exercise, "unknown");
+});
+
+test("mission webhook replays after an unknown send outcome never repeat the initiating reply", async t => {
+  const f = missionFixture(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (calls.length === 1) throw Error("unknown transport outcome");
+    return Response.json({ ok: true, result: { message_id: 56 } });
+  });
+  const post = (message, secret = f.env.TELEGRAM_WEBHOOK_SECRET) => worker.fetch(
+    new Request("https://example.invalid/telegram", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify({ message }),
+    }), f.env);
+  const from = { id: 11, is_bot: false };
+  const launch = f.message(11, "/mission run", { from });
+  assert.equal((await post(launch, "wrong")).status, 403);
+  assert.equal(f.count(), 0);
+  assert.equal((await post(launch)).status, 503);
+  assert.equal((await post(launch)).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal((await f.read(11)).feedDemo.steps, 3);
+  assert.equal((await post(f.message(11, "/mission", { from }))).status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.text, calls[0].body.text);
+  assert.ok(calls.every(row => row.url.endsWith("/sendMessage") && row.body.chat_id === 11));
+});
+
+test("parallel command deliveries claim a single mission and a single reply", async t => {
+  const f = missionFixture(t);
+  const message = f.message(11, "/mission run", { from: { id: 11, is_bot: false } });
+  const calls = [];
+  const launch = () => handleUpdate({ message }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+  await Promise.all([launch(), launch(), launch()]);
+  assert.deepEqual(calls.map(call => call.method), ["sendMessage"]);
+  assert.equal(f.count(), 1);
+  assert.equal((await f.read(11)).feedDemo.trigger, message.message_id);
+});

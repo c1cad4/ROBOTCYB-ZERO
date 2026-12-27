@@ -18,6 +18,14 @@ USD для ROBOTCYB и CICADAFARM из известных пулов не ста
 text until deleted. Deleting a case does not erase Telegram history or backups.
 Check the scope of export and erasure for each enabled feature before rollout.
 
+## Миссия «Заработай на корм»
+
+Запустите `node scripts/feed-mission.mjs` для [локальной проверки](docs/feed-mission.md).
+В тестовом каталоге RobotCYB выбирает заказчика, сверяет недельный сбор яиц,
+считает расходы и показывает черновик предложения. Кошелёк ведёт только
+условный баланс. Реальных платежей и внешних рассылок нет. Режим Telegram
+выключен по умолчанию.
+
 ## Release candidate
 
 Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
