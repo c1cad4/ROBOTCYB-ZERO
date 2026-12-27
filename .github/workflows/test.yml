@@ -1,0 +1,44 @@
+name: ROBOTCYB ZERO tests
+on:
+  push:
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight, "pilot/audit-*"]
+  pull_request:
+    branches: [main, pilot/cron-acceptance, pilot/guard-integration]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      # checkout@v4 interprets a SHA-256 object ID as a ref name.
+      # The branch may advance before checkout. Pin and verify the event
+      # commit before executing any code from the repository.
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          case "${EXPECTED_SHA:-}" in
+            ''|*[!0-9a-f]*) echo "Invalid event SHA" >&2; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40|64) ;;
+            *) echo "Invalid event SHA length" >&2; exit 1 ;;
+          esac
+          if [ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]; then
+            if ! git cat-file -e "$EXPECTED_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
+            fi
+            test "$(git cat-file -t "$EXPECTED_SHA")" = commit
+            git checkout --detach "$EXPECTED_SHA"
+          fi
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm test
