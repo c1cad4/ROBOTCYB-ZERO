@@ -432,3 +432,40 @@ test("receipt sparse results from all providers stay read-only",async t=>{
   assert.equal(calls.length,3);assert.match(reply.text,/Итог не подтверждён/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
+
+test("private hub uses one isolated quote read, hides games and rejects stale or inconsistent rows",async t=>{
+ const f=fixture(t),prices=new DatabaseSync(":memory:");t.after(()=>prices.close());
+ prices.exec(readFileSync(new URL("../pilot/market.sql",import.meta.url),"utf8"));
+ const a={mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",price:0.0000123,reserve:100,fetchedAt:f.time,source:"GeckoTerminal"};
+ const b={...a,mint:"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump",address:"4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii",price:0.0025};
+ const put=(row,stamp=row.fetchedAt)=>prices.prepare("INSERT OR REPLACE INTO project_quotes VALUES(?,?,?)").run(row.mint,stamp,JSON.stringify(row));
+ put(a);put(b);
+ let reads=0;
+ f.env.ORACLE_URL="https://example.invalid/oracle";
+ f.env.MARKET_DB={prepare(sql){reads++;const s=prices.prepare(sql);return {bind:(...args)=>({all:async()=>({results:s.all(...args)})})}}};
+ t.mock.method(globalThis,"fetch",async()=>assert.fail("no external request"));
+ const home=(await f.sendMessage(11,"/menu"))[0].body;
+ assert.match(home.text,/ROBOTCYB.*0\.0000123/);assert.match(home.text,/CICADAFARM.*0\.0025/);
+ assert.equal(reads,1);assert.doesNotMatch(JSON.stringify(home.reply_markup),/web_app|eye:|terminal/i);
+ put(a,f.time+1);
+ const second=(await f.click(12,"home")).at(-1).body;
+ assert.equal(second.chat_id,12);assert.doesNotMatch(second.text,/0\.0000123/);assert.match(second.text,/0\.0025/);
+ put({...b,address:a.address});
+ assert.doesNotMatch((await f.sendMessage(11,"/help"))[0].body.text,/0\.0025/);
+ put(a);put(b);
+ assert.doesNotMatch((await f.sendMessage(11,"/menu",{},f.time+300001))[0].body.text,/0\.0000123|0\.0025/);
+ f.env.MARKET_DB={prepare(){throw Error("offline")}};
+ assert.match((await f.sendMessage(11,"/menu"))[0].body.text,/ROBOTCYB.*—/);
+ f.env.MARKET_DB=f.env.DB;
+ assert.doesNotMatch((await f.sendMessage(11,"/menu"))[0].body.text,/CICADAFARM/);
+});
+
+test("hub stays usable if the isolated market cache hangs or returns malformed data",async t=>{
+ const f=fixture(t);
+ f.env.MARKET_DB={prepare:()=>({bind:()=>({all:()=>new Promise(()=>{})})})};
+ const body=(await f.sendMessage(11,"/menu"))[0].body;
+ assert.match(body.text,/CICADAFARM.*—/);
+ assert.ok(body.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==="mode:tasks"));
+ f.env.MARKET_DB={prepare:()=>({bind:()=>({all:async()=>({results:[{mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",payload:"{"}]})})})};
+ assert.match((await f.sendMessage(11,"/menu"))[0].body.text,/ROBOTCYB.*—/);
+});

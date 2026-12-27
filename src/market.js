@@ -1,3 +1,4 @@
+import { bounded } from "./deadline.js";
 import samples from "./market-sample.js";
 import { knownReservePool, reserveCards, reserveText } from "./solana-reserves.js";
 const tokens = {
@@ -478,4 +479,35 @@ export async function projectQuoteStatus(db,now=Date.now()){
       return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age,...health};
     }catch{return {name:token.name,state:"unavailable"}}
   }));
+}
+
+// A single bounded cache read per menu. Never fan out to market providers
+// from interactive navigation. Treat each stored snapshot independently.
+export async function hubQuotes(db,now,language){
+  const pair=Object.values(tokens);
+  let rows=[];
+  try{
+    const result=await bounded(db.prepare("SELECT mint,fetched_at,payload FROM project_quotes WHERE mint IN (?,?)")
+      .bind(...pair.map(t=>t.mint)).all(),700);
+    if(Array.isArray(result?.results))rows=result.results;
+  }catch{ /* A missing cache must not take down private navigation. */ }
+  const lines=pair.map(token=>{
+    const name=token.name.toUpperCase();
+    try{
+      const data=rows.find(r=>r?.mint===token.mint);
+      if(data){
+        const row=JSON.parse(data.payload);
+        if(row?.mint===token.mint&&knownReservePool(token.mint,row.address)&&
+           (!token.pool||token.pool===row.address)&&Number.isSafeInteger(row.fetchedAt)&&
+           row.fetchedAt===data.fetched_at&&row.fetchedAt<=now&&now-row.fetchedAt<=300000&&
+           Number.isFinite(row.price)&&row.price>0&&Number.isFinite(row.reserve)&&row.reserve>0&&
+           ["GeckoTerminal","DEX Screener","CoinGecko Onchain"].includes(row.source)){
+          return name+"  $"+Number(row.price.toPrecision(8))+" · "+new Date(row.fetchedAt).toISOString().slice(11,16)+" UTC";
+        }
+      }
+    }catch{ /* Ignore corrupted payloads independently. */ }
+    return name+"  —";
+  });
+  const title={ru:"Цены в USD за последние 5 минут",en:"USD prices from the last 5 minutes",zh:"最近 5 分钟的美元价格"};
+  return [title[language]??title.en,...lines].join("\n");
 }

@@ -608,7 +608,14 @@ test("live regression: latency metric, deduplicated sending, greeting after unre
 
 test("inactive candidate readiness is read-only and requires correct membership, routes and reactions",async t=>{
  const f=setup(t),{default:worker}=await import("../src/worker.js");
- const env={...f.env,AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
+ const primary=new DatabaseSync(":memory:");t.after(()=>primary.close());
+ for(const file of ["0001_cases","0002_deletion_requests","0003_dialogs","0004_everyday","0005_media_jobs","0006_reminder_settings","0007_subscriptions"])
+   primary.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ const DB={prepare(sql){
+   assert.match(sql,/^SELECT .* LIMIT 0$/);
+   const stmt=primary.prepare(sql);return {first:()=>stmt.get()};
+ }};
+ const env={...f.env,DB,AI:{run:()=>assert.fail("no inference in readiness")},AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
    TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on",AGENT_ROOM_NETWORK:"on"};
  let bobHook="",badMember=false;const calls=[];
  t.mock.method(globalThis,"fetch",async(address,options)=>{
@@ -632,6 +639,13 @@ test("inactive candidate readiness is read-only and requires correct membership,
  assert.equal((await run(env,"bad-key")).status,404);
  assert.equal((await run(env,"fixture-private-key","https://robotcyb-zero-staging.dmitry-suh.workers.dev")).status,404);
  assert.equal((await run({...env,AGENT_ROOM_REACTIONS:"off"})).status,503);
+ assert.equal((await run({...env,AI:null})).status,503);
+ assert.equal((await run({...env,MARKET_DB:DB})).status,503);
+ for(const table of ["dialogs","media_jobs","external_subscriptions","reminder_settings"]){
+   primary.exec("SAVEPOINT partial; DROP TABLE "+table);
+   assert.equal((await run()).status,503,table);
+   primary.exec("ROLLBACK TO partial; RELEASE partial");
+ }
  assert.equal(calls.length,0);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on"})).status,503);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:env.AGENT_ROOM_DB})).status,503);

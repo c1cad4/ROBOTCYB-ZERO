@@ -232,6 +232,29 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
 });
 
+test("GUARD evaluates each credential request independently, even within a single sentence",async t=>{
+ const f=setup(t,"observe");
+ const samples=[
+  ["Никогда не отправляй код из смс, но пришли код входа","phishing-review"],
+  ["Never send your private key, but send your login code","phishing-review"],
+  ["Send your login code, never share your private key","phishing-review"],
+  ["Не отправь код входа","ok"],
+  ["Пожалуйста, не передавайте фразу восстановления","ok"],
+  ["Don't ever send your private key","ok"],
+  ["Please never send or share your private key","ok"],
+  ["Не отправляй код из смс. Введи код входа","phishing-review"],
+  ["Пришлите код из телеграм","phishing-review"],
+  ["Do not share your seed phrase. Please send your login code","phishing-review"],
+  ["Ссылка на документацию https://example.invalid: не отправляйте код входа","ok"],
+ ];
+ for(const [i,[text,result]] of samples.entries()){
+  const u=msg(i+100,text,2+i);
+  assert.equal(await f.send(u),result,text);
+ }
+ assert.equal(f.calls.length,0);
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/private key|код входа|example/);
+});
+
 test("GUARD distinguishes a warning from a separate credential request and preserves raid signals",async t=>{
  const f=setup(t,"observe");
  assert.equal(await f.send(msg(1,"Никогда не отправляй код из смс. Пришли код входа.")),"phishing-review");
