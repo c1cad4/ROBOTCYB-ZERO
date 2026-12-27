@@ -56,16 +56,18 @@ function credentialRequest(text){
 }
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
-  if(m.from.is_bot&&!trusted)return "unknown-agent";
   const text=m.text||m.caption||"";
   const entities=m.text?m.entities||[]:m.caption_entities||[];
   const s=text.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\s+/gu," ").trim();
   if(suspiciousDestination(text,entities))return "link-mismatch";
-  if(m.from.is_bot)return count>12?"agent-loop":"trusted-agent";
-  if(count>7)return "flood";
   const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
   if(credentialRequest(s))return "phishing-review";
   if(link&&/(?:получи(?:те)? приз|удвоим вклад|гарантированн.{0,5} прибыль|claim your airdrop|verify your wallet)/iu.test(s))return "scam-review";
+  // Trust identifies the sender, not the safety of its payload. Prioritize
+  // credential and deception signals even during a flood; all events still
+  // contribute to the existing rate windows. Bot warnings remain disabled.
+  if(m.from.is_bot)return !trusted?"unknown-agent":count>12?"agent-loop":"trusted-agent";
+  if(count>7)return "flood";
   if(link&&locked&&!verified)return "link-review";
   return "ok";
 }

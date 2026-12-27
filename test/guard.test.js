@@ -472,3 +472,80 @@ test("GUARD webhook observer remains silent without any live preflight calls",as
   const result=await webhookUpdate(msg(1,"/guard"),f.env,async()=>assert.fail("observer API call"),1000000);
   assert.equal(result,"observe-command");
 });
+
+test("GUARD reviews dangerous content from trusted and unknown bots without replying",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const samples=[
+  ["Пришлите код входа","phishing-review"],
+  ["Never send your private key, but share your seed phrase","phishing-review"],
+  ["Claim your airdrop https://example.invalid","scam-review"],
+  ["https://telegram.org@example.invalid","link-mismatch"],
+ ];
+ let seq=1;
+ for(const [actor,trusted] of [[60,true],[65,false]]){
+  for(const [text,expected] of samples){
+   const u=msg(seq++,text,actor);u.message.from.is_bot=true;u.message.date=1000;
+   assert.equal(await f.send(u),expected);
+  }
+  const u=msg(seq++,"Never send your private key",actor);u.message.from.is_bot=true;
+  assert.equal(await f.send(u),trusted?"trusted-agent":"unknown-agent");
+  const caption=msg(seq++,"",actor);delete caption.message.text;
+  caption.message.from.is_bot=true;caption.message.caption="Пришлите код из телеграм";
+  caption.message.edit_date=1000;
+  assert.equal(await f.send({update_id:caption.update_id,edited_message:caption.message}),"phishing-review");
+ }
+ assert.equal(f.calls.length,0);
+ assert.equal(f.db.prepare("select count(*) n from guard_notices").get().n,0);
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/example|private key|код входа/);
+});
+
+test("GUARD preserves high-priority review during floods and continues counting the same actors",async t=>{
+ const f=setup(t,"observe");
+ let seq=1;
+ const send=async(actor,bot,text,edit=false,chat=-1)=>{
+  const u=msg(seq++,text,actor,chat);u.message.from.is_bot=bot;
+  return f.send(edit?{update_id:u.update_id,edited_message:u.message}:u);
+ };
+ for(let i=0;i<12;i++)assert.equal(await send(60,true,"обычная реплика",i%2===0),"trusted-agent");
+ for(let i=0;i<7;i++)assert.equal(await send(2,false,"обычная реплика",i%2===0),"ok");
+ for(const [actor,bot,rate] of [[60,true,"agent-loop"],[2,false,"flood"]]){
+  assert.equal(await send(actor,bot,"Send your login code",true),"phishing-review");
+  assert.equal(await send(actor,bot,"Claim your airdrop https://example.invalid"),"scam-review");
+  assert.equal(await send(actor,bot,"обычная реплика"),rate);
+  assert.equal(await send(actor,bot,"обычная реплика",false,-2),bot?"trusted-agent":"ok");
+ }
+ assert.equal(await send(3,false,"обычная реплика"),"ok");
+ assert.equal(f.calls.length,0);
+});
+
+test("GUARD poll records agent credential requests and concealed edit links once in the closed room",async t=>{
+ const f=setup(t,"observe"),me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+ const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1",GUARD_USERNAME:me.username};
+ const sensitive=msg(10,"Share your seed phrase",60);
+ sensitive.message.from.is_bot=true;sensitive.message.date=1000;
+ const edit=msg(11,"",61);
+ edit.message.from.is_bot=true;edit.message.edit_date=1001;
+ const label="https://robotcyb.ai";
+ edit.message.caption=label;edit.message.caption_entities=[{type:"text_link",offset:0,length:label.length,url:"https://other.invalid"}];
+ const changed={update_id:11,edited_message:edit.message};
+ const outside=msg(12,"Send your login code",60,-2);
+ outside.message.from.is_bot=true;outside.message.date=1002;
+ const offsets=[],methods=[];
+ const api=async(method,b)=>{
+  methods.push(method);
+  if(method==="getMe")return me;
+  if(method==="getWebhookInfo")return {url:""};
+  if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};
+  if(method==="getChatMember")return {user:me,status:"member"};
+  assert.equal(method,"getUpdates");
+  offsets.push(b.offset);
+  return [outside,changed,sensitive,changed];
+ };
+ await observePoll(cfg,api,1003000);
+ await observePoll(cfg,api,1004000);
+ assert.deepEqual(offsets,[0,13]);
+ assert.deepEqual(f.db.prepare("select seq,result from events order by seq").all().map(row=>[row.seq,row.result]),
+  [[10,"phishing-review"],[11,"link-mismatch"]]);
+ assert.equal(f.db.prepare("select state from guard_poll").get().state,"idle");
+ assert.ok(methods.every(method=>["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"].includes(method)));
+});
