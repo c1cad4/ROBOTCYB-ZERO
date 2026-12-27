@@ -35,6 +35,12 @@ The observer rejects forum rooms and rooms with visible history before polling.
 Safety warnings and independent credential requests in the same message are
 evaluated separately, even within a single sentence. Negation is scoped to the
 individual request or directly coordinated warning, not the whole sentence.
+All bot identities, including allowlisted agents, receive the same content
+checks for deceptive links, credential requests and suspicious promotions.
+These explicit security signals take precedence over identity and flood
+labels. Every message and edit still contributes to the rate window. Bot
+messages never trigger automatic warnings or replies, including in challenge
+mode. An allowlisted agent can be compromised or relay untrusted content.
 The Russian/English lexical detector flags review signals; it is not a
 complete multilingual phishing classifier and must not trigger sanctions. A join burst is retained as a raid signal even if it
 includes an unknown bot. The policy tests are simulated labelled cases, not a
