@@ -1,3 +1,4 @@
+import { missionUpdate } from "./missions/telegram.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
 import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
@@ -1197,6 +1198,8 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     if (query?.id) return api("answerCallbackQuery", { callback_query_id: query.id });
     return;
   }
+  if (env.MISSION_SANDBOX === "on" && pilotAllowlist(env).includes(String(user.id)) &&
+      await missionUpdate(update, env, api, now)) return;
   const store = caseStore(env.DB);
   const dialogs = dialogStore(env.DB);
   // Commands have no natural-language signal. Match /start and the saved menu choice.
