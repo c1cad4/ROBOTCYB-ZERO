@@ -46,9 +46,9 @@ function setup(t){
       default:assert.fail(method);
     }
   });
-  const post=(key="preview",host="abc12345-robotcyb-zero-staging",suffix="")=>check.fetch(
+  const post=(key="preview",host="abc12345-robotcyb-zero-staging",suffix="",body)=>check.fetch(
     new Request("https://"+host+".dmitry-suh.workers.dev/__room_check_once"+suffix,
-      {method:"POST",headers:{"X-Agent-Room-Preview":key}}),env);
+      {method:"POST",body,headers:{"X-Agent-Room-Preview":key}}),env);
   const status=()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items").get().content).status;
   return {post,env,group,sends,reactions,status,options};
 }
@@ -84,4 +84,12 @@ for(const policy of ["fail","change","deny"])test("closed preview never repeats 
   assert.equal((await f.post()).status,409);
   assert.equal(f.sends.length,policy==="deny"?3:1);
   assert.equal(f.status(),policy==="deny"?"partial":"unknown");
+});
+
+test("zero-byte POST streams are empty but a caller payload is rejected",async t=>{
+  const f=setup(t);
+  assert.equal((await f.post(undefined,undefined,undefined,"x")).status,404);
+  assert.equal(f.sends.length,0);
+  assert.equal((await f.post(undefined,undefined,undefined,"")).status,200);
+  assert.equal(f.sends.length,3);
 });

@@ -82,12 +82,24 @@ export default {
     if(url.pathname==="/telegram")return reply(403);
     if(url.pathname===ready)return assistant.fetch(request,env);
     if(url.pathname!=="/__room_check_once"||request.method!=="POST"||url.search||
-       url.protocol!=="https:"||request.body!==null||!env.AGENT_ROOM_PREVIEW_KEY||
+       url.protocol!=="https:"||!env.AGENT_ROOM_PREVIEW_KEY||
        request.headers.get("X-Agent-Room-Preview")!==env.AGENT_ROOM_PREVIEW_KEY||
        !/^[a-f0-9]{8}-robotcyb-zero-staging\.dmitry-suh\.workers\.dev$/.test(url.hostname)||
        !(Number(env.AGENT_ROOM_PREVIEW_UNTIL)>Date.now())||
        Number(env.AGENT_ROOM_PREVIEW_UNTIL)>Date.now()+1200000)return reply(404);
     try{
+      // Workers may supply a readable stream for an empty POST. Inspect
+      // bytes only after authentication and never buffer a caller payload.
+      if(request.body){
+        const reader=request.body.getReader();
+        try{
+          while(true){
+            const {done,value}=await reader.read();
+            if(done)break;
+            if(value.byteLength)return reply(404);
+          }
+        }finally{reader.releaseLock()}
+      }
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
       if(check.status!==204)return reply(check.status);
       return await run(env);
