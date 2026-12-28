@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import check from "../pilot/room-check/worker.js";
+
+function setup(t){
+  const sql=new DatabaseSync(":memory:");
+  t.after(()=>sql.close());
+  for(const file of ["migrations/0004_everyday.sql","pilot/agent-room/schema.sql"])
+    sql.exec(readFileSync(new URL("../"+file,import.meta.url),"utf8"));
+  const db={prepare(query){
+    const stmt=sql.prepare(query);
+    return {first:()=>stmt.get(),bind:(...args)=>({run:()=>({meta:stmt.run(...args)})})};
+  }};
+  const names=["robotcyb_bot","robotcyb_scout_bot","robotcyb_bob_bot"];
+  const bots=Object.fromEntries(names.map((n,i)=>[n,i+1]));
+  const group={id:-123,type:"group",title:"robotcyb agent"};
+  const user=id=>({is_bot:true,id,username:names[id-1]});
+  const env={DB:{prepare:()=>({first:()=>null})},AGENT_ROOM_DB:db,
+    AGENT_ROOM_CONFIG:JSON.stringify({chat:group.id,owner:11,people:[11,12],bots}),
+    AGENT_ROOM_NETWORK:"on",AGENT_ROOM_REACTIONS:"on",PILOT_USER_IDS:"11",TELEGRAM_WEBHOOK_SECRET:"fixture",
+    AGENT_ROOM_PREVIEW_KEY:"preview",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
+    TELEGRAM_BOT_TOKEN:"1:fake",SCOUT_BOT_TOKEN:"2:fake",BOB_PILOT_TOKEN:"3:fake",
+    AI:{run(){assert.fail("No inference allowed")}}};
+  const sends=[],reactions=[],options={};
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    const [,n,method]=/^https:\/\/api\.telegram\.org\/bot([123]):fake\/(\w+)$/.exec(url);
+    const id=Number(n),body=JSON.parse(opts.body);
+    if(body.chat_id!=null)assert.equal(body.chat_id,group.id);
+    const ok=result=>Response.json({ok:true,result});
+    switch(method){
+      case "getMe":return ok(user(id));
+      case "getChatMember":return ok({user:user(id),status:"member"});
+      case "getWebhookInfo":return ok({url:id===1?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":""});
+      case "getChat":return ok(group);
+      case "getChatAdministrators":return ok([{status:"creator",user:{id:11,is_bot:false}}]);
+      case "sendMessage":
+        sends.push({id,...body});
+        if(options.fail)throw Error("lost receipt");
+        if(options.change)group.username="opened";
+        return ok({chat:group,from:user(id),message_id:100+id});
+      case "setMessageReaction":
+        reactions.push([id,body.message_id,body.reaction[0].emoji]);
+        return ok(!options.deny);
+      default:assert.fail(method);
+    }
+  });
+  const post=(key="preview",host="abc12345-robotcyb-zero-staging",suffix="")=>check.fetch(
+    new Request("https://"+host+".dmitry-suh.workers.dev/__room_check_once"+suffix,
+      {method:"POST",headers:{"X-Agent-Room-Preview":key}}),env);
+  const status=()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items").get().content).status;
+  return {post,env,group,sends,reactions,status,options};
+}
+test("one closed preview claim across concurrent deliveries, three distinct agents and reactions",async t=>{
+  const f=setup(t);
+  const responses=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(await responses.find(r=>r.ok).json(),{messages:3,reactions:3});
+  assert.deepEqual(f.sends.map(m=>m.id),[1,2,3]);
+  assert.ok(f.sends.every(m=>m.chat_id===-123&&m.disable_notification&&m.protect_content));
+  assert.match(f.sends[2].text,/77 яиц/);
+  assert.deepEqual(f.reactions,[[2,101,"🤔"],[3,102,"🔥"],[1,103,"🎉"]]);
+  assert.equal(f.status(),"confirmed");
+});
+test("no normal ingress, schedule, arbitrary destination, public chat or expired access",async t=>{
+  const f=setup(t);
+  assert.equal(check.scheduled,undefined);
+  assert.equal((await f.post("bad")).status,404);
+  assert.equal((await f.post("preview","robotcyb-zero-staging")).status,404);
+  assert.equal((await f.post(undefined,undefined,"?chat=-999")).status,404);
+  f.group.username="public";
+  assert.equal((await f.post()).status,503);
+  delete f.group.username;
+  f.env.AGENT_ROOM_PREVIEW_UNTIL="1";
+  assert.equal((await f.post()).status,404);
+  assert.equal(f.sends.length,0);
+});
+for(const policy of ["fail","change","deny"])test("closed preview never repeats after "+policy,async t=>{
+  const f=setup(t);
+  f.options[policy]=true;
+  assert.equal((await f.post()).status,502);
+  delete f.group.username;
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,policy==="deny"?3:1);
+  assert.equal(f.status(),policy==="deny"?"partial":"unknown");
+});
