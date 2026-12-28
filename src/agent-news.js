@@ -9,7 +9,7 @@ export async function agentNews(c,now){
   const articles=await Promise.all(projects.map(async repo=>{
     try{
       const res=await fetch("https://api.github.com/repos/"+repo+"/releases/latest",{
-        headers:{"User-Agent":"RobotCYB"},redirect:"error",signal:AbortSignal.timeout(4500),
+        headers:{"User-Agent":"RobotCYB"},redirect:"manual",signal:AbortSignal.timeout(4500),
         cf:{cacheEverything:true,cacheTtl:600}
       });
       if(!res.ok)return;

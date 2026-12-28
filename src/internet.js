@@ -1,6 +1,6 @@
 async function get(url, json = true) {
   const response = await fetch(url, {
-    redirect: "error", signal: AbortSignal.timeout(6000),
+    redirect: "manual", signal: AbortSignal.timeout(6000),
     headers: { "User-Agent": "RobotCYB/1.0 (https://robotcyb.ai)" },
     cf: { cacheEverything: true, cacheTtl: 300 },
   });

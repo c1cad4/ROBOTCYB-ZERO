@@ -8,7 +8,7 @@ export function xPostId(source) {
 async function xData(path, env) {
   const response = await fetch(xApi + path, {
     headers: { authorization: "Bearer " + env.X_BEARER_TOKEN },
-    signal: AbortSignal.timeout(4500), redirect: "error",
+    signal: AbortSignal.timeout(4500), redirect: "manual",
   });
   if (!response.ok) throw new Error("X unavailable");
   return response.json();

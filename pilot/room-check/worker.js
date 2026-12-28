@@ -19,7 +19,7 @@ function client(token,room){
   return async(method,body)=>{
     if(body.chat_id!==room.chat||!["getChat","getChatAdministrators","sendMessage","setMessageReaction"].includes(method))throw Error("scope");
     const response=await fetch("https://api.telegram.org/bot"+token+"/"+method,{
-      method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+      method:"POST",redirect:"manual",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(body),signal:AbortSignal.timeout(5000)
     });
     if(!response.ok)throw Error("transport");
@@ -29,6 +29,17 @@ function client(token,room){
   };
 }
 
+// On the pinned 2026-12-10 runtime the previous client failed at request
+// construction, before even getChat. Never infer this from a timeout.
+function legacyTransportImpossible(){
+  try{
+    new Request("https://example.invalid/",{redirect:"error"});
+    return false;
+  }catch(error){
+    return error instanceof TypeError && /redirect/i.test(error.message);
+  }
+}
+
 async function run(env){
   const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
   if(!room||room.people.length!==2||db===env.MARKET_DB)return reply(503);
@@ -36,26 +47,39 @@ async function run(env){
   // Reserve once across versions and simultaneous dispatches, before the first send.
   const result=await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-29,'note',?,?,'saved',?)")
     .bind(key,room.chat,key,'{"status":"claimed"}',Date.now()).run();
-  if(result.meta.changes!==1)return reply(409);
+  if(result.meta.changes!==1){
+    if(!legacyTransportImpossible())return reply(409);
+    // Only the byte-exact pre-fix record is eligible. All subsequent states
+    // include the transport version, including crashes and missing receipts.
+    const recovered=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=? AND message_id=-29 AND content=?")
+      .bind(JSON.stringify({status:"claimed",transport:2}),key,room.chat,key,
+        JSON.stringify({status:"unknown",receipts:[],reactions:[]})).run();
+    if(recovered.meta.changes!==1)return reply(409);
+  }
   const receipts=[],reactions=[];
+  let stage="room";
   const record=async status=>{
     const saved=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=?")
-      .bind(JSON.stringify({status,receipts,reactions}),key,room.chat,key).run();
+      .bind(JSON.stringify({status,receipts,reactions,transport:2,stage}),key,room.chat,key).run();
     if(saved.meta.changes!==1)throw Error("record");
   };
   const allowed=async api=>Date.now()<Number(env.AGENT_ROOM_PREVIEW_UNTIL)&&await verifyAgentRoom(api,room);
   try{
     const messages=[];
     for(const [i,[name,text]] of lines.entries()){
+      stage="room";
       const api=apis[i];
       if(!await allowed(api))throw Error("room");
+      stage="send";
       const sent=await api("sendMessage",{chat_id:room.chat,text,disable_notification:true,protect_content:true});
+      stage="receipt";
       if(sent?.chat?.id!==room.chat||sent.from?.id!==room.bots[name]||sent.from.is_bot!==true||
         !Number.isSafeInteger(sent.message_id)||sent.message_id<=0||receipts.includes(sent.message_id))throw Error("receipt");
       receipts.push(sent.message_id);
       messages.push({message_id:sent.message_id,chat:{id:room.chat},from:sent.from,text});
       await record("partial");
     }
+    stage="reaction";
     for(const [i,message] of messages.entries()){
       const api=apis[(i+1)%apis.length];
       if(!await allowed(api))throw Error("room");
