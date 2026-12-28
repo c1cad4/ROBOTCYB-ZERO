@@ -4,14 +4,14 @@ import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import check from "../pilot/room-check/worker.js";
 
-function setup(t){
+function setup(t,entry=check){
   const sql=new DatabaseSync(":memory:");
   t.after(()=>sql.close());
   for(const file of ["migrations/0004_everyday.sql","pilot/agent-room/schema.sql"])
     sql.exec(readFileSync(new URL("../"+file,import.meta.url),"utf8"));
   const db={prepare(query){
     const stmt=sql.prepare(query);
-    return {first:()=>stmt.get(),bind:(...args)=>({run:()=>({meta:stmt.run(...args)})})};
+    return {first:()=>stmt.get(),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }};
   const names=["robotcyb_bot","robotcyb_scout_bot","robotcyb_bob_bot"];
   const bots=Object.fromEntries(names.map((n,i)=>[n,i+1]));
@@ -47,7 +47,7 @@ function setup(t){
       default:assert.fail(method);
     }
   });
-  const post=(key="preview",host="abc12345-robotcyb-zero-staging",suffix="",body)=>check.fetch(
+  const post=(key="preview",host="abc12345-robotcyb-zero-staging",suffix="",body)=>entry.fetch(
     new Request("https://"+host+".dmitry-suh.workers.dev/__room_check_once"+suffix,
       {method:"POST",body,headers:{"X-Agent-Room-Preview":key}}),env);
   const status=()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items").get().content).status;
@@ -140,4 +140,34 @@ test("weekly sources reject redirects on legacy Workers without following them",
   });
   assert.equal(await agentNews({mode:"дайджест"},Date.UTC(2026,11,27,9)),null);
   assert.deepEqual(calls,["manual","manual","manual"]);
+});
+
+import reactionsOnly from "../pilot/room-check/reactions.js";
+function seedReview(f,patch={}){
+  const payload={transport:2,stage:"reaction",status:"partial",receipts:[101,102,103],reactions:[],...patch};
+  const key="closed-room-rc1-20261228";
+  f.sql.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,-123,-29,'note',?,?,'saved',?)")
+    .run(key,key,JSON.stringify(payload),Date.now());
+}
+test("reaction-only preview uses existing receipts exactly once and never sends",async t=>{
+  const f=setup(t,reactionsOnly);
+  assert.equal((await f.post()).status,409);
+  seedReview(f);
+  const responses=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.equal(f.sends.length,0);
+  assert.deepEqual(f.reactions,[[2,101,"🤔"],[3,102,"🔥"],[1,103,"🎉"]]);
+  assert.equal(f.status(),"confirmed");
+});
+test("disabled reactions and malformed receipts cannot trigger new messages",async t=>{
+  const f=setup(t,reactionsOnly);
+  seedReview(f,{receipts:[101,101,103]});
+  assert.equal((await f.post()).status,409);
+  f.sql.exec("DELETE FROM everyday_items");
+  seedReview(f);
+  f.group.available_reactions=[];
+  const response=await f.post();
+  assert.deepEqual((await response.json()).review,["disabled","disabled","disabled"]);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length+f.reactions.length,0);
 });

@@ -2,7 +2,7 @@
 // The operator cannot supply a destination, text, message ID or a retry key.
 import assistant from "../../src/worker.js";
 import {agentRoomConfig,MAIN,SCOUT,BOB,verifyAgentRoom} from "../../src/agent-room.js";
-import {react} from "../../src/reactions.js";
+import {react,choices} from "../../src/reactions.js";
 
 const key="closed-room-rc1-20261228";
 const ready="/__agent_room_preview_ready";
@@ -22,7 +22,14 @@ function client(token,room){
       method:"POST",redirect:"manual",headers:{"Content-Type":"application/json"},
       body:JSON.stringify(body),signal:AbortSignal.timeout(5000)
     });
-    if(!response.ok)throw Error("transport");
+    if(!response.ok){
+      const detail=String((await response.json().catch(()=>null))?.description||"");
+      const code=/message.*not found|message_id_invalid/i.test(detail)?"not_visible":
+        /reaction.*invalid|reaction.*not allowed/i.test(detail)?"not_allowed":
+        /not enough rights|forbidden/i.test(detail)?"restricted":
+        response.status===429?"rate_limit":"rejected";
+      throw Object.assign(Error("transport"),{code});
+    }
     const result=await response.json();
     if(result.ok!==true)throw Error("api");
     return result.result;
@@ -99,8 +106,50 @@ async function run(env){
   }
 }
 
-export default {
-  async fetch(request,env){
+async function reactionCheck(env){
+  const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
+  if(!room||room.people.length!==2||db===env.MARKET_DB)return reply(503);
+  const scope="id=? AND owner_id=? AND title=? AND message_id=-29 AND kind='note' AND state='saved'";
+  const row=await db.prepare("SELECT content,created_at FROM everyday_items WHERE "+scope).bind(key,room.chat,key).first();
+  if(!row||!Number.isSafeInteger(row.created_at)||row.created_at>Date.now()||Date.now()-row.created_at>86400000)return reply(409);
+  const r=JSON.parse(row.content);
+  if(r.transport!==2||r.stage!=="reaction"||r.status!=="partial"||r.review!==undefined||
+    !Array.isArray(r.receipts)||r.receipts.length!==3||new Set(r.receipts).size!==3||
+    !r.receipts.every(id=>Number.isSafeInteger(id)&&id>0)||
+    !Array.isArray(r.reactions)||r.reactions.length!==0)return reply(409);
+  r.review=[];
+  const claim=await db.prepare("UPDATE everyday_items SET content=? WHERE "+scope+" AND content=?")
+    .bind(JSON.stringify(r),key,room.chat,key,row.content).run();
+  if(claim.meta.changes!==1)return reply(409);
+  const tokens=[env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN,env.TELEGRAM_BOT_TOKEN];
+  for(const [i,token] of tokens.entries()){
+    const api=client(token,room);
+    if(Date.now()>=Number(env.AGENT_ROOM_PREVIEW_UNTIL)||!await verifyAgentRoom(api,room))break;
+    let outcome="unknown";
+    try{
+      const chat=await api("getChat",{chat_id:room.chat});
+      if(chat?.id!==room.chat)break;
+      const list=choices(lines[i][1],true);
+      const emoji=list.find(e=>chat.available_reactions==null||
+        (Array.isArray(chat.available_reactions)&&chat.available_reactions.some(x=>x.type==="emoji"&&x.emoji===e)));
+      if(!emoji)outcome="disabled";
+      else{
+        const ok=await api("setMessageReaction",{chat_id:room.chat,message_id:r.receipts[i],
+          reaction:[{type:"emoji",emoji}],is_big:false});
+        if(ok===true){r.reactions.push(i);outcome="confirmed"}
+      }
+    }catch(error){
+      if(["not_visible","not_allowed","restricted","rate_limit","rejected"].includes(error.code))outcome=error.code;
+    }
+    r.review.push(outcome);
+  }
+  if(r.reactions.length===3)r.status="confirmed";
+  const saved=await db.prepare("UPDATE everyday_items SET content=? WHERE "+scope).bind(JSON.stringify(r),key,room.chat,key).run();
+  if(saved.meta.changes!==1)return reply(503);
+  return reply(r.status==="confirmed"?200:502,{messages:3,reactions:r.reactions.length,review:r.review});
+}
+
+export async function preview(request,env,reactionsOnly=false){
     const url=new URL(request.url);
     if(url.pathname==="/health"&&request.method==="GET")return new Response("ok");
     if(url.pathname==="/telegram")return reply(403);
@@ -126,7 +175,7 @@ export default {
       }
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
       if(check.status!==204)return reply(check.status);
-      return await run(env);
+      return reactionsOnly?await reactionCheck(env):await run(env);
     }catch{return reply(503)}
-  }
-};
+}
+export default {fetch:(req,env)=>preview(req,env)};

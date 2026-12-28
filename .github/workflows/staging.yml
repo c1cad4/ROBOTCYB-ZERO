@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       closed_check:
-        description: "Optional: type room-rc1 to send three silent test messages and reactions once in robotcyb agent"
+        description: "Optional: room-reactions checks existing receipts only. room-rc1 sends three test messages once in robotcyb agent"
         required: false
         type: string
       room_db:
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           umask 077
           if [[ -n "$CLOSED_CHECK" ]]; then
-            [[ "$CLOSED_CHECK" == room-rc1 && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            [[ ( "$CLOSED_CHECK" == room-rc1 || "$CLOSED_CHECK" == room-reactions ) && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
             [[ -n "$MARKET_D1_ID" ]]
           fi
           dir="$(mktemp -d)"
@@ -58,7 +58,7 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           import {randomBytes,createHash} from 'node:crypto';
-          const entry=process.env.CLOSED_CHECK==="room-rc1"?"pilot/room-check/worker.js":"src/worker.js";
+          const entry=process.env.CLOSED_CHECK==="room-reactions"?"pilot/room-check/reactions.js":process.env.CLOSED_CHECK==="room-rc1"?"pilot/room-check/worker.js":"src/worker.js";
           const database=process.env.AGENT_ROOM_D1_ID;
           const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
           const base=process.env.STAGING_D1_ID;
@@ -103,12 +103,12 @@ jobs:
             printf 'Readiness HTTP statuses: health=%s webhook_guard=%s preview_public=%s preview_authorized=%s\n' "$health" "$webhook_guard" "$preview_public" "$preview_authorized"
             if [[ "$health" == 200 && "$webhook_guard" == 403 && "$preview_public" == 404 && "$preview_authorized" == 204 ]]; then
               echo 'READY: inactive candidate verified; no webhook, scheduler or active deployment was changed.'
-              if [[ "$CLOSED_CHECK" == room-rc1 ]]; then
+              if [[ -n "$CLOSED_CHECK" ]]; then
                 echo 'One-shot closed room preview. Do not activate this version.'
                 code=$(curl --silent --show-error --max-time 60 --output "$dir/receipt" --write-out '%{http_code}' -X POST -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__room_check_once")
                 echo "Room check HTTP status: $code"
                 if [[ "$code" == 200 || "$code" == 502 ]]; then
-                  jq -e 'select((.messages|type)=="number" and (.reactions|type)=="number") | {messages,reactions}' "$dir/receipt"
+                  jq -e 'select((.messages|type)=="number" and (.reactions|type)=="number") | {messages,reactions,review}' "$dir/receipt"
                 fi
                 [[ "$code" == 200 ]] && jq -e '.messages == 3 and .reactions == 3' "$dir/receipt" || exit 3
               fi
@@ -119,7 +119,7 @@ jobs:
           echo 'Candidate not ready; no version was activated.'
           exit 2
       - name: Read public pool data independently of the staging cache
-        if: ${{ always() && inputs.closed_check == 'room-rc1' && github.ref == 'refs/heads/pilot/guard-integration' }}
+        if: ${{ always() && (inputs.closed_check == 'room-rc1' || inputs.closed_check == 'room-reactions') && github.ref == 'refs/heads/pilot/guard-integration' }}
         timeout-minutes: 2
         run: |
           node --input-type=module <<'JS'
