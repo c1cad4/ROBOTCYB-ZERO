@@ -26,6 +26,7 @@ function setup(t){
   const sends=[],reactions=[],options={};
   t.mock.method(globalThis,"fetch",async(url,opts)=>{
     const [,n,method]=/^https:\/\/api\.telegram\.org\/bot([123]):fake\/(\w+)$/.exec(url);
+    if(opts.redirect!==undefined||method==="sendMessage"||method==="setMessageReaction")assert.equal(opts.redirect,"manual");
     const id=Number(n),body=JSON.parse(opts.body);
     if(body.chat_id!=null)assert.equal(body.chat_id,group.id);
     const ok=result=>Response.json({ok:true,result});
@@ -50,7 +51,7 @@ function setup(t){
     new Request("https://"+host+".dmitry-suh.workers.dev/__room_check_once"+suffix,
       {method:"POST",body,headers:{"X-Agent-Room-Preview":key}}),env);
   const status=()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items").get().content).status;
-  return {post,env,group,sends,reactions,status,options};
+  return {post,env,group,sends,reactions,status,options,sql};
 }
 test("one closed preview claim across concurrent deliveries, three distinct agents and reactions",async t=>{
   const f=setup(t);
@@ -92,4 +93,51 @@ test("zero-byte POST streams are empty but a caller payload is rejected",async t
   assert.equal(f.sends.length,0);
   assert.equal((await f.post(undefined,undefined,undefined,"")).status,200);
   assert.equal(f.sends.length,3);
+});
+
+function oldRecord(t){
+  const f=setup(t);
+  f.sql.exec(`INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at)
+    VALUES('closed-room-rc1-20261228',-123,-29,'note','closed-room-rc1-20261228','{"status":"unknown","receipts":[],"reactions":[]}','saved',1)`);
+  return f;
+}
+function legacyRuntime(t){
+  const Native=globalThis.Request;
+  globalThis.Request=class extends Native {
+    constructor(url,init){
+      if(init?.redirect==="error")throw new TypeError("Invalid redirect value");
+      super(url,init);
+    }
+  };
+  t.after(()=>{globalThis.Request=Native});
+}
+test("unknown transport on a compatible runtime cannot be reclaimed",async t=>{
+  const f=oldRecord(t);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,0);
+});
+test("legacy runtime pre-network failure can transition only once",async t=>{
+  const f=oldRecord(t);
+  legacyRuntime(t);
+  const runs=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(runs.map(r=>r.status).sort(),[200,409]);
+  assert.equal(f.sends.length,3);
+});
+test("even on old Workers a real ambiguous transport is never retried",async t=>{
+  const f=oldRecord(t);
+  legacyRuntime(t);
+  f.options.fail=true;
+  assert.equal((await f.post()).status,502);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,1);
+});
+test("weekly sources reject redirects on legacy Workers without following them",async t=>{
+  const {agentNews}=await import("../src/agent-news.js");
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    calls.push(init.redirect);
+    return Response.redirect("https://example.invalid/",302);
+  });
+  assert.equal(await agentNews({mode:"дайджест"},Date.UTC(2026,11,27,9)),null);
+  assert.deepEqual(calls,["manual","manual","manual"]);
 });

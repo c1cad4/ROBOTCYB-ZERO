@@ -24,7 +24,7 @@ async function headlines(topic) {
 
 async function snapshot(item) {
   const endpoint = item.repo ? "https://api.github.com/repos/" + item.repo + "/commits?per_page=1" : item.url;
-  const response = await fetch(endpoint, { redirect: "error", signal: AbortSignal.timeout(6000),
+  const response = await fetch(endpoint, { redirect: "manual", signal: AbortSignal.timeout(6000),
     headers: { "User-Agent": "RobotCYB/1.0 (https://robotcyb.ai)" } });
   if (!response.ok) throw Error("unavailable");
   if (item.repo) {
