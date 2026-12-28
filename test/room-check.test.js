@@ -40,7 +40,7 @@ function setup(t,entry=check){
         sends.push({id,...body});
         if(options.fail)throw Error("lost receipt");
         if(options.change)group.username="opened";
-        return ok({chat:group,from:user(id),message_id:100+id});
+        return ok({chat:group,from:user(id),message_id:100+sends.length});
       case "setMessageReaction":
         reactions.push([id,body.message_id,body.reaction[0].emoji]);
         return ok(!options.deny);
@@ -170,4 +170,15 @@ test("disabled reactions and malformed receipts cannot trigger new messages",asy
   assert.deepEqual((await response.json()).review,["disabled","disabled","disabled"]);
   assert.equal((await f.post()).status,409);
   assert.equal(f.sends.length+f.reactions.length,0);
+});
+
+import addressed from "../pilot/room-check/addressed.js";
+test("directed visibility probes address only the intended peers and cannot invoke models",async t=>{
+  const f=setup(t,addressed);
+  const r=await f.post();
+  assert.equal(r.status,200);
+  assert.deepEqual(f.sends.map(x=>x.text.split(" ")[0]),["/probe@robotcyb_scout_bot","/probe@robotcyb_bob_bot","/probe@robotcyb_bot","/probe@robotcyb_guard_bot"]);
+  assert.deepEqual(f.reactions,[[2,101,"🤔"],[3,102,"🔥"],[1,103,"🎉"]]);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,4);
 });
