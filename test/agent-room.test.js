@@ -608,9 +608,16 @@ test("live regression: latency metric, deduplicated sending, greeting after unre
 
 test("inactive candidate readiness is read-only and requires correct membership, routes and reactions",async t=>{
  const f=setup(t),{default:worker}=await import("../src/worker.js");
- const env={...f.env,AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
+ const primary=new DatabaseSync(":memory:");t.after(()=>primary.close());
+ for(const file of ["0001_cases","0002_deletion_requests","0003_dialogs","0004_everyday","0005_media_jobs","0006_reminder_settings","0007_subscriptions"])
+   primary.exec(readFileSync(new URL("../migrations/"+file+".sql",import.meta.url),"utf8"));
+ const DB={prepare(sql){
+   assert.match(sql,/^SELECT .* LIMIT 0$/);
+   const stmt=primary.prepare(sql);return {first:()=>stmt.get()};
+ }};
+ const env={...f.env,DB,AI:{run:()=>assert.fail("no inference in readiness")},PILOT_USER_IDS:"11,12",TELEGRAM_WEBHOOK_SECRET:"fixture-only",AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
    TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on",AGENT_ROOM_NETWORK:"on"};
- let bobHook="",badMember=false;const calls=[];
+ let bobHook="",badMember=false,allowed;const calls=[];
  t.mock.method(globalThis,"fetch",async(address,options)=>{
    const match=/^https:\/\/api\.telegram\.org\/bot(101|102|103):fixture\/(\w+)$/u.exec(String(address));
    assert.ok(match);
@@ -618,7 +625,7 @@ test("inactive candidate readiness is read-only and requires correct membership,
    calls.push(method);
    const body=JSON.parse(options.body);
    if(method==="getMe")return Response.json({ok:true,result:bot(name)});
-   if(method==="getWebhookInfo")return Response.json({ok:true,result:{url:name===MAIN?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":name===BOB?bobHook:""}});
+   if(method==="getWebhookInfo")return Response.json({ok:true,result:{allowed_updates:allowed,url:name===MAIN?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":name===BOB?bobHook:""}});
    if(method==="getChatMember"){
      assert.equal(body.chat_id,cfg.chat);assert.equal(body.user_id,botIds[name]);
      return Response.json({ok:true,result:{user:bot(name),status:badMember&&name===SCOUT?"administrator":"member"}});
@@ -629,9 +636,20 @@ test("inactive candidate readiness is read-only and requires correct membership,
  });
  const path="/__agent_room_preview_ready",host="https://01234567-robotcyb-zero-staging.dmitry-suh.workers.dev";
  const run=(e=env,key="fixture-private-key",origin=host)=>worker.fetch(new Request(origin+path,{headers:{"X-Agent-Room-Preview":key}}),e);
+ for(const patch of [{TELEGRAM_WEBHOOK_SECRET:" "},{PILOT_USER_IDS:"11,112",PUBLIC_PRIVATE_ACCESS:"true"},
+   {AGENT_ROOM_CONFIG:JSON.stringify({...cfg,people:[11]})}]){
+   assert.equal((await run({...env,...patch})).status,503);
+ }
  assert.equal((await run(env,"bad-key")).status,404);
  assert.equal((await run(env,"fixture-private-key","https://robotcyb-zero-staging.dmitry-suh.workers.dev")).status,404);
  assert.equal((await run({...env,AGENT_ROOM_REACTIONS:"off"})).status,503);
+ assert.equal((await run({...env,AI:null})).status,503);
+ assert.equal((await run({...env,MARKET_DB:DB})).status,503);
+ for(const table of ["dialogs","media_jobs","external_subscriptions","reminder_settings"]){
+   primary.exec("SAVEPOINT partial; DROP TABLE "+table);
+   assert.equal((await run()).status,503,table);
+   primary.exec("ROLLBACK TO partial; RELEASE partial");
+ }
  assert.equal(calls.length,0);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on"})).status,503);
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:env.AGENT_ROOM_DB})).status,503);
@@ -641,6 +659,10 @@ test("inactive candidate readiness is read-only and requires correct membership,
  let checked=0;const market={prepare(sql){assert.match(sql,/FROM project_(?:quotes|quote_health) LIMIT 0/u);return {first(){checked++;return null}}}};
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:market})).status,204);assert.equal(checked,2);
  assert.equal((await run()).status,204,JSON.stringify(calls));
+ for(const [types,status] of [[["message"],503],[["callback_query"],503],["message",503],[[],204],[["message","callback_query"],204]]){
+   allowed=types;
+   assert.equal((await run()).status,status);
+ }
  badMember=true;assert.equal((await run()).status,503);badMember=false;
  bobHook="https://other.invalid";assert.equal((await run()).status,503);
  assert.ok(calls.every(m=>["getMe","getWebhookInfo","getChat","getChatAdministrators","getChatMember"].includes(m)));

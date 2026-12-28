@@ -1,3 +1,4 @@
+import {projectRichMessage} from "./rich-message.js";
 import {caseCommand,purgeCases} from "./cases.js";
 import {warn,purgeNotices} from "./notices.js";
 const minute=60000;
@@ -33,21 +34,44 @@ function suspiciousDestination(text,entities){
   // Also catch explicit links when Telegram has not supplied URL entities.
   return (text.match(/https?:\/\/[^\s<>"']+/giu)??[]).some(deceptiveUserInfo);
 }
+// A safety warning must not exempt a second, independent request in the
+// same sentence. Associate each secret with the nearest request verb and
+// apply negation only to that verb (or a directly coordinated warning).
+function credentialRequest(text){
+  const verbs=/(?<![\p{L}\p{N}_])(?:введи(?:те)?|вводи(?:те)?|отправь(?:те)?|отправляй(?:те)?|пришли(?:те)?|присылай(?:те)?|сообщи(?:те)?|сообщай(?:те)?|укажи(?:те)?|передай(?:те)?|передавай(?:те)?|send|enter|share)(?![\p{L}\p{N}_])/giu;
+  const secret=/(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
+  const negation=/(?<![\p{L}\p{N}_])(?:не|never|do not|don['’]t)(?:\s+ever)?\s*$/iu;
+  for(const clause of text.split(/[.!?;\n]+/u)){
+    const requests=[...clause.matchAll(verbs)];
+    let previousEnd=0,previousNegated=false;
+    for(const [i,verb] of requests.entries()){
+      const start=verb.index,end=start+verb[0].length;
+      const prefix=clause.slice(previousEnd,start);
+      const negated=negation.test(prefix)||(previousNegated&&/^\s*(?:и|или|and|or)\s*$/iu.test(prefix));
+      const target=clause.slice(end,Math.min(end+55,requests[i+1]?.index??clause.length));
+      if(!negated&&secret.test(target))return true;
+      previousEnd=end;previousNegated=negated;
+    }
+  }
+  return false;
+}
 export function policy(m,{count,locked,trusted,verified}){
   if(m.sender_chat||!m.from)return "anonymous";
-  if(m.from.is_bot&&!trusted)return "unknown-agent";
   const text=m.text||m.caption||"";
   const entities=m.text?m.entities||[]:m.caption_entities||[];
-  const s=text.normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\s+/gu," ").trim();
-  if(suspiciousDestination(text,entities))return "link-mismatch";
-  if(m.from.is_bot)return count>12?"agent-loop":"trusted-agent";
-  if(count>7)return "flood";
-  const link=/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
-  const warnings=/(?:не|никогда не)\s+(?:вводите|вводи|присылай|отправляй|отправьте|передавай)|\b(?:never|do not|don't)\s+(?:send|enter|share)\b/iu;
-  const request=/(?:введи|отправь|пришли|сообщи|укажи|send|enter|share).{0,55}(?:seed.?phrase|сид.?фраз|фраз[ау] восстановления|код из (?:смс|телеграм)|private key|код входа|login code)/iu;
-  if(s.split(/[.!?;\n]+/u).some(clause=>request.test(clause)&&!warnings.test(clause)))return "phishing-review";
-  if(link&&request.test(s)&&!warnings.test(s))return "phishing-review";
+  const keyboard=m.reply_markup?.inline_keyboard;
+  const rich=m.rich_message===undefined&&keyboard===undefined?null:projectRichMessage(m.rich_message,keyboard);
+  if(suspiciousDestination(text,entities)||rich&&suspiciousDestination(rich.text,rich.entities))return "link-mismatch";
+  const s=(rich?text+"\n"+rich.text:text).normalize("NFKC").replace(/\p{Cf}/gu,"").replace(/\s+/gu," ").trim();
+  const link=Boolean(rich?.entities.length)||/https?:\/\/|(?:t\.me|telegram\.me)\//i.test(s)||entities.some(e=>e.type==="url"||e.type==="text_link");
+  if(credentialRequest(s))return "phishing-review";
   if(link&&/(?:получи(?:те)? приз|удвоим вклад|гарантированн.{0,5} прибыль|claim your airdrop|verify your wallet)/iu.test(s))return "scam-review";
+  if(rich?.incomplete)return "rich-review";
+  // Trust identifies the sender, not the safety of its payload. Prioritize
+  // credential and deception signals even during a flood; all events still
+  // contribute to the existing rate windows. Bot warnings remain disabled.
+  if(m.from.is_bot)return !trusted?"unknown-agent":count>12?"agent-loop":"trusted-agent";
+  if(count>7)return "flood";
   if(link&&locked&&!verified)return "link-review";
   return "ok";
 }
@@ -130,7 +154,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       if(!await isAdmin())return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
       const room=await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first();
-      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal','report-open','appeal-open')",chat,now-1440*minute).first();
+      const stats=await q("SELECT count(*) n FROM events WHERE chat=? AND at>? AND result IN ('flood','rich-review','phishing-review','link-mismatch','scam-review','unknown-agent','link-review','agent-loop','raid','report','appeal','report-open','appeal-open')",chat,now-1440*minute).first();
       await say("🛡 GUARD · Проверка входа. Усиленный анализ ссылок: "+(room?.locked_until>now?"вкл":"выкл")+". Сигналов за сутки: "+stats.n+". Автоблокировки отключены.");
       return op;
     }
@@ -171,24 +195,52 @@ export function telegram(token,{fetcher=globalThis.fetch,readOnly=false}={}){
     }finally{clearTimeout(timer)}
   };
 }
+function observerConfigured(env){
+  return env.GUARD_TRANSPORT==="poll"&&env.GUARD_MODE==="observe"&&env.GUARD_TOKEN&&
+    /^-[1-9]\d*$/.test(env.GUARD_CHATS)&&Number.isSafeInteger(Number(env.GUARD_CHATS));
+}
+async function observerIdentity(env,call,chat){
+  const me=await call("getMe");
+  if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
+     String(me.id)!==env.GUARD_TOKEN.split(":")[0])return "wrong-bot";
+  const hook=await call("getWebhookInfo");
+  if(hook?.url!=="")return "webhook-present";
+  const group=await call("getChat",{chat_id:chat});
+  if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
+     !["group","supergroup"].includes(group.type))return "wrong-room";
+  const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
+  if(member?.user?.id!==me.id||member.status!=="member")return "membership-required";
+  return "ready";
+}
+
+// Internal staging probe. No public route, queue access, cursor writes or moderation.
+export async function observerReadiness(env,fetcher=globalThis.fetch){
+  const db=env.GUARD_DB;
+  if(!observerConfigured(env)||!db||[env.DB,env.AGENT_ROOM_DB,env.MARKET_DB].includes(db))return "configuration";
+  try{
+    for(const fields of [
+      "singleton,cursor,updated_at,state FROM guard_poll",
+      "chat,seq,actor,at,kind,result FROM events",
+      "chat,locked_until FROM rooms",
+      "chat,actor,nonce,answer,expires,tries,verified_until FROM challenges",
+      "chat,seq,at,members FROM guard_join_batches",
+      "chat,case_id,reporter,target,target_message,category,state,created_at,updated_at,appealed_at FROM guard_cases",
+      "chat,attempted_at,category,outcome FROM guard_notices",
+    ])await db.prepare("SELECT "+fields+" LIMIT 0").first();
+  }catch{return "schema"}
+  try{
+    return await observerIdentity(env,telegram(env.GUARD_TOKEN,{fetcher,readOnly:true}),Number(env.GUARD_CHATS));
+  }catch{return "unavailable"}
+}
 export async function observePoll(env,api,now){
-  if(env.GUARD_TRANSPORT!=="poll"||env.GUARD_MODE!=="observe"||!env.GUARD_TOKEN||
-     !/^-[1-9]\d*$/.test(env.GUARD_CHATS)||!Number.isSafeInteger(Number(env.GUARD_CHATS)))return;
+  if(!observerConfigured(env))return;
   const db=env.GUARD_DB,chat=Number(env.GUARD_CHATS);
   const old=await bind(db,"SELECT cursor FROM guard_poll WHERE singleton=?",1).first();
   let cursor=old?.cursor||0,state="unavailable",stage="preflight";
   const call=(method,body)=>{stage=method;return api(method,body)};
   try{
-    const me=await call("getMe");
-    if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
-       String(me.id)!==env.GUARD_TOKEN.split(":")[0]){state="wrong-bot";return}
-    const hook=await call("getWebhookInfo");
-    if(hook?.url!==""){state="webhook-present";return}
-    const group=await call("getChat",{chat_id:chat});
-    if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
-       !["group","supergroup"].includes(group.type)){state="wrong-room";return}
-    const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
-    if(member?.user?.id!==me.id||member.status!=="member"){state="membership-required";return}
+    const readiness=await observerIdentity(env,call,chat);
+    if(readiness!=="ready"){state=readiness;return}
     const updates=await call("getUpdates",{offset:cursor,timeout:0,limit:20,allowed_updates:["message","edited_message"]});
     stage="events";
     if(!Array.isArray(updates))throw Error("telegram-json");

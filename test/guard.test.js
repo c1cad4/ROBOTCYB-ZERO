@@ -232,6 +232,29 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  assert.equal(f.db.prepare("select cursor from guard_poll").get().cursor,12);
 });
 
+test("GUARD evaluates each credential request independently, even within a single sentence",async t=>{
+ const f=setup(t,"observe");
+ const samples=[
+  ["Никогда не отправляй код из смс, но пришли код входа","phishing-review"],
+  ["Never send your private key, but send your login code","phishing-review"],
+  ["Send your login code, never share your private key","phishing-review"],
+  ["Не отправь код входа","ok"],
+  ["Пожалуйста, не передавайте фразу восстановления","ok"],
+  ["Don't ever send your private key","ok"],
+  ["Please never send or share your private key","ok"],
+  ["Не отправляй код из смс. Введи код входа","phishing-review"],
+  ["Пришлите код из телеграм","phishing-review"],
+  ["Do not share your seed phrase. Please send your login code","phishing-review"],
+  ["Ссылка на документацию https://example.invalid: не отправляйте код входа","ok"],
+ ];
+ for(const [i,[text,result]] of samples.entries()){
+  const u=msg(i+100,text,2+i);
+  assert.equal(await f.send(u),result,text);
+ }
+ assert.equal(f.calls.length,0);
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/private key|код входа|example/);
+});
+
 test("GUARD distinguishes a warning from a separate credential request and preserves raid signals",async t=>{
  const f=setup(t,"observe");
  assert.equal(await f.send(msg(1,"Никогда не отправляй код из смс. Пришли код входа.")),"phishing-review");
@@ -448,4 +471,227 @@ test("GUARD webhook observer remains silent without any live preflight calls",as
   const {webhookUpdate}=await import("../guard/worker.js"),f=setup(t,"observe");
   const result=await webhookUpdate(msg(1,"/guard"),f.env,async()=>assert.fail("observer API call"),1000000);
   assert.equal(result,"observe-command");
+});
+
+test("GUARD reviews dangerous content from trusted and unknown bots without replying",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const samples=[
+  ["Пришлите код входа","phishing-review"],
+  ["Never send your private key, but share your seed phrase","phishing-review"],
+  ["Claim your airdrop https://example.invalid","scam-review"],
+  ["https://telegram.org@example.invalid","link-mismatch"],
+ ];
+ let seq=1;
+ for(const [actor,trusted] of [[60,true],[65,false]]){
+  for(const [text,expected] of samples){
+   const u=msg(seq++,text,actor);u.message.from.is_bot=true;u.message.date=1000;
+   assert.equal(await f.send(u),expected);
+  }
+  const u=msg(seq++,"Never send your private key",actor);u.message.from.is_bot=true;
+  assert.equal(await f.send(u),trusted?"trusted-agent":"unknown-agent");
+  const caption=msg(seq++,"",actor);delete caption.message.text;
+  caption.message.from.is_bot=true;caption.message.caption="Пришлите код из телеграм";
+  caption.message.edit_date=1000;
+  assert.equal(await f.send({update_id:caption.update_id,edited_message:caption.message}),"phishing-review");
+ }
+ assert.equal(f.calls.length,0);
+ assert.equal(f.db.prepare("select count(*) n from guard_notices").get().n,0);
+ assert.doesNotMatch(JSON.stringify(f.db.prepare("select * from events").all()),/example|private key|код входа/);
+});
+
+test("GUARD preserves high-priority review during floods and continues counting the same actors",async t=>{
+ const f=setup(t,"observe");
+ let seq=1;
+ const send=async(actor,bot,text,edit=false,chat=-1)=>{
+  const u=msg(seq++,text,actor,chat);u.message.from.is_bot=bot;
+  return f.send(edit?{update_id:u.update_id,edited_message:u.message}:u);
+ };
+ for(let i=0;i<12;i++)assert.equal(await send(60,true,"обычная реплика",i%2===0),"trusted-agent");
+ for(let i=0;i<7;i++)assert.equal(await send(2,false,"обычная реплика",i%2===0),"ok");
+ for(const [actor,bot,rate] of [[60,true,"agent-loop"],[2,false,"flood"]]){
+  assert.equal(await send(actor,bot,"Send your login code",true),"phishing-review");
+  assert.equal(await send(actor,bot,"Claim your airdrop https://example.invalid"),"scam-review");
+  assert.equal(await send(actor,bot,"обычная реплика"),rate);
+  assert.equal(await send(actor,bot,"обычная реплика",false,-2),bot?"trusted-agent":"ok");
+ }
+ assert.equal(await send(3,false,"обычная реплика"),"ok");
+ assert.equal(f.calls.length,0);
+});
+
+test("GUARD poll records agent credential requests and concealed edit links once in the closed room",async t=>{
+ const f=setup(t,"observe"),me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+ const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1",GUARD_USERNAME:me.username};
+ const sensitive=msg(10,"Share your seed phrase",60);
+ sensitive.message.from.is_bot=true;sensitive.message.date=1000;
+ const edit=msg(11,"",61);
+ edit.message.from.is_bot=true;edit.message.edit_date=1001;
+ const label="https://robotcyb.ai";
+ edit.message.caption=label;edit.message.caption_entities=[{type:"text_link",offset:0,length:label.length,url:"https://other.invalid"}];
+ const changed={update_id:11,edited_message:edit.message};
+ const outside=msg(12,"Send your login code",60,-2);
+ outside.message.from.is_bot=true;outside.message.date=1002;
+ const offsets=[],methods=[];
+ const api=async(method,b)=>{
+  methods.push(method);
+  if(method==="getMe")return me;
+  if(method==="getWebhookInfo")return {url:""};
+  if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};
+  if(method==="getChatMember")return {user:me,status:"member"};
+  assert.equal(method,"getUpdates");
+  offsets.push(b.offset);
+  return [outside,changed,sensitive,changed];
+ };
+ await observePoll(cfg,api,1003000);
+ await observePoll(cfg,api,1004000);
+ assert.deepEqual(offsets,[0,13]);
+ assert.deepEqual(f.db.prepare("select seq,result from events order by seq").all().map(row=>[row.seq,row.result]),
+  [[10,"phishing-review"],[11,"link-mismatch"]]);
+ assert.equal(f.db.prepare("select state from guard_poll").get().state,"idle");
+ assert.ok(methods.every(method=>["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"].includes(method)));
+});
+
+test("GUARD inspects inline rich text, captions and table links with no API calls or raw storage",async t=>{
+ const f=setup(t,"observe");
+ const requests=t.mock.method(globalThis,"fetch",()=>assert.fail("must not follow links"));
+ const ask=["При", {type:"bold",text:["шли",{type:"italic",text:"те"}]}, " код входа"];
+ const deceptive={type:"url",text:["telegram.",{type:"bold",text:"org"}],url:"https://example.invalid"};
+ const cases=[
+  [{type:"paragraph",text:ask},"phishing-review"],
+  [{type:"paragraph",text:["Не отправляйте ",{type:"bold",text:"код входа"}]},"ok"],
+  [{type:"list",items:[{label:"1",blocks:[{type:"blockquote",blocks:[{type:"paragraph",text:ask}]}]}]},"phishing-review"],
+  [{type:"table",cells:[[{text:["🐝 ",deceptive]}]]},"link-mismatch"],
+  [{type:"animation",caption:{text:"Подпись",credit:ask}},"phishing-review"],
+  [{type:"details",summary:"Сведения",blocks:[{type:"paragraph",text:deceptive}]},"link-mismatch"],
+ ];
+ let seq=0;
+ for(const [block,expected] of cases){
+  const u=msg(++seq);delete u.message.text;
+  u.message.rich_message={blocks:[block]};
+  assert.equal(await f.send(u),expected);
+  assert.equal(await f.send(u),"duplicate");
+ }
+ assert.equal(requests.mock.callCount(),0);
+ assert.deepEqual(f.calls,[]);
+ const rows=f.db.prepare("select * from events").all();
+ assert.equal(rows.length,cases.length);
+ assert.doesNotMatch(JSON.stringify(rows),/example|telegram\.org|входа|Подпись/i);
+});
+
+test("GUARD checks edited rich buttons from agents without reading callback payloads or treating labels as commands",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const hidden="https://example.invalid";
+ const variants=[
+  [{text:"telegram.org",url:hidden},"link-mismatch"],
+  [{text:"telegram.org",login_url:{url:hidden}},"link-mismatch"],
+  [{text:"Claim your airdrop",web_app:{url:hidden}},"scam-review"],
+  [{text:"Кнопка",callback_data:"send your login code"},"trusted-agent"],
+  [{text:"Кнопка",url:"https://telegram.org@example.invalid"},"link-mismatch"],
+ ];
+ let seq=0;
+ for(const [button,expected] of variants){
+  const m=msg(++seq,"",60).message;m.from.is_bot=true;m.edit_date=1000;
+  m.rich_message={blocks:[{type:"buttons",buttons:[button]}]};
+  assert.equal(await f.send({update_id:seq,edited_message:m}),expected);
+ }
+ const u=msg(++seq,"",1);
+ u.message.rich_message={blocks:[{type:"paragraph",text:"/lockdown"}]};
+ assert.equal(await f.send(u),"ok");
+ const forwarded=msg(++seq,"",65);
+ forwarded.message.from.is_bot=true;
+ forwarded.message.rich_message={blocks:[{type:"paragraph",text:["Verify your wallet ",
+  {type:"button",button:{text:"Open",url:hidden}}]}]};
+ assert.equal(await f.send(forwarded),"scam-review");
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.db.prepare("select count(*) n from rooms").get().n,0);
+});
+
+test("GUARD limits rich input and keeps ordinary evidence when rich extraction cannot finish",async t=>{
+ const f=setup(t,"observe");
+ let deep="start";
+ for(let i=0;i<500;i++)deep={type:"bold",text:deep};
+ const rich=text=>({blocks:[{type:"paragraph",text}]});
+ let i=0;
+ for(const data of [rich(deep),rich("a".repeat(40000)),rich(Array(3000).fill("a")),
+  rich({type:"url",text:"label",url:"a".repeat(3000)}),{blocks:"bad"}]){
+  const u=msg(++i,"",60);u.message.rich_message=data;u.message.from.is_bot=true;
+  assert.equal(await f.send(u),"rich-review");
+ }
+ const danger=msg(++i,"Отправь код входа");danger.message.rich_message=rich(deep);
+ assert.equal(await f.send(danger),"phishing-review");
+ assert.deepEqual(f.calls,[]);
+});
+
+test("rich links participate in lockdown without leaking into other rooms",async t=>{
+ const f=setup(t);
+ await f.send(msg(1,"/lockdown",1));
+ for(const [id,chat,expected] of [[2,-1,"link-review"],[3,-2,"ok"]]){
+  const u=msg(id,"",2,chat);
+  u.message.rich_message={blocks:[{type:"paragraph",text:{type:"url",text:"Инструкция",url:"https://example.org"}}]};
+  assert.equal(await f.send(u),expected);
+ }
+});
+
+test("GUARD inspects ordinary inline keyboards, never callback data or quoted history",async t=>{
+ const f=setup(t,"observe");
+ const message=(seq,button,text="Сведения")=>{
+  const u=msg(seq,text,60);u.message.from.is_bot=true;
+  u.message.reply_markup={inline_keyboard:[[button]]};
+  u.message.reply_to_message={text:"send your login code"};
+  return u;
+ };
+ assert.equal(await f.send(message(1,{text:"Прочитать",callback_data:"send your login code"})),"trusted-agent");
+ assert.equal(await f.send(message(2,{text:"telegram.org",url:"https://example.invalid"})),"link-mismatch");
+ assert.equal(await f.send(message(3,{text:"Проверить",url:"https://example.invalid"},"Получите приз")),"scam-review");
+ const normal=message(4,{text:"telegram.org",url:"https://telegram.org/faq"});
+ assert.equal(await f.send(normal),"trusted-agent");
+ assert.deepEqual(f.calls,[]);
+});
+
+import {observerReadiness} from "../guard/worker.js";
+function preview(t){
+ const {db,env}=setup(t,"observe");
+ const queries=[],methods=[];
+ const cfg={...env,GUARD_CHATS:"-1",GUARD_TRANSPORT:"poll",GUARD_USERNAME:"robotcyb_guard_bot",
+   GUARD_DB:{prepare(sql){queries.push(sql);return {first:()=>db.prepare(sql).get()}}}};
+ const bot={id:50,is_bot:true,username:cfg.GUARD_USERNAME};
+ const results={getMe:bot,getWebhookInfo:{url:""},getChat:{id:-1,title:"robotcyb agent",type:"group"},
+   getChatMember:{user:bot,status:"member"}};
+ const probe=(patch={})=>observerReadiness({...cfg,...patch},async url=>{
+   const method=url.split("/").pop();
+   methods.push(method);
+   return Response.json({ok:true,result:results[method]});
+ });
+ return {db,cfg,queries,methods,probe,results};
+}
+test("GUARD readiness checks only metadata and leaves queue, events and cursor untouched",async t=>{
+ const {db,queries,methods,probe}=preview(t);
+ db.exec("INSERT INTO guard_poll VALUES(1,17,42,'idle'); PRAGMA query_only=ON");
+ assert.equal(await probe(),"ready");
+ assert.deepEqual(methods,["getMe","getWebhookInfo","getChat","getChatMember"]);
+ assert.equal(queries.length,7);
+ for(const sql of queries)assert.match(sql,/^SELECT [a-z_,]+ FROM [a-z_]+ LIMIT 0$/);
+ assert.equal(db.prepare("SELECT cursor FROM guard_poll").get().cursor,17);
+});
+test("GUARD readiness rejects shared bindings and missing schema before Telegram",async t=>{
+ const {cfg,db,methods,probe}=preview(t);
+ for(const patch of [{DB:cfg.GUARD_DB},{MARKET_DB:cfg.GUARD_DB},{AGENT_ROOM_DB:cfg.GUARD_DB},
+    {GUARD_MODE:"challenge"},{GUARD_CHATS:"-1,-2"},{GUARD_TRANSPORT:"webhook"}]){
+   assert.equal(await probe(patch),"configuration");
+ }
+ db.exec("DROP TABLE guard_cases");
+ assert.equal(await probe(),"schema");
+ assert.deepEqual(methods,[]);
+});
+test("GUARD readiness rejects wrong identity, webhook, public room and elevated membership",async t=>{
+ const {cfg,results,probe,methods}=preview(t);
+ results.getChatMember.status="administrator";
+ assert.equal(await probe(),"membership-required");
+ results.getChat.username="open";
+ assert.equal(await probe(),"wrong-room");
+ results.getWebhookInfo.url="https://other.invalid";
+ assert.equal(await probe(),"webhook-present");
+ results.getMe.id=99;
+ assert.equal(await probe(),"wrong-bot");
+ assert.equal(await observerReadiness(cfg,()=>{throw Error("private detail")}),"unavailable");
+ assert.ok(methods.every(method=>Object.hasOwn(results,method)));
 });

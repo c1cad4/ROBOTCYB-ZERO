@@ -1,52 +1,57 @@
+[**◈ C1CAD4**](https://github.com/c1cad4)　/　`AGENTS`　/　`TELEGRAM PILOT`
+
 # ROBOTCYB ZERO
 
-Личный пилот Telegram-бота. Перешлите сообщение или введите поручение, проверьте карточку, сохраните её и вернитесь к ней через «Продолжить» или `/cases`. Можно отменить черновик или удалить сохранённое дело с подтверждением. Меню открывается через `/start` и `/help`, правила хранения доступны через `/privacy`.
+**Turn a message into a task you can finish.** In an authorized private chat, send
+`/start`, forward a message, review the draft, save it and reopen it with
+`/cases`. Use `/menu` for chat, tasks, memory, tools and settings. The chat
+assistant can work with voice and receipts when its dependencies are available.
+Confirm a proposed expense before saving. Use `/privacy` for data handling.
 
-Пилот формирует заголовок из первой строки и сохраняет исходный текст. Интерфейс выбирает русский или английский по языку клиента Telegram. Показаны 10 последних сохранённых дел. Допуск в пилот определяется списком Telegram ID. ИИ, распознавание голосовых и напоминания запланированы следующим этапом.
+**Хаб.** При подключённой отдельной базе MARKET_DB меню показывает снимки
+USD для ROBOTCYB и CICADAFARM из известных пулов не старше пяти минут.
+Время указано в UTC. Прочерк означает отсутствие подходящего снимка.
+При сбое кэша меню остаётся доступным. Игры скрыты с главного экрана.
+Существующие прямые команды и журналы сохранены.
 
-## Локальная проверка
+**Storage.** Drafts expire after 24 hours. Saved cases retain their original
+text until deleted. Deleting a case does not erase Telegram history or backups.
+Check the scope of export and erasure for each enabled feature before rollout.
 
-Нужен Node.js 24.
+## Миссия «Заработай на корм»
+
+Запустите `node scripts/feed-mission.mjs` для [локальной проверки](docs/feed-mission.md).
+В тестовом каталоге RobotCYB выбирает заказчика, сверяет недельный сбор яиц,
+считает расходы и показывает черновик предложения. Кошелёк ведёт только
+условный баланс. Реальных платежей и внешних рассылок нет. Режим Telegram
+выключен по умолчанию.
+
+В том же закрытом пилоте команда `/mission hives` показывает, как две заявки
+делят четыре учебных улья. [Проверка с CybCore](docs/feed-mission.md) сравнивает
+оба порядка заявок в SQLite без реальных броней.
+
+В личном учебном режиме `/mission orders` показывает партии, повторные
+заявки и проверку согласия. [Как воспроизвести выдачу и повторный выбор](docs/feed-mission.md#заказы-фермы).
+Внешних рассылок, изменений кассы и списания реальных остатков нет.
+
+## Release candidate
+
+Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
+and simulated Telegram and model calls. CI prepares six synthetic JPEGs and runs
+the pixel OCR test with Russian Tesseract. For local OCR coverage, install Pillow,
+DejaVu Sans, Tesseract and Russian language data, then run
 
 ```sh
-node --test
+python scripts/receipt-photo-fixtures.py /tmp/robotcyb-fixtures
+ROBOTCYB_OCR_FIXTURES=/tmp/robotcyb-fixtures ROBOTCYB_OCR_TESSDATA=/path/to/tessdata npm test
 ```
 
-Тесты вызывают обработчик с примерами Telegram-обновлений и выполняют SQL-миграцию на SQLite в памяти. Внешние вызовы Telegram заменены тестовым транспортом.
+The test uses generated receipts. It does not measure live model latency.
+A green CI run alone does not establish release readiness.
 
-## Развёртывание пилота
+- Keep private DB migrations 0001–0007 separate from the [closed agent room](pilot/agent-room/README.md), [market cache](pilot/market.sql) and [GUARD](guard/README.md). Never replay ALTER statements on an already migrated database.
+- The staging preview checks required schema columns and the AI binding before read-only Telegram checks. It does not run inference, test message delivery, establish fresh market data or prove physical database separation. Verify actual binding identities separately.
+- The root Wrangler template has a placeholder database and an hourly cleanup schedule. It cannot run minute-based deliveries as supplied. Verify minute triggers, isolated bindings, webhook continuity, backup and rollback before rollout. Do not copy staging credentials to production.
+- Verify two independent users, duplicate deliveries, receipts, reactions, Sunday delivery, both USD snapshots and the council with real agents in an authorized private pilot. Record tool accuracy separately from model answers. Keep GUARD in observation until reviewed.
 
-Используйте Cloudflare Workers Free и D1. Перед подключением основного бота проверьте сценарий на отдельном тестовом боте.
-
-1. Создайте D1 через `npx wrangler d1 create robotcyb-zero`, укажите полученный `database_id` в `wrangler.toml`, затем выполните `npx wrangler d1 migrations apply robotcyb-zero --remote`.
-2. Выполните `npx wrangler deploy`. Задайте через `npx wrangler secret put ИМЯ` три секрета: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (случайная строка из букв, цифр, `_` и `-`) и `PILOT_USER_IDS` (числовые Telegram ID через запятую).
-3. Проверьте текущий webhook у тестового бота через `getWebhookInfo`. Зарегистрируйте `https://<worker>/telegram` через Bot API `setWebhook`, указав тот же `secret_token` и `allowed_updates: ["message", "callback_query"]`. Используйте стандартный режим callback с полем `message`. После регистрации проверьте `/start`, пересылку, сохранение, повторное открытие и удаление в тестовой личке.
-
-В рабочей базе черновики действуют 24 часа, очистка выполняется по расписанию раз в час. Тексты сохранённых дел хранятся до удаления через карточку. Удаление убирает запись из активной базы, а отправленные сообщения и уже существующие резервные копии подчиняются срокам хранения соответствующих сервисов.
-
-[Telegram Bot API](https://core.telegram.org/bots/api) · [D1](https://developers.cloudflare.com/d1/)
-
-## Privacy, exports and erasure (review branch)
-
-Implemented on branch `fix/privacy-export-delete-pilot`, not deployed automatically:
-
-- `/privacy` links to the RU/EN page `https://robotcyb.ai/privacy/`. The page is still an owner-review draft, not an approved legal policy.
-- `/export_data` sends the requesting Telegram user a private JSON attachment containing their case records (drafts and saved cards). Exports over 8 MiB / 5,000 records fail explicitly rather than silently truncating data.
-- `/delete_data` requires a single-use 10-minute confirmation. A D1 transaction removes that user's case records and the one-time deletion request. Cancellation revokes the outstanding confirmation.
-- These operations cover ONLY the active ROBOTCYB ZERO D1 case store. They do not delete Telegram chat history, Cloudflare backups, external model logs, or unrelated ROBOTCYB services.
-- Non-allowlisted users can obtain the privacy link using `/start` or `/privacy`; pilot actions remain restricted.
-- Planned commands and unavailable AI capabilities respond with an honest unavailable notice.
-
-**Before any live deployment:** apply `migrations/0002_deletion_requests.sql` to an isolated staging D1, rotate any previously disclosed bot token in BotFather, configure secrets and verified Telegram webhook, run `npm test`, and exercise Telegram flows against a dedicated test bot and account. Do not run destructive tests on production. Update and approve the privacy policy after confirming legal identity, contact, retention and hosting. Never commit D1 IDs that are meant to be environment-specific secrets, tokens, or user data.
-
-### Telegram staging acceptance checklist
-
-1. Check `getWebhookInfo` from your own secure environment (do not paste the bot token in chat or terminal logs).
-2. As an allowed test user: send `/start`, `/privacy`, a unique test text, Save, `/cases`, `/export_data`. Confirm that the JSON file contains only that account's data.
-3. As a different allowed test user: verify private data cannot be opened, exported or erased by foreign callback tokens.
-4. Trigger `/delete_data` and cancel: data must remain. Trigger it again and confirm: active D1 records must be gone.
-5. Check reused, expired and malformed callback tokens. No new records should be deleted by stale confirmations.
-6. Verify a non-pilot user receives a privacy link, while actual cases remain inaccessible.
-7. Confirm forwarding behavior, normal buttons, groups rejection, and no unintended messages in groups.
-8. Inspect webhook errors and status, then approve and deploy only with owner's explicit sign-off.
-
+[Worker](src/worker.js) · [Case logic](src/cases.js) · [Migrations](migrations/) · [Pilot tests](test/pilot.test.js) · [Acceptance history](docs/agent-network-release-gates.md) · [License](LICENSE)

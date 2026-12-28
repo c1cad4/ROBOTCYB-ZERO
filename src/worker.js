@@ -1,3 +1,4 @@
+import { missionUpdate } from "./missions/telegram.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
 import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
@@ -57,7 +58,7 @@ import {weeklyReceipt,  weeklyStatus, cybCallback, deliverWeekly, personalitySto
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
-import { marketReply, refreshProjectQuotes } from "./market.js";
+import { marketReply, refreshProjectQuotes, hubQuotes, isolatedMarket } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
@@ -265,14 +266,18 @@ function modes(t) {
     [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
 }
 
-async function showHome(db, dialogs, owner, render, t, aiAvailable, oracleUrl) {
-  const active = aiAvailable && await dialogs.active(owner);
-  const previous = aiAvailable && (active || await dialogs.latest(owner));
-  const language = (await personalityStore(db).read(owner)).language ?? (t === copy.ru ? "ru" : "en");
-  const rows = homeButtons(language, aiAvailable, oracleUrl);
-  if (language === "zh") return render("我是 RobotCYB。可以聊天、记录任务或设置提醒。", rows);
-  t = language === "ru" ? copy.ru : copy.en;
-  return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
+async function showHome(env, dialogs, owner, render, t, now) {
+  const db=env.DB, market=isolatedMarket(env);
+  const aiAvailable=Boolean(env.AI);
+  const language=(await personalityStore(db).read(owner)).language ?? (t===copy.ru?"ru":"en");
+  const [active,quotes]=await Promise.all([
+    aiAvailable && dialogs.active(owner),
+    market ? hubQuotes(market,now,language) : ""
+  ]);
+  t=language==="ru"?copy.ru:copy.en;
+  const intro=language==="zh"?"我是 RobotCYB。可以聊天、记录任务或设置提醒。":
+    t.welcome+"\n\n"+(aiAvailable?(active?t.homeChat:t.homeTasks):t.chatOffline);
+  return render(quotes?intro+"\n\n"+quotes:intro,homeButtons(language,aiAvailable));
 }
 
 async function changeMode(action, dialogs, owner, render, t, now) {
@@ -341,7 +346,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     case "help:media":
       return render("Пришли фото с подписью «Что на снимке?» или надиктуй покупку с ценой и весом.",[homeRow]);
     case "home":
-      return showHome(env.DB, dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+      return showHome(env, dialogs, query.from.id, render, t, now);
     case "help:ideas":
       return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
     case "help:research":
@@ -602,7 +607,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env, mediaAttem
   const question = !message.forward_origin && (message.text ?? "").trim();
   if(question && !message.forward_date && message.chat.type==="private"){
     if(!message.reply_to_message && /^(?:(?:циб|роботциб|robotcyb)[,\s]+)?(?:что (?:ты )?умеешь|покажи меню|как тобой пользоваться)[?!.]*$/iu.test(question))
-      return showHome(env.DB,dialogs,message.from.id,render,t,Boolean(env.AI),env.ORACLE_URL);
+      return showHome(env, dialogs, message.from.id, render, t, now);
     if(question==="/save"){
       const p=message.reply_to_message;
       if(!p?.from?.is_bot||p.chat?.id!==message.from.id||p.forward_origin||p.forward_date||!p.text?.includes("Запрос · ")||!p.text.includes("https://"))return render("Ответь командой /save на результат поиска со ссылками.");
@@ -998,7 +1003,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env, mediaAttem
         return render(greeting.hello, [[button(greeting.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
-        return showHome(env.DB, dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+        return showHome(env, dialogs, message.from.id, render, t, now);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -1193,6 +1198,8 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     if (query?.id) return api("answerCallbackQuery", { callback_query_id: query.id });
     return;
   }
+  if (env.MISSION_SANDBOX === "on" && pilotAllowlist(env).includes(String(user.id)) &&
+      await missionUpdate(update, env, api, now)) return;
   const store = caseStore(env.DB);
   const dialogs = dialogStore(env.DB);
   // Commands have no natural-language signal. Match /start and the saved menu choice.
@@ -1373,25 +1380,47 @@ export default {
         return new Response(null,{status:404});
       try{
         const room=agentRoomConfig(env);
-        if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
-        if(env.AGENT_ROOM_MARKET_REQUIRED==="on"){
-          if(!env.MARKET_DB||env.MARKET_DB===env.DB||env.MARKET_DB===env.AGENT_ROOM_DB)return new Response(null,{status:503});
+        // Both participants must be eligible for the closed pilot even if private chat is public.
+        const pilots=pilotAllowlist(env);
+        if(!env.TELEGRAM_WEBHOOK_SECRET?.trim()||!room||room.people.length!==2||
+          !room.people.every(user=>pilots.includes(String(user)))||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+        // Validate migrations without fetching private rows or invoking AI.
+        if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
+        if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
+          if(!isolatedMarket(env))return new Response(null,{status:503});
           await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
           await env.MARKET_DB.prepare("SELECT mint,attempted_at,outcome,rpc_fetched_at,rpc_payload FROM project_quote_health LIMIT 0").first();
         }
+        const primaryChecks=[
+          "SELECT id,owner_id,source_message_id,source_text,state,saved_at FROM cases LIMIT 0",
+          "SELECT owner_id,token,expires_at FROM deletion_requests LIMIT 0",
+          "SELECT id,owner_id,active FROM dialogs LIMIT 0",
+          "SELECT owner_id,dialog_id,message_id,prompt,answer FROM dialog_turns LIMIT 0",
+          "SELECT owner_id,message_id,due_at,lease_until,timezone,repeats_left FROM everyday_items LIMIT 0",
+          "SELECT owner_id,message_id,payload,ready_at,state,attempts,lease_until FROM media_jobs LIMIT 0",
+          "SELECT owner_id,timezone FROM reminder_settings LIMIT 0",
+          "SELECT owner_id,kind,target,threshold,cursor,paused,lease_until FROM external_subscriptions LIMIT 0"
+        ];
+        const roomChecks=[
+          "SELECT id,owner_id,message_id,kind,title,content,state,created_at FROM everyday_items LIMIT 0",
+          "SELECT chat_id,receiver,incoming_id,started_at,state,telegram_message_id FROM agent_room_attempts LIMIT 0",
+          "SELECT bot,next_update FROM agent_room_cursors LIMIT 0"
+        ];
+        await Promise.all([
+          ...primaryChecks.map(sql=>env.DB.prepare(sql).first()),
+          ...roomChecks.map(sql=>env.AGENT_ROOM_DB.prepare(sql).first())
+        ]);
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
-        const [_tables,...bots]=await Promise.all([
-          Promise.all([
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM everyday_items").first(),
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_attempts").first(),
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_cursors").first(),
-          ]),
+        const bots=await Promise.all([
           ...calls.map(async ([name,token])=>{
             if(!token)throw Error("missing");
             const botApi=telegram(token);
             const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
               botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
             const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+            const updates=hook?.allowed_updates;
+            if(name==="robotcyb_bot"&&updates!==undefined&&
+              (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
             return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&member?.user?.id===room.bots[name]&&member.status==="member";
           })
         ]);
@@ -1476,7 +1505,8 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
-        if(env.MARKET_DB)track("quotes",refreshProjectQuotes(env.MARKET_DB,Date.now()));
+        const market=isolatedMarket(env);
+        if(market)track("quotes",refreshProjectQuotes(market,Date.now()));
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
         track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,room?.chat??null));
         track("watches", checkWatches(env.DB, now, api, access));

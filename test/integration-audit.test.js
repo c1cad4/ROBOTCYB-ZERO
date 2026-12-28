@@ -355,7 +355,7 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
   const {join}=await import("node:path");
   const f=fixture(t);
   let current;
-  const cases=["clear","blurred","conflicting","cropped"];
+  const cases=["clear","tilted","blurred","conflicting","cropped","glare"];
   t.mock.method(globalThis,"fetch",async raw=>{
     const url=new URL(raw);
     assert.equal(url.hostname,"api.telegram.org");
@@ -364,7 +364,7 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
     return new Response(current);
   });
   const results=[];
-  let recognized="";
+  let recognized;
   f.env.AI={run:async(_, input)=>{
     // The test replaces Workers AI only. Pixel recognition is real Tesseract.
     const image=input.image??input.messages?.flatMap(m=>Array.isArray(m.content)?m.content:[])
@@ -380,16 +380,23 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
     return {response:recognized+(item&&total?"\nПОКУПКА: "+item.toLowerCase()+" за "+total:"")};
   }};
   for(const name of cases){
+    recognized=undefined;
     current=readFileSync(join(process.env.ROBOTCYB_OCR_FIXTURES,name+".jpg"));
     const start=performance.now();
-    const reply=(await f.sendMessage(11,"",{photo:[{file_id:"fixture"}],caption:"Разбери чек"})).at(-1).body;
+    const owner=name==="tilted"?12:11;
+    const reply=(await f.sendMessage(owner,"",{photo:[{file_id:"fixture-"+name}],caption:"Разбери чек"})).at(-1).body;
+    assert.equal(typeof recognized,"string","Tesseract must process "+name);
     const offered=reply.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data?.startsWith("saveitem:"))??false;
-    assert.equal(offered,name==="clear");
-    assert.match(reply.text,name==="clear"?/Проверь покупку.*1\s400/u:/Ничего не сохранил.*чёткое фото/u);
+    assert.equal(reply.chat_id,owner);
+    const expected={clear:/Проверь покупку.*1\s400/u,tilted:/Проверь покупку.*1\s350/u}[name];
+    assert.equal(offered,Boolean(expected),name);
+    assert.match(reply.text,expected??/Ничего не сохранил.*чёткое фото/u);
     if(name==="conflicting")assert.match(recognized,/1400.*1500/su);
     results.push({name,offered,handlerMs:Math.round(performance.now()-start)});
   }
-  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='draft'").get().n,1);
+  const drafts=f.sqlite.prepare("SELECT owner_id,content FROM everyday_items WHERE state='draft' ORDER BY owner_id").all();
+  assert.deepEqual(drafts.map(d=>d.owner_id),[11,12]);
+  assert.notEqual(drafts[0].content,drafts[1].content);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
   t.diagnostic(JSON.stringify(results));
 });
@@ -431,4 +438,251 @@ test("receipt sparse results from all providers stay read-only",async t=>{
   const reply=(await f.sendMessage(11,"",{photo:[{file_id:"pic"}],caption:"Разбери чек"})).at(-1).body;
   assert.equal(calls.length,3);assert.match(reply.text,/Итог не подтверждён/);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+
+test("private hub uses one isolated quote read, hides games and rejects stale or inconsistent rows",async t=>{
+ const f=fixture(t),prices=new DatabaseSync(":memory:");t.after(()=>prices.close());
+ prices.exec(readFileSync(new URL("../pilot/market.sql",import.meta.url),"utf8"));
+ const a={mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",price:0.0000123,reserve:100,fetchedAt:f.time,source:"GeckoTerminal"};
+ const b={...a,mint:"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump",address:"4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii",price:0.0025};
+ const put=(row,stamp=row.fetchedAt)=>prices.prepare("INSERT OR REPLACE INTO project_quotes VALUES(?,?,?)").run(row.mint,stamp,JSON.stringify(row));
+ put(a);put(b);
+ let reads=0;
+ f.env.ORACLE_URL="https://example.invalid/oracle";
+ f.env.MARKET_DB={prepare(sql){reads++;const s=prices.prepare(sql);return {bind:(...args)=>({all:async()=>({results:s.all(...args)})})}}};
+ t.mock.method(globalThis,"fetch",async()=>assert.fail("no external request"));
+ const home=(await f.sendMessage(11,"/menu"))[0].body;
+ assert.match(home.text,/ROBOTCYB.*0\.0000123/);assert.match(home.text,/CICADAFARM.*0\.0025/);
+ assert.equal(reads,1);assert.doesNotMatch(JSON.stringify(home.reply_markup),/web_app|eye:|terminal/i);
+ put(a,f.time+1);
+ const second=(await f.click(12,"home")).at(-1).body;
+ assert.equal(second.chat_id,12);assert.doesNotMatch(second.text,/0\.0000123/);assert.match(second.text,/0\.0025/);
+ put({...b,address:a.address});
+ assert.doesNotMatch((await f.sendMessage(11,"/help"))[0].body.text,/0\.0025/);
+ put(a);put(b);
+ assert.doesNotMatch((await f.sendMessage(11,"/menu",{},f.time+300001))[0].body.text,/0\.0000123|0\.0025/);
+ f.env.MARKET_DB={prepare(){throw Error("offline")}};
+ assert.match((await f.sendMessage(11,"/menu"))[0].body.text,/ROBOTCYB.*—/);
+ f.env.MARKET_DB=f.env.DB;
+ assert.doesNotMatch((await f.sendMessage(11,"/menu"))[0].body.text,/CICADAFARM/);
+});
+
+test("hub stays usable if the isolated market cache hangs or returns malformed data",async t=>{
+ const f=fixture(t);
+ f.env.MARKET_DB={prepare:()=>({bind:()=>({all:()=>new Promise(()=>{})})})};
+ const body=(await f.sendMessage(11,"/menu"))[0].body;
+ assert.match(body.text,/CICADAFARM.*—/);
+ assert.ok(body.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==="mode:tasks"));
+ f.env.MARKET_DB={prepare:()=>({bind:()=>({all:async()=>({results:[{mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",payload:"{"}]})})})};
+ assert.match((await f.sendMessage(11,"/menu"))[0].body.text,/ROBOTCYB.*—/);
+});
+
+function missionFixture(t) {
+  const f = fixture(t);
+  f.env.MISSION_SANDBOX = "on";
+  const from = id => ({ id, language_code: "ru", is_bot: false });
+  const send = (id, text, extras = {}) => f.sendMessage(id, text, { from: from(id), ...extras });
+  const press = async (id, data, chatId = id) => {
+    const calls = [];
+    await handleUpdate({ callback_query: {
+      id: "demo", from: from(id), data,
+      message: { message_id: 100, chat: { id: chatId, type: "private" } },
+    } }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+    assert.equal(calls[0]?.method, "answerCallbackQuery");
+    assert.ok(calls.slice(1).every(call => call.method === "editMessageText" && call.body.chat_id === id));
+    return calls[1]?.body;
+  };
+  const read = id => personalityStore(f.env.DB).read(id);
+  const count = () => f.sqlite.prepare("SELECT count(*) AS n FROM everyday_items").get().n;
+  return { ...f, send, press, read, count };
+}
+
+test("private feed mission handles clicks, replay and evidence without contacting a peer or a model", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no external request"));
+  const inference = t.mock.fn(async () => assert.fail("no model"));
+  f.env.AI = { run: inference };
+  const [first] = await f.send(11, "/mission");
+  assert.equal(first.method, "sendMessage");
+  assert.equal(first.body.protect_content, true);
+  assert.match(first.body.text, /Симуляция/);
+  const [finish, step] = first.body.reply_markup.inline_keyboard[0];
+  const intro = await f.press(11, "mission:intro");
+  assert.match(intro.text, /Черновик.*Не отправлен/);
+  assert.match(intro.text, /CicadaFarm/);
+  assert.equal(f.count(), 0);
+  const a = await f.press(11, step.callback_data);
+  assert.match(a.text, /оплата не подтверждена/);
+  assert.match(a.text, /Остаток -50 ₽/);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  await f.press(11, step.callback_data);
+  await f.press(11, finish.callback_data);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  const b = await f.press(11, a.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.match(b.text, /Остаток 1\s400 ₽.*до цели 0 ₽/);
+  assert.match(b.text, /повторный заказ/);
+  const proof = await f.press(11, "mission:proof");
+  assert.match(proof.text, /12 \+ 10 \+ 11 \+ 0 \+ 11 \+ 14 \+ 12 = 70/);
+  assert.equal((await f.send(11, "/mission run"))[0].body.text, b.text);
+  assert.equal(f.count(), 1);
+  assert.equal(external.mock.callCount(), 0);
+  assert.equal(inference.mock.callCount(), 0);
+});
+
+test("two private pilots keep separate progress across concurrent callbacks, export and erasure", async t => {
+  const f = missionFixture(t);
+  const prefs = personalityStore(f.env.DB);
+  await prefs.set(11, "language", "en", f.time);
+  await Promise.all([f.press(11, "mission:step:0"), f.press(11, "mission:step:0")]);
+  assert.equal((await f.read(11)).feedDemo.steps, 1);
+  assert.equal((await f.read(11)).language, "en");
+  assert.equal(await f.press(12, "mission:run:1", 11), undefined);
+  assert.equal((await f.read(12)).feedDemo, undefined);
+  const report = await f.send(12, "Заработай на следующий мешок корма!");
+  assert.match(report[0].body.text, /Цель достигнута в симуляции/);
+  assert.equal((await f.read(12)).feedDemo.steps, 3);
+  const file = await (await f.send(11, "/export_data")).at(-1).body.document.text();
+  assert.match(file, /feed-demo-v1/);
+  assert.doesNotMatch(file, /demo-meadow|demo-north|demo-south/);
+  const token = (await f.send(11, "/delete_data")).at(-1).body.reply_markup.inline_keyboard[0][0].callback_data;
+  await f.click(11, token);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  await f.press(11, "mission:step:1");
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  assert.equal((await f.read(12)).feedDemo.steps, 3);
+});
+
+test("sandbox is opt-in, direct, pilot-only, respects paused memory and rejects corrupt progress", async t => {
+  const f = missionFixture(t);
+  for (const extras of [{ forward_date: 1 }, { forward_origin: {} }, { sender_chat: {} },
+    { via_bot: {} }, { reply_to_message: {} }, { from: { id: 11, is_bot: true } }]) {
+    assert.deepEqual(await f.send(11, "/mission run", extras), []);
+  }
+  assert.deepEqual(await f.send(333, "/mission run"), []);
+  f.env.PUBLIC_PRIVATE_ACCESS = "true";
+  assert.doesNotMatch(JSON.stringify(await f.send(333, "/mission run")), /demo-meadow|feed-demo-v1/);
+  assert.equal((await f.read(333)).feedDemo, undefined);
+  delete f.env.MISSION_SANDBOX;
+  assert.doesNotMatch(JSON.stringify(await f.send(11, "/mission run")), /demo-meadow|feed-demo-v1/);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  f.env.MISSION_SANDBOX = "on";
+  const prefs = personalityStore(f.env.DB);
+  await prefs.set(11, "memoryPaused", true, f.time);
+  assert.match((await f.send(11, "/mission run"))[0].body.text, /на паузе/);
+  assert.equal((await f.read(11)).feedDemo, undefined);
+  await prefs.patch(11, { memoryPaused: false, feedDemo: { exercise: "unknown", steps: 2 } }, f.time);
+  assert.match((await f.send(11, "/mission run"))[0].body.text, /Версия упражнения/);
+  assert.equal((await f.read(11)).feedDemo.exercise, "unknown");
+});
+
+test("mission webhook replays after an unknown send outcome never repeat the initiating reply", async t => {
+  const f = missionFixture(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (calls.length === 1) throw Error("unknown transport outcome");
+    return Response.json({ ok: true, result: { message_id: 56 } });
+  });
+  const post = (message, secret = f.env.TELEGRAM_WEBHOOK_SECRET) => worker.fetch(
+    new Request("https://example.invalid/telegram", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify({ message }),
+    }), f.env);
+  const from = { id: 11, is_bot: false };
+  const launch = f.message(11, "/mission run", { from });
+  assert.equal((await post(launch, "wrong")).status, 403);
+  assert.equal(f.count(), 0);
+  assert.equal((await post(launch)).status, 503);
+  assert.equal((await post(launch)).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal((await f.read(11)).feedDemo.steps, 3);
+  assert.equal((await post(f.message(11, "/mission", { from }))).status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.text, calls[0].body.text);
+  assert.ok(calls.every(row => row.url.endsWith("/sendMessage") && row.body.chat_id === 11));
+});
+
+test("parallel command deliveries claim a single mission and a single reply", async t => {
+  const f = missionFixture(t);
+  const message = f.message(11, "/mission run", { from: { id: 11, is_bot: false } });
+  const calls = [];
+  const launch = () => handleUpdate({ message }, f.env, async (method, body) => calls.push({ method, body }), f.time);
+  await Promise.all([launch(), launch(), launch()]);
+  assert.deepEqual(calls.map(call => call.method), ["sendMessage"]);
+  assert.equal(f.count(), 1);
+  assert.equal((await f.read(11)).feedDemo.trigger, message.message_id);
+});
+
+test("private hive preview covers both orders and cancellation without touching feed state", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no external request"));
+  const [home] = await f.send(11, "/mission");
+  const open = home.body.reply_markup.inline_keyboard.at(-1)[0].callback_data;
+  assert.equal(open, "mission:hives");
+  const intro = await f.press(11, open);
+  const [direct] = await f.send(12, "/mission@robotcyb_bot HIVES");
+  assert.equal(direct.body.protect_content, true);
+  assert.equal(direct.body.text, intro.text);
+  assert.match(intro.text, /Симуляция · 4 улья/);
+  const [a, b] = intro.reply_markup.inline_keyboard[0];
+  for (const [id, pick, remaining, after] of [[11, a, 1, 2], [12, b, 2, 1]]) {
+    const selected = await f.press(id, pick.callback_data);
+    assert.ok(selected.text.includes("Свободно " + remaining + " из 4"));
+    assert.match(selected.text, /без согласия не меняем/);
+    const cancel = selected.reply_markup.inline_keyboard[0][0].callback_data;
+    const final = await f.press(id, cancel);
+    assert.match(final.text, /Повтор прежнего запроса сохранил отказ/);
+    assert.ok(final.text.includes("Свободно " + after + " из 4"));
+    assert.equal((await f.press(id, cancel)).text, final.text);
+    assert.match(final.text, /Реальных броней и платежей нет/);
+  }
+  assert.equal(f.count(), 0);
+  await f.press(11, "mission:step:0");
+  const before = await f.read(11);
+  await f.send(11, "/mission hives");
+  assert.deepEqual(await f.read(11), before);
+  assert.equal((await f.read(12)).feedDemo, undefined);
+  assert.equal(external.mock.callCount(), 0);
+});
+
+test("only authorized sandbox owners can view fixed hive cases", async t => {
+  const f = missionFixture(t);
+  for (const op of ["mission:hives:c", "mission:hives:cancel", "mission:hives:a:pay",
+                    "mission:hives:a:cancel:again", "mission:hives:1"]) {
+    assert.equal(await f.press(11, op), undefined);
+  }
+  assert.equal(await f.press(11, "mission:hives:a", 12), undefined);
+  assert.deepEqual(await f.send(11, "/mission hives", { forward_origin: {} }), []);
+  assert.deepEqual(await f.send(333, "/mission hives"), []);
+  await personalityStore(f.env.DB).set(11, "memoryPaused", true, f.time);
+  assert.match((await f.press(11, "mission:hives:b")).text, /на паузе/);
+  delete f.env.MISSION_SANDBOX;
+  assert.doesNotMatch(JSON.stringify(await f.send(12, "/mission hives")), /4 улья на пасеке/);
+});
+
+test("farm orders preview stays private across two users, replays and revoked consent", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no outbound transport"));
+  const [home] = await f.send(11, "/mission");
+  const button = home.body.reply_markup.inline_keyboard.flat().find(b => b.callback_data === "mission:orders");
+  const initial = await f.press(11, button.callback_data);
+  const [other] = await f.send(12, "/mission@robotcyb_bot orders");
+  assert.equal(other.body.protect_content, true);
+  assert.equal(other.body.text, initial.text);
+  assert.match(initial.text, /Доступно 12 десятков.*Доступно 4 дес.*Остаток 40 шт/su);
+  const history = await f.press(11, "mission:orders:history");
+  assert.match(history.text, /Юг просит 7.*Север просит 8.*Остаток 50 шт/su);
+  assert.equal((await f.press(11, "mission:orders:history")).text, history.text);
+  const revoked = await f.press(12, "mission:orders:withdraw");
+  assert.doesNotMatch(revoked.text, /Север просит/);
+  assert.match(revoked.text, /отозвал согласие/);
+  assert.equal(await f.press(12, "mission:orders", 11), undefined);
+  assert.equal(await f.press(11, "mission:orders:fulfill"), undefined);
+  assert.deepEqual(await f.send(333, "/mission orders"), []);
+  assert.deepEqual(await f.send(11, "/mission orders", { forward_origin: {} }), []);
+  assert.equal(f.count(), 0);
+  await personalityStore(f.env.DB).set(11, "memoryPaused", true, f.time);
+  assert.match((await f.press(11, "mission:orders")).text, /на паузе/);
+  assert.equal((await f.press(12, "mission:orders")).text, initial.text);
+  assert.equal(external.mock.callCount(), 0);
 });
