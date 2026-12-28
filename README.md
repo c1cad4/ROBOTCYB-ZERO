@@ -30,10 +30,14 @@ Check the scope of export and erasure for each enabled feature before rollout.
 делят четыре учебных улья. [Проверка с CybCore](docs/feed-mission.md) сравнивает
 оба порядка заявок в SQLite без реальных броней.
 
+В личном учебном режиме `/mission orders` показывает партии, повторные
+заявки и проверку согласия. [Как воспроизвести выдачу и повторный выбор](docs/feed-mission.md#заказы-фермы).
+Внешних рассылок, изменений кассы и списания реальных остатков нет.
+
 ## Release candidate
 
 Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
-and simulated Telegram and model calls. CI prepares four synthetic JPEGs and runs
+and simulated Telegram and model calls. CI prepares six synthetic JPEGs and runs
 the pixel OCR test with Russian Tesseract. For local OCR coverage, install Pillow,
 DejaVu Sans, Tesseract and Russian language data, then run
 

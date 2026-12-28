@@ -1,6 +1,7 @@
 // No Telegram, network, keys or database required.
 import { compareLeads, demoBoard, demoRun, evidenceText, introduction, memoryTask, missionText } from "../src/missions/demo.js";
 import { hiveScenario } from "../src/missions/hives.js";
+import { orderBoard, planOrders } from "../src/missions/orders.js";
 import { runFeedMission } from "../src/missions/feed.js";
 
 async function readExercise() {
@@ -25,6 +26,8 @@ try {
       break;
     }
     case "--hives": json([hiveScenario("a"), hiveScenario("b")]); break;
+    case "--orders": json(orderBoard()); break;
+    case "--plan-orders": json(planOrders(await readExercise())); break;
     case "--board": json(demoBoard()); break;
     case "--stdin": json(runFeedMission(await readExercise())); break;
     case "--memory-task": json(memoryTask()); break;
@@ -32,6 +35,6 @@ try {
     default: throw Error();
   }
 } catch {
-  console.error("Expected a valid local exercise. Use --hives, --board, --stdin, --memory-task or --recall.");
+  console.error("Expected a valid local exercise. Use --orders, --plan-orders, --hives, --board, --stdin, --memory-task or --recall.");
   process.exitCode = 1;
 }

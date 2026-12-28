@@ -1,4 +1,5 @@
 import { hivePreview } from "./hives.js";
+import { orderPreview } from "./orders.js";
 import { personalityStore, profileTitle } from "../personality.js";
 import { demoRun, exercise, evidenceText, introduction, missionText } from "./demo.js";
 
@@ -33,6 +34,15 @@ async function advance(db, owner, before, after, now, trigger) {
 async function view(db, owner, op, now, trigger) {
   const profile = await personalityStore(db).read(owner);
   if (profile.memoryPaused) return ["Память на паузе. Миссия не запущена."];
+  if (op === "orders" || op.startsWith("orders:")) {
+    const mode = op.split(":")[1];
+    const options = [
+      [button("После подтверждённой выдачи", "orders:history")],
+      [button("Север отозвал согласие", "orders:withdraw")],
+      [button("Исходные заявки", "orders")],
+    ];
+    return [orderPreview(mode), [...options.filter(([b]) => b.callback_data !== "mission:" + op), ...home]];
+  }
   if (op === "hives" || op.startsWith("hives:")) {
     const [, first, reset] = op.split(":");
     const rows = first
@@ -65,7 +75,7 @@ async function view(db, owner, op, now, trigger) {
     button("Один заказ", "step:" + run.jobs.length)]);
   rows.push([button("Черновик для агента", "intro")]);
   if (run.jobs.length) rows.at(-1).push(button("Сверить сбор", "proof"));
-  rows.push([button("Две заявки на ульи", "hives")]);
+  rows.push([button("Заказы фермы", "orders")], [button("Две заявки на ульи", "hives")]);
   return [run.jobs.length ? missionText(run) : manual, rows];
 }
 
@@ -75,7 +85,7 @@ export async function missionUpdate(update, env, api, now) {
   const query = update.callback_query;
   const message = query ? query.message : update.message;
   const text = typeof message.text === "string" ? message.text.trim() : "";
-  const cmd = /^\/mission(?:@robotcyb_bot)?(?:\s+(run|hives))?$/iu.exec(text);
+  const cmd = /^\/mission(?:@robotcyb_bot)?(?:\s+(run|hives|orders))?$/iu.exec(text);
   const shortcut = /^заработай на (?:следующий мешок корма|корм)[.!]?$/iu.test(text);
   if (query) {
     if (typeof query.data !== "string" || !query.data.startsWith("mission:")) return false;
@@ -86,7 +96,7 @@ export async function missionUpdate(update, env, api, now) {
       message.message_id <= 0 || message.forward_origin || message.forward_date ||
       message.sender_chat || message.via_bot || (!query && message.reply_to_message)) return true;
   const op = query ? query.data.slice(8) : shortcut ? "run" : cmd[1]?.toLowerCase() ?? "home";
-  if (query && !/^(?:home|intro|proof|hives(?::[ab](?::cancel)?)?|(?:run|step):\d{1,2})$/u.test(op)) return true;
+  if (query && !/^(?:home|intro|proof|orders(?::(?:history|withdraw))?|hives(?::[ab](?::cancel)?)?|(?:run|step):\d{1,2})$/u.test(op)) return true;
   const trigger = !query && op === "run" ? message.message_id : undefined;
   const result = await view(env.DB, owner.id, op, now, trigger)
     .catch(() => ["Симуляция временно недоступна. Проверь сохранённый этап через /mission."]);
