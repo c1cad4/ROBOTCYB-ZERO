@@ -695,3 +695,27 @@ test("GUARD readiness rejects wrong identity, webhook, public room and elevated 
  assert.equal(await observerReadiness(cfg,()=>{throw Error("private detail")}),"unavailable");
  assert.ok(methods.every(method=>Object.hasOwn(results,method)));
 });
+
+test("GUARD runtime rejects missing or shared database bindings before ingress, polling or retention",async t=>{
+  const f=setup(t,"observe");
+  const shared={prepare(){assert.fail("shared storage accessed")},batch(){assert.fail("shared storage changed")}};
+  const noApi=()=>assert.fail("Telegram called with invalid GUARD storage");
+  t.mock.method(globalThis,"fetch",noApi);
+  const base={...f.env,GUARD_CHATS:"-1",GUARD_SECRET:"x".repeat(32),GUARD_DB:shared};
+  const {webhookUpdate}=await import("../guard/worker.js");
+  for(const patch of [{GUARD_DB:undefined},{DB:shared},{AGENT_ROOM_DB:shared},{MARKET_DB:shared}]){
+    const env={...base,...patch},poll={...env,GUARD_TRANSPORT:"poll"};
+    const req=new Request("https://example.test/guard",{method:"POST",
+      headers:{"X-Telegram-Bot-Api-Secret-Token":base.GUARD_SECRET},body:JSON.stringify(msg(1,"hello"))});
+    assert.equal((await worker.fetch(req,env)).status,503);
+    assert.equal(await webhookUpdate(msg(2,"hello"),env,noApi,1000000),"blocked-storage");
+    assert.equal(await processUpdate(msg(3,"hello"),env,noApi,1000000),"blocked-storage");
+    await observePoll(poll,noApi,1000000);
+    for(const cron of ["17 2 * * *","* * * * *"]){
+      const jobs=[];
+      worker.scheduled({cron,scheduledTime:1000000},poll,{waitUntil:p=>jobs.push(p)});
+      await Promise.all(jobs);
+      assert.equal(jobs.length,0);
+    }
+  }
+});

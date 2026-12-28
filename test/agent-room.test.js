@@ -147,6 +147,27 @@ test("SCOUT uses its existing consumer for a real BOB command and preserves lega
   assert.equal(f.posts.length,1);
   assert.equal(f.posts[0].reply_parameters.message_id,7);
 });
+test("SCOUT retries isolated pre-claim transport failure and orders updates without duplicates",async t=>{
+  const f=setup(t);
+  f.changeBot(SCOUT);
+  const a={update_id:14,message:message(bot(BOB),"/ask@"+SCOUT+" Проверь тему",{message_id:7})};
+  const b={update_id:15,message:message(human(12),"/ask@"+SCOUT+" Второй вопрос",{message_id:8})};
+  f.setUpdates([b,a,a]);
+  const env={...f.env,DB:f.stage,AGENT_ROOM_DB:{...f.stage},TELEGRAM_BOT_TOKEN:"101:synthetic"};
+  let fail=true;
+  const api=async(method,body)=>{
+    if(method==="getChat"&&fail)throw Error("temporary transport failure");
+    return f.api(method,body);
+  };
+  await assert.rejects(scoutTick(env,api,[],now),/temporary transport failure/);
+  assert.equal(f.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get(),undefined);
+  assert.equal(f.posts.length,0);
+  fail=false;
+  await scoutTick(env,api,[],now);
+  await scoutTick(env,api,[],now);
+  assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[7,8]);
+  assert.equal(f.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get().content,"16");
+});
 test("Telegram webhook entry rejects unauthenticated calls and accepts both verified roles",async t=>{
   const f=setup(t);
   const {default:worker}=await import("../src/worker.js");

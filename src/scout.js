@@ -19,7 +19,13 @@ export async function scoutTick(env,api,pilots,now){
   stage="offset";
   const row=await db.prepare("SELECT content FROM everyday_items WHERE id=?").bind(key).first();
   stage="getUpdates";
-  const updates=await api("getUpdates",{offset:Number(row?.content||0),limit:50,timeout:0,allowed_updates:["message"]});
+  const offset=Number(row?.content||0);
+  if(!Number.isSafeInteger(offset)||offset<0)throw Error("Scout cursor");
+  const pending=await api("getUpdates",{offset,limit:50,timeout:0,allowed_updates:["message"]});
+  if(!Array.isArray(pending))throw Error("Scout updates");
+  const updates=pending.filter(u=>Number.isSafeInteger(u?.update_id)&&u.update_id>=offset&&u.update_id<Number.MAX_SAFE_INTEGER)
+    .sort((a,b)=>a.update_id-b.update_id);
+  let acknowledged=offset;
   if(!updates.length){
     const previous=await db.prepare("SELECT created_at FROM everyday_items WHERE id=?").bind("scout-health-v1").first();
     if(previous && now-previous.created_at<120000)return;
@@ -29,16 +35,20 @@ export async function scoutTick(env,api,pilots,now){
     outcome="idle-"+status+(member?.can_send_messages===false?"-muted":"");
   }
   for(const u of updates){
+    if(u.update_id<acknowledged)continue;
     const m=u.message;
-    const question=scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
+    const isolated=room && m?.chat?.id===room.chat;
+    // Keep an isolated update pending if verification or the attempt claim fails.
+    // Once the durable room claim exists, replay cannot duplicate an uncertain send.
+    if(isolated && me.id===room.bots[SCOUT] && me.is_bot===true){
+      stage="isolated";
+      outcome=await handleRoomAsk(m,env,api,SCOUT,now,undefined,room,undefined,{deferOnTransportError:true})?"isolated-handled":"isolated-filtered";
+    }
+    const question=isolated?undefined:scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
     stage="claim";
     const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),now).run();
-    if(!claim.meta.changes)continue;
-    if(room && m?.chat?.id===room.chat){
-      if(me.id===room.bots[SCOUT]&&me.is_bot===true)
-        outcome=await handleRoomAsk(m,env,api,SCOUT,now,undefined,room)?"isolated-handled":"isolated-filtered";
-      continue;
-    }
+    acknowledged=u.update_id+1;
+    if(!claim.meta.changes||isolated)continue;
     if(!question){outcome="filtered";continue}
     if(Math.abs(now-m.date*1000)>240000){outcome="expired";continue}
     stage="model";

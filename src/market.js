@@ -17,6 +17,12 @@ const pct = (value) => marketNumber(value) === null ? "нет данных" : Nu
 
 const freshMs = 60_000;
 const staleMs = 30 * 60_000;
+// A restored edge entry or a clock correction can put a snapshot ahead of
+// the current request. It cannot supply even an archival price in that case.
+function withinAge(snapshot,now,limit){
+  const at=snapshot?.fetchedAt;
+  return Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<limit;
+}
 
 
 async function fetchMarket(url, headers) {
@@ -40,9 +46,9 @@ async function marketSnapshot(key, headers) {
       old = await (await edge.match(cacheKey))?.json();
     } catch { /* Continue with the upstream API if edge cache is unavailable. */ }
   }
-  const last = old?.snapshot;
-  if (last && now - last.fetchedAt < freshMs) return last;
-  const stale = last && now - last.fetchedAt < staleMs ? { ...last, stale: true } : null;
+  const last=withinAge(old?.snapshot,now,staleMs)?old.snapshot:null;
+  if(withinAge(last,now,freshMs))return last;
+  const stale=last?{...last,stale:true}:null;
   const isDex=new URL(key).hostname==="api.dexscreener.com";
   if(isDex && dexRetryAt>now){
     if(stale) return stale;
@@ -104,7 +110,7 @@ async function data(key, headers = {}) {
     interval = Math.min(interval * 2, 400);
   }
   const entry = cache.get(key);
-  if (entry?.snapshot && Date.now() - entry.snapshot.fetchedAt < freshMs) return entry.snapshot;
+  if(withinAge(entry?.snapshot,Date.now(),freshMs))return entry.snapshot;
   if (entry?.retryAt > Date.now()) return marketSnapshot(key, headers);
   const deadline = Date.now() + 8000;
   activeReads.set(key, deadline);
@@ -167,7 +173,7 @@ async function displayedPool(address, token, requireFresh=false) {
     if(!requireFresh)return result;
     if(!validProjectPool(result?.pool,token)||
        result.stale||!Number.isSafeInteger(result.fetchedAt)||Date.now()-result.fetchedAt>300000||
-       result.fetchedAt>Date.now()+30000)throw Error("No fresh verified USD pool");
+       result.fetchedAt>Date.now())throw Error("No fresh verified USD pool");
     return result;
   };
   try {
