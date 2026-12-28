@@ -1380,7 +1380,10 @@ export default {
         return new Response(null,{status:404});
       try{
         const room=agentRoomConfig(env);
-        if(!room||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+        // Both participants must be eligible for the closed pilot even if private chat is public.
+        const pilots=pilotAllowlist(env);
+        if(!env.TELEGRAM_WEBHOOK_SECRET?.trim()||!room||room.people.length!==2||
+          !room.people.every(user=>pilots.includes(String(user)))||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
         // Validate migrations without fetching private rows or invoking AI.
         if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
         if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
@@ -1415,6 +1418,9 @@ export default {
             const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
               botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
             const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+            const updates=hook?.allowed_updates;
+            if(name==="robotcyb_bot"&&updates!==undefined&&
+              (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
             return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&member?.user?.id===room.bots[name]&&member.status==="member";
           })
         ]);

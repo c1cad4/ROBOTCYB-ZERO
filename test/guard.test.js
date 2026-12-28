@@ -646,3 +646,52 @@ test("GUARD inspects ordinary inline keyboards, never callback data or quoted hi
  assert.equal(await f.send(normal),"trusted-agent");
  assert.deepEqual(f.calls,[]);
 });
+
+import {observerReadiness} from "../guard/worker.js";
+function preview(t){
+ const {db,env}=setup(t,"observe");
+ const queries=[],methods=[];
+ const cfg={...env,GUARD_CHATS:"-1",GUARD_TRANSPORT:"poll",GUARD_USERNAME:"robotcyb_guard_bot",
+   GUARD_DB:{prepare(sql){queries.push(sql);return {first:()=>db.prepare(sql).get()}}}};
+ const bot={id:50,is_bot:true,username:cfg.GUARD_USERNAME};
+ const results={getMe:bot,getWebhookInfo:{url:""},getChat:{id:-1,title:"robotcyb agent",type:"group"},
+   getChatMember:{user:bot,status:"member"}};
+ const probe=(patch={})=>observerReadiness({...cfg,...patch},async url=>{
+   const method=url.split("/").pop();
+   methods.push(method);
+   return Response.json({ok:true,result:results[method]});
+ });
+ return {db,cfg,queries,methods,probe,results};
+}
+test("GUARD readiness checks only metadata and leaves queue, events and cursor untouched",async t=>{
+ const {db,queries,methods,probe}=preview(t);
+ db.exec("INSERT INTO guard_poll VALUES(1,17,42,'idle'); PRAGMA query_only=ON");
+ assert.equal(await probe(),"ready");
+ assert.deepEqual(methods,["getMe","getWebhookInfo","getChat","getChatMember"]);
+ assert.equal(queries.length,7);
+ for(const sql of queries)assert.match(sql,/^SELECT [a-z_,]+ FROM [a-z_]+ LIMIT 0$/);
+ assert.equal(db.prepare("SELECT cursor FROM guard_poll").get().cursor,17);
+});
+test("GUARD readiness rejects shared bindings and missing schema before Telegram",async t=>{
+ const {cfg,db,methods,probe}=preview(t);
+ for(const patch of [{DB:cfg.GUARD_DB},{MARKET_DB:cfg.GUARD_DB},{AGENT_ROOM_DB:cfg.GUARD_DB},
+    {GUARD_MODE:"challenge"},{GUARD_CHATS:"-1,-2"},{GUARD_TRANSPORT:"webhook"}]){
+   assert.equal(await probe(patch),"configuration");
+ }
+ db.exec("DROP TABLE guard_cases");
+ assert.equal(await probe(),"schema");
+ assert.deepEqual(methods,[]);
+});
+test("GUARD readiness rejects wrong identity, webhook, public room and elevated membership",async t=>{
+ const {cfg,results,probe,methods}=preview(t);
+ results.getChatMember.status="administrator";
+ assert.equal(await probe(),"membership-required");
+ results.getChat.username="open";
+ assert.equal(await probe(),"wrong-room");
+ results.getWebhookInfo.url="https://other.invalid";
+ assert.equal(await probe(),"webhook-present");
+ results.getMe.id=99;
+ assert.equal(await probe(),"wrong-bot");
+ assert.equal(await observerReadiness(cfg,()=>{throw Error("private detail")}),"unavailable");
+ assert.ok(methods.every(method=>Object.hasOwn(results,method)));
+});

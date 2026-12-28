@@ -195,24 +195,52 @@ export function telegram(token,{fetcher=globalThis.fetch,readOnly=false}={}){
     }finally{clearTimeout(timer)}
   };
 }
+function observerConfigured(env){
+  return env.GUARD_TRANSPORT==="poll"&&env.GUARD_MODE==="observe"&&env.GUARD_TOKEN&&
+    /^-[1-9]\d*$/.test(env.GUARD_CHATS)&&Number.isSafeInteger(Number(env.GUARD_CHATS));
+}
+async function observerIdentity(env,call,chat){
+  const me=await call("getMe");
+  if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
+     String(me.id)!==env.GUARD_TOKEN.split(":")[0])return "wrong-bot";
+  const hook=await call("getWebhookInfo");
+  if(hook?.url!=="")return "webhook-present";
+  const group=await call("getChat",{chat_id:chat});
+  if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
+     !["group","supergroup"].includes(group.type))return "wrong-room";
+  const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
+  if(member?.user?.id!==me.id||member.status!=="member")return "membership-required";
+  return "ready";
+}
+
+// Internal staging probe. No public route, queue access, cursor writes or moderation.
+export async function observerReadiness(env,fetcher=globalThis.fetch){
+  const db=env.GUARD_DB;
+  if(!observerConfigured(env)||!db||[env.DB,env.AGENT_ROOM_DB,env.MARKET_DB].includes(db))return "configuration";
+  try{
+    for(const fields of [
+      "singleton,cursor,updated_at,state FROM guard_poll",
+      "chat,seq,actor,at,kind,result FROM events",
+      "chat,locked_until FROM rooms",
+      "chat,actor,nonce,answer,expires,tries,verified_until FROM challenges",
+      "chat,seq,at,members FROM guard_join_batches",
+      "chat,case_id,reporter,target,target_message,category,state,created_at,updated_at,appealed_at FROM guard_cases",
+      "chat,attempted_at,category,outcome FROM guard_notices",
+    ])await db.prepare("SELECT "+fields+" LIMIT 0").first();
+  }catch{return "schema"}
+  try{
+    return await observerIdentity(env,telegram(env.GUARD_TOKEN,{fetcher,readOnly:true}),Number(env.GUARD_CHATS));
+  }catch{return "unavailable"}
+}
 export async function observePoll(env,api,now){
-  if(env.GUARD_TRANSPORT!=="poll"||env.GUARD_MODE!=="observe"||!env.GUARD_TOKEN||
-     !/^-[1-9]\d*$/.test(env.GUARD_CHATS)||!Number.isSafeInteger(Number(env.GUARD_CHATS)))return;
+  if(!observerConfigured(env))return;
   const db=env.GUARD_DB,chat=Number(env.GUARD_CHATS);
   const old=await bind(db,"SELECT cursor FROM guard_poll WHERE singleton=?",1).first();
   let cursor=old?.cursor||0,state="unavailable",stage="preflight";
   const call=(method,body)=>{stage=method;return api(method,body)};
   try{
-    const me=await call("getMe");
-    if(!me?.is_bot||!id(me.id)||me.username?.toLowerCase()!=="robotcyb_guard_bot"||
-       String(me.id)!==env.GUARD_TOKEN.split(":")[0]){state="wrong-bot";return}
-    const hook=await call("getWebhookInfo");
-    if(hook?.url!==""){state="webhook-present";return}
-    const group=await call("getChat",{chat_id:chat});
-    if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
-       !["group","supergroup"].includes(group.type)){state="wrong-room";return}
-    const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
-    if(member?.user?.id!==me.id||member.status!=="member"){state="membership-required";return}
+    const readiness=await observerIdentity(env,call,chat);
+    if(readiness!=="ready"){state=readiness;return}
     const updates=await call("getUpdates",{offset:cursor,timeout:0,limit:20,allowed_updates:["message","edited_message"]});
     stage="events";
     if(!Array.isArray(updates))throw Error("telegram-json");

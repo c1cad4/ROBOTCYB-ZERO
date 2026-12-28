@@ -615,9 +615,9 @@ test("inactive candidate readiness is read-only and requires correct membership,
    assert.match(sql,/^SELECT .* LIMIT 0$/);
    const stmt=primary.prepare(sql);return {first:()=>stmt.get()};
  }};
- const env={...f.env,DB,AI:{run:()=>assert.fail("no inference in readiness")},AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
+ const env={...f.env,DB,AI:{run:()=>assert.fail("no inference in readiness")},PILOT_USER_IDS:"11,12",TELEGRAM_WEBHOOK_SECRET:"fixture-only",AGENT_ROOM_PREVIEW_KEY:"fixture-private-key",AGENT_ROOM_PREVIEW_UNTIL:String(Date.now()+60000),
    TELEGRAM_BOT_TOKEN:"101:fixture",SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture",AGENT_ROOM_REACTIONS:"on",AGENT_ROOM_NETWORK:"on"};
- let bobHook="",badMember=false;const calls=[];
+ let bobHook="",badMember=false,allowed;const calls=[];
  t.mock.method(globalThis,"fetch",async(address,options)=>{
    const match=/^https:\/\/api\.telegram\.org\/bot(101|102|103):fixture\/(\w+)$/u.exec(String(address));
    assert.ok(match);
@@ -625,7 +625,7 @@ test("inactive candidate readiness is read-only and requires correct membership,
    calls.push(method);
    const body=JSON.parse(options.body);
    if(method==="getMe")return Response.json({ok:true,result:bot(name)});
-   if(method==="getWebhookInfo")return Response.json({ok:true,result:{url:name===MAIN?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":name===BOB?bobHook:""}});
+   if(method==="getWebhookInfo")return Response.json({ok:true,result:{allowed_updates:allowed,url:name===MAIN?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":name===BOB?bobHook:""}});
    if(method==="getChatMember"){
      assert.equal(body.chat_id,cfg.chat);assert.equal(body.user_id,botIds[name]);
      return Response.json({ok:true,result:{user:bot(name),status:badMember&&name===SCOUT?"administrator":"member"}});
@@ -636,6 +636,10 @@ test("inactive candidate readiness is read-only and requires correct membership,
  });
  const path="/__agent_room_preview_ready",host="https://01234567-robotcyb-zero-staging.dmitry-suh.workers.dev";
  const run=(e=env,key="fixture-private-key",origin=host)=>worker.fetch(new Request(origin+path,{headers:{"X-Agent-Room-Preview":key}}),e);
+ for(const patch of [{TELEGRAM_WEBHOOK_SECRET:" "},{PILOT_USER_IDS:"11,112",PUBLIC_PRIVATE_ACCESS:"true"},
+   {AGENT_ROOM_CONFIG:JSON.stringify({...cfg,people:[11]})}]){
+   assert.equal((await run({...env,...patch})).status,503);
+ }
  assert.equal((await run(env,"bad-key")).status,404);
  assert.equal((await run(env,"fixture-private-key","https://robotcyb-zero-staging.dmitry-suh.workers.dev")).status,404);
  assert.equal((await run({...env,AGENT_ROOM_REACTIONS:"off"})).status,503);
@@ -655,6 +659,10 @@ test("inactive candidate readiness is read-only and requires correct membership,
  let checked=0;const market={prepare(sql){assert.match(sql,/FROM project_(?:quotes|quote_health) LIMIT 0/u);return {first(){checked++;return null}}}};
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:market})).status,204);assert.equal(checked,2);
  assert.equal((await run()).status,204,JSON.stringify(calls));
+ for(const [types,status] of [[["message"],503],[["callback_query"],503],["message",503],[[],204],[["message","callback_query"],204]]){
+   allowed=types;
+   assert.equal((await run()).status,status);
+ }
  badMember=true;assert.equal((await run()).status,503);badMember=false;
  bobHook="https://other.invalid";assert.equal((await run()).status,503);
  assert.ok(calls.every(m=>["getMe","getWebhookInfo","getChat","getChatAdministrators","getChatMember"].includes(m)));
