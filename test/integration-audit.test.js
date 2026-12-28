@@ -605,3 +605,50 @@ test("parallel command deliveries claim a single mission and a single reply", as
   assert.equal(f.count(), 1);
   assert.equal((await f.read(11)).feedDemo.trigger, message.message_id);
 });
+
+test("private hive preview covers both orders and cancellation without touching feed state", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no external request"));
+  const [home] = await f.send(11, "/mission");
+  const open = home.body.reply_markup.inline_keyboard.at(-1)[0].callback_data;
+  assert.equal(open, "mission:hives");
+  const intro = await f.press(11, open);
+  const [direct] = await f.send(12, "/mission@robotcyb_bot HIVES");
+  assert.equal(direct.body.protect_content, true);
+  assert.equal(direct.body.text, intro.text);
+  assert.match(intro.text, /Симуляция · 4 улья/);
+  const [a, b] = intro.reply_markup.inline_keyboard[0];
+  for (const [id, pick, remaining, after] of [[11, a, 1, 2], [12, b, 2, 1]]) {
+    const selected = await f.press(id, pick.callback_data);
+    assert.ok(selected.text.includes("Свободно " + remaining + " из 4"));
+    assert.match(selected.text, /без согласия не меняем/);
+    const cancel = selected.reply_markup.inline_keyboard[0][0].callback_data;
+    const final = await f.press(id, cancel);
+    assert.match(final.text, /Повтор прежнего запроса сохранил отказ/);
+    assert.ok(final.text.includes("Свободно " + after + " из 4"));
+    assert.equal((await f.press(id, cancel)).text, final.text);
+    assert.match(final.text, /Реальных броней и платежей нет/);
+  }
+  assert.equal(f.count(), 0);
+  await f.press(11, "mission:step:0");
+  const before = await f.read(11);
+  await f.send(11, "/mission hives");
+  assert.deepEqual(await f.read(11), before);
+  assert.equal((await f.read(12)).feedDemo, undefined);
+  assert.equal(external.mock.callCount(), 0);
+});
+
+test("only authorized sandbox owners can view fixed hive cases", async t => {
+  const f = missionFixture(t);
+  for (const op of ["mission:hives:c", "mission:hives:cancel", "mission:hives:a:pay",
+                    "mission:hives:a:cancel:again", "mission:hives:1"]) {
+    assert.equal(await f.press(11, op), undefined);
+  }
+  assert.equal(await f.press(11, "mission:hives:a", 12), undefined);
+  assert.deepEqual(await f.send(11, "/mission hives", { forward_origin: {} }), []);
+  assert.deepEqual(await f.send(333, "/mission hives"), []);
+  await personalityStore(f.env.DB).set(11, "memoryPaused", true, f.time);
+  assert.match((await f.press(11, "mission:hives:b")).text, /на паузе/);
+  delete f.env.MISSION_SANDBOX;
+  assert.doesNotMatch(JSON.stringify(await f.send(12, "/mission hives")), /4 улья на пасеке/);
+});

@@ -26,6 +26,10 @@ Check the scope of export and erasure for each enabled feature before rollout.
 условный баланс. Реальных платежей и внешних рассылок нет. Режим Telegram
 выключен по умолчанию.
 
+В том же закрытом пилоте команда `/mission hives` показывает, как две заявки
+делят четыре учебных улья. [Проверка с CybCore](docs/feed-mission.md) сравнивает
+оба порядка заявок в SQLite без реальных броней.
+
 ## Release candidate
 
 Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
