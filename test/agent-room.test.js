@@ -636,7 +636,7 @@ test("inactive candidate readiness is read-only and requires correct membership,
  });
  const path="/__agent_room_preview_ready",host="https://01234567-robotcyb-zero-staging.dmitry-suh.workers.dev";
  const run=(e=env,key="fixture-private-key",origin=host)=>worker.fetch(new Request(origin+path,{headers:{"X-Agent-Room-Preview":key}}),e);
- for(const patch of [{TELEGRAM_WEBHOOK_SECRET:" "},{PILOT_USER_IDS:"11,112",PUBLIC_PRIVATE_ACCESS:"true"},
+ for(const patch of [{TELEGRAM_WEBHOOK_SECRET:" "},{PILOT_USER_IDS:""}, {PILOT_USER_IDS:" , "},
    {AGENT_ROOM_CONFIG:JSON.stringify({...cfg,people:[11]})}]){
    assert.equal((await run({...env,...patch})).status,503);
  }
@@ -659,6 +659,11 @@ test("inactive candidate readiness is read-only and requires correct membership,
  let checked=0;const market={prepare(sql){assert.match(sql,/FROM project_(?:quotes|quote_health) LIMIT 0/u);return {first(){checked++;return null}}}};
  assert.equal((await run({...env,AGENT_ROOM_MARKET_REQUIRED:"on",MARKET_DB:market})).status,204);assert.equal(checked,2);
  assert.equal((await run()).status,204,JSON.stringify(calls));
+ // Room access is scoped to AGENT_ROOM_CONFIG. No legacy privilege is required.
+ for(const PILOT_USER_IDS of ["11","99"]){
+   assert.equal((await run({...env,PILOT_USER_IDS})).status,204);
+   assert.equal((await run({...env,PILOT_USER_IDS,PUBLIC_PRIVATE_ACCESS:"true"})).status,204);
+ }
  for(const [types,status] of [[["message"],503],[["callback_query"],503],["message",503],[[],204],[["message","callback_query"],204]]){
    allowed=types;
    assert.equal((await run()).status,status);

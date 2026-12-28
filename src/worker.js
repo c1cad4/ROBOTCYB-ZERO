@@ -1380,10 +1380,12 @@ export default {
         return new Response(null,{status:404});
       try{
         const room=agentRoomConfig(env);
-        // Both participants must be eligible for the closed pilot even if private chat is public.
-        const pilots=pilotAllowlist(env);
-        if(!env.TELEGRAM_WEBHOOK_SECRET?.trim()||!room||room.people.length!==2||
-          !room.people.every(user=>pilots.includes(String(user)))||env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+        // Webhook ingress needs the legacy list. The isolated room uses its own
+        // approved people, who need no access to unrelated pilot features.
+        const ingressReady=env.TELEGRAM_WEBHOOK_SECRET?.trim()&&
+          pilotAllowlist(env).some(value=>/^[1-9][0-9]*$/u.test(value)&&Number.isSafeInteger(Number(value)));
+        if(!ingressReady||!room||room.people.length!==2||
+          env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
         // Validate migrations without fetching private rows or invoking AI.
         if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
         if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
