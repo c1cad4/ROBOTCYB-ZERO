@@ -59,11 +59,11 @@ export async function sharedChat(update, env, api, allowed, now=Date.now(),scout
         await roomApi("sendMessage",{chat_id:room.chat,text:"Расписание настраивает создатель закрытой группы."});
         return;
       }
-      if(!/^\/social(?:@robotcyb_bot)?(?:\s+(?:(?:дайджест|новости)\s+ии|стоп|off))?\s*$/iu.test(message.text.trim())){
-        await roomApi("sendMessage",{chat_id:room.chat,text:"Для закрытой группы: /social дайджест ии, /social новости ии, /social стоп."});
+      if(!/^\/social(?:@robotcyb_bot)?(?:\s+(?:(?:дайджест|новости|воскресенье)\s+ии|стоп|off))?\s*$/iu.test(message.text.trim())){
+        await roomApi("sendMessage",{chat_id:room.chat,text:"В закрытой группе доступны /social воскресенье ии, /social дайджест ии, /social новости ии, /social стоп."});
         return;
       }
-      return socialCommand(message,{DB:env.AGENT_ROOM_DB},roomApi,MAIN,now);
+      return socialCommand(message,{DB:env.AGENT_ROOM_DB},roomApi,MAIN,now,true);
     }
     const committee= /^\/council(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text?.trim()??"")
       || (message.from?.is_bot===true && message.reply_to_message?.from?.id===room.bots[MAIN]

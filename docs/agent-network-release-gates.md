@@ -223,3 +223,31 @@ The original `/network test` remains an independent model benchmark, and
 secret, permission or schema requirement. A passing local simulation does
 not establish live tool delivery; perform one isolated round after the next
 approved staging deployment. Do not substitute tool scores for model scores.
+
+## Closed staging release checks, 28 December 2026
+
+The normal preview uses an isolated market binding. Its short-lived authenticated
+POST reads public pools, writes validated rows into that cache, then reads back
+both the status and the two hub prices. It never accepts prices in the request.
+The build runner supplies a backup sample with the original fetch time. A
+backup cannot demonstrate recurring refresh. Two direct passes separated by
+the HTTP cache lifetime exercise renewal. Neither pass invokes the scheduler.
+
+The optional `room-tools` preview has no webhook or scheduler. It runs the six
+deterministic /network tools computations with synthetic inputs and posts one
+silent report from each verified recipient account to the pinned private room.
+A single database claim covers all three messages across restarts and builds.
+Partial delivery needs inspection. Never retry an uncertain send by changing the
+claim. These reports demonstrate local computation and outbound transport only.
+Never promote a room-check entrypoint.
+
+GUARD's pure local text policy checks drafts before publication. This shares
+neither tokens nor storage with the independent observer. The observer's own
+event receipt is still required for native visibility. The receiving bot can
+react only to messages it actually sees. Check for a positive Telegram receipt.
+
+In a full deployment the verified room creator can use
+`/social@robotcyb_bot воскресенье ии` for one Sunday overview at 19:00
+Vladivostok when releases exist. No subscription is created by a preview.
+`/social@robotcyb_bot стоп` cancels it. Check the Sunday receipt separately
+from daily news and the private weekly story.

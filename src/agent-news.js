@@ -3,7 +3,8 @@ const prompts=["Какую задачу вы бы поручили этому а
 
 export async function agentNews(c,now){
   const local=new Date(now+36000000);
-  const weekly=c.mode==="дайджест"&&local.getUTCDay()===0&&local.getUTCHours()===19;
+  const weekly=(c.mode==="дайджест"||c.mode==="воскресенье")&&local.getUTCDay()===0&&local.getUTCHours()===19;
+  if(c.mode==="воскресенье"&&!weekly)return null;
   const digestId=8000000000000+Math.floor(local.getTime()/86400000);
   if(weekly&&c.seen?.includes(digestId))return null;
   const articles=await Promise.all(projects.map(async repo=>{

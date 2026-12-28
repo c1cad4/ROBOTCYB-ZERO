@@ -285,3 +285,51 @@ test("only intact identical or newer snapshots suppress an unchanged-pair warnin
   assert.equal(await poll(),0);
   assert.equal(warnings.length,2);
 });
+
+test("staging warmup proves two hub rows, retains the source timestamp and never trusts an unlisted pool", async t => {
+  const {warmProjectQuotes,hubQuotes} = await import("../src/market.js");
+  const {db,sql} = quoteStore(t);
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const a={mint:robotMint,address:robotPool,price:0.01,reserve:87,fetchedAt:now-1000,source:"GeckoTerminal"};
+  const b={...a,mint:farmMint,address:farmPool,price:0.02};
+  const bootstrap=[{...a,price:0.03},b];
+  const start=await warmProjectQuotes(db,async()=>[a],bootstrap);
+  assert.deepEqual(start,{direct:1,backup:1,updated:2,fresh:2,displayed:2});
+  assert.match(await hubQuotes(db,now,"ru"),/0\.01.*0\.02/s);
+  assert.equal(sql.prepare("SELECT max(fetched_at) t FROM project_quotes").get().t,now-1000);
+  assert.deepEqual(await warmProjectQuotes(db,async()=>[a],bootstrap),{...start,updated:0});
+  now+=300000;
+  const fake=[{...a,fetchedAt:now+1},{...b,fetchedAt:now,address:otherPool},b];
+  assert.deepEqual(await warmProjectQuotes(db,async()=>[],fake),{direct:0,backup:0,updated:0,fresh:0,displayed:0});
+  assert.doesNotMatch(await hubQuotes(db,now,"ru"),/\$[0-9]/);
+});
+
+test("a slow feed is aged at completion and can't pin the hub to a future snapshot",async t=>{
+  const {db,sql}=quoteStore(t);
+  let now=Date.now();
+  t.mock.method(Date,"now",()=>now);
+  const a={mint:robotMint,address:robotPool,price:0.01,reserve:87,fetchedAt:now-295000,source:"GeckoTerminal"};
+  const b={...a,mint:farmMint,address:farmPool};
+  assert.equal(await refreshProjectQuotes(db,undefined,async()=>{
+    now+=31000;
+    return [a,{...b,fetchedAt:now}];
+  }),1);
+  assert.equal(sql.prepare("SELECT mint FROM project_quotes").get().mint,farmMint);
+  assert.equal(await refreshProjectQuotes(db,now,async()=>[{...b,fetchedAt:now+1}]),0);
+});
+
+test("project cards can use verified fresh D1 prices without waiting for provider timeouts", async t=>{
+  const {marketReply}=await import("../src/market.js?cards-d1");
+  const {db}=quoteStore(t);
+  const now=Date.now();
+  const a={mint:robotMint,address:robotPool,price:0.01,reserve:87,fetchedAt:now,source:"GeckoTerminal"};
+  const b={...a,mint:farmMint,address:farmPool,price:0.02};
+  await refreshProjectQuotes(db,now,async()=>[a,b]);
+  let requests=0;
+  t.mock.method(globalThis,"fetch",async()=>{requests++;return new Response(null,{status:503})});
+  const text=await marketReply("Наши токены",{MARKET_DB:db});
+  assert.equal(requests,0);
+  assert.match(text,/RobotCYB.*0,01.*CicadaFarm.*0,02/s);
+  assert.doesNotMatch(text,/архивный/);
+});

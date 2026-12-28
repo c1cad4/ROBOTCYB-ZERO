@@ -1,2 +1,2 @@
-import {preview} from "./worker.js";
-export default {fetch:(req,env)=>preview(req,env,false,true)};
+import {preview,visibilityCheck} from "./worker.js";
+export default {fetch:(req,env)=>preview(req,env,visibilityCheck)};

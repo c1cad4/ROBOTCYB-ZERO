@@ -1,3 +1,4 @@
+import {safeAgentDraft} from "../guard/policy.js";
 import {react} from "./reactions.js";
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
@@ -142,7 +143,10 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
     .bind(cfg.chat,name,m.message_id,now,cfg.chat,name,now-60000).run();
   if(claim.meta?.changes!==1)return true;
   let answerText;
-  try { answerText=sendSafe(await answer(name,p,env.AI)); } catch {}
+  try {
+    const draft=await answer(name,p,env.AI);
+    if(safeAgentDraft(draft))answerText=sendSafe(draft);
+  } catch {}
   if (!await verifyAgentRoom(api,cfg)) {
     await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'").bind(cfg.chat,name,m.message_id).run();
     return true;
@@ -156,8 +160,10 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
     if(p.relay&&observe)try{await observe(p,answerText||"Не удалось подготовить ответ.",sent.message_id);}catch{}
     // Explicit, separately configurable pilot feature. Only after a confirmed
     // answer and one durable claim; reaction failure cannot change the receipt.
-    if(answerText&&env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off")
-      await react({...m,text:p.q},scopedRoomApi(api,cfg),{vary:true});
+    if(answerText&&env.AGENT_ROOM_REACTIONS==="on"&&env.TELEGRAM_REACTIONS!=="off"){
+      const outcome=await react({...m,text:p.q},scopedRoomApi(api,cfg),{vary:true});
+      if(outcome)console.info("agent_room_reaction",{sender:m.from.is_bot?"bot":"human",outcome});
+    }
   } catch {
     try { await db.prepare("UPDATE agent_room_attempts SET state='unknown' WHERE chat_id=? AND receiver=? AND incoming_id=? AND state='started'").bind(cfg.chat,name,m.message_id).run(); }catch{}
   }

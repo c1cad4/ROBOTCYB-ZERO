@@ -327,6 +327,8 @@ export async function marketReply(source, env) {
     const selected = both ? Object.values(tokens) : [tokens[project[1].toLowerCase() === "robotcyb" ? "robotcyb" : "cicadafarm"]];
     let chain;
     const cards = await Promise.all(selected.map(async (token) => {
+      const recent=await recentCard(isolatedMarket(env),token);
+      if(recent)return recent;
       try {
         return poolCard(await displayedPool(undefined, token), token);
       } catch (error) {
@@ -432,7 +434,7 @@ function hubSource(row, token) {
 function newestQuote(rows, token, now) {
   let best, conflict=false;
   for(const row of rows) {
-    if(!hubSource(row,token) || row.fetchedAt-now>30000 || now-row.fetchedAt>300000)continue;
+    if(!hubSource(row,token) || row.fetchedAt>now || now-row.fetchedAt>300000)continue;
     if(!best || row.fetchedAt>best.fetchedAt) {
       best=row;
       conflict=false;
@@ -450,6 +452,8 @@ const readRows = async collect => {
 
 export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
   const rows=await readRows(collect);
+  // Wall time must include provider failover, which can take over 30 seconds.
+  now??=Date.now();
   let accepted=0, alreadyStored=0;
   let reserves;
   for(const token of Object.values(tokens)){
@@ -475,7 +479,7 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
             .bind(token.mint).first();
           const current=JSON.parse(stored.payload);
           if(hubSource(current,token) && current.fetchedAt===stored.fetched_at &&
-             current.fetchedAt<=now+30000 && (current.fetchedAt>row.fetchedAt ||
+             current.fetchedAt<=now && (current.fetchedAt>row.fetchedAt ||
                (current.fetchedAt===row.fetchedAt && current.price===row.price && current.reserve===row.reserve)))
             alreadyStored++;
         } catch { /* Missing or malformed data must still raise the incomplete-pair warning. */ }
@@ -499,6 +503,40 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
   if(accepted+alreadyStored!==2)console.warn("incomplete_project_quotes",{accepted,alreadyStored});
   return accepted;
 }
+// The release runner has a separate network path. Its public snapshots can
+// bridge an upstream outage at startup, never refresh themselves or override
+// a live quote. No data comes from the request body.
+export async function warmProjectQuotes(db,collect=collectPublicPools,backup=samples){
+  const live=await readRows(collect),now=Date.now();
+  const rows=[];
+  let direct=0;
+  for(const token of Object.values(tokens)){
+    const current=newestQuote(live,token,now);
+    const row=current??newestQuote(backup,token,now);
+    if(current)direct++;
+    if(row)rows.push(row);
+  }
+  const updated=await refreshProjectQuotes(db,now,async()=>rows);
+  const status=await projectQuoteStatus(db);
+  const hub=await hubQuotes(db,Date.now(),"ru");
+  return {direct,backup:rows.length-direct,updated,fresh:status.filter(q=>q.state==="fresh").length,
+    displayed:hub.split("\n").filter(line=>/^(ROBOTCYB|CICADAFARM)  \$[0-9]/.test(line)).length};
+}
+
+async function recentCard(db,token){
+  if(!db)return null;
+  try{
+    const data=await bounded(db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?").bind(token.mint).first(),700);
+    if(!data)return null;
+    const row=JSON.parse(data.payload),now=Date.now();
+    if(!hubSource(row,token)||row.fetchedAt!==data.fetched_at||row.fetchedAt>now||now-row.fetchedAt>300000)return null;
+    return [token.name+" · Solana", "Цена токена в пуле: "+money(row.price),
+      "Ликвидность пула: "+money(row.reserve),"Объём пула за 24 ч: "+money(row.volume),
+      "Источник: "+row.source+" · "+new Date(row.fetchedAt).toISOString().slice(0,16).replace("T"," ")+" UTC",
+      "https://www.geckoterminal.com/ru/solana/pools/"+row.address].join("\n");
+  }catch{return null}
+}
+
 export async function storedQuote(db,token,now=Date.now()){
   if(!db)return null;
   try{

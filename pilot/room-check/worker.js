@@ -15,7 +15,7 @@ const lines=[
 ];
 const reply=(status,body)=>new Response(body?JSON.stringify(body):null,{status,headers:{"Cache-Control":"no-store"}});
 
-function client(token,room){
+export function client(token,room){
   return async(method,body)=>{
     if(body.chat_id!==room.chat||!["getChat","getChatAdministrators","sendMessage","setMessageReaction"].includes(method))throw Error("scope");
     const response=await fetch("https://api.telegram.org/bot"+token+"/"+method,{
@@ -164,7 +164,7 @@ async function reactionCheck(env){
   return reply(r.status==="confirmed"?200:502,{messages:3,reactions:r.reactions.length,review:r.review});
 }
 
-export async function preview(request,env,reactionsOnly=false,addressed=false){
+export async function preview(request,env,checkOnce){
     const url=new URL(request.url);
     if(url.pathname==="/health"&&request.method==="GET")return new Response("ok");
     if(url.pathname==="/telegram")return reply(403);
@@ -190,7 +190,9 @@ export async function preview(request,env,reactionsOnly=false,addressed=false){
       }
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
       if(check.status!==204)return reply(check.status);
-      return reactionsOnly?await reactionCheck(env):await run(env,addressed);
+      return await checkOnce(env);
     }catch{return reply(503)}
 }
-export default {fetch:(req,env)=>preview(req,env)};
+export const visibilityCheck=env=>run(env,true);
+export {reactionCheck};
+export default {fetch:(req,env)=>preview(req,env,e=>run(e,false))};

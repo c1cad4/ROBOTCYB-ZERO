@@ -1,3 +1,4 @@
+import {safeAgentDraft} from "../guard/policy.js";
 import {agentRoomConfig,privateRoom,verifyAgentRoom,MAIN,SCOUT,BOB,roomReceipt} from "./agent-room.js";
 import {chatCompletion,chatProbe,modelText} from "./chat-provider.js";
 import {bounded} from "./deadline.js";
@@ -56,6 +57,29 @@ export function probeVerdict(text,expected){
   return probeValue(text)===expected?"pass":"fail";
 }
 const route=(sender,receiver,question,expected)=>({sender,receiver,question,...(expected===undefined?{}:{expected}),state:"queued",attempts:0});
+function controlTasks(tools){
+  return probes.map((args,index)=>({...route(...args),...(tools?{input:{...structures[index]}}:{})}));
+}
+
+// Use the exact /network tools inputs and evaluator for a compact, one-off
+// rehearsal. Two directed computations per recipient, one Telegram receipt
+// per recipient. This never claims that a peer saw another bot's message.
+export function instrumentReports(){
+  const labels={elapsed:"Задержка в мс",unique:"Отправок при повторе события",
+    all_passed:"Все 10 проверок пройдены",remaining:"Осталось обменов",
+    percent:"Ошибки в процентах",completed:"Есть подтверждённый результат"};
+  const reports=new Map();
+  for(const task of controlTasks(true)){
+    const result=structuredControl(task.input);
+    if(probeVerdict(result,task.expected)!=="pass")throw Error("instrument");
+    const lines=reports.get(task.receiver)??[];
+    lines.push(names[task.sender]+" → "+names[task.receiver]+" · "+labels[task.input.op]+" — "+result);
+    reports.set(task.receiver,lines);
+  }
+  return [...reports].map(([receiver,lines])=>({
+    receiver,checks:lines.length,text:["Проверка инструментов · тестовые данные",...lines].join("\n")
+  }));
+}
 export const networkEnabled=env=>env.AGENT_ROOM_NETWORK==="on"&&!!agentRoomConfig(env);
 function safeMessage(m,room,now){
   return privateRoom(m?.chat,room)&&!m.is_topic_message&&m.message_thread_id==null
@@ -143,7 +167,7 @@ export async function networkCommand(m,env,mainApi,room,now=Date.now()){
   if(q&&m.from.id!==room.owner){await feedback("Agent Network · Запустить совет может только создатель закрытой группы. Участникам доступны /network test, /network tools и /network status.");return true;}
   const id="agent-network:"+room.chat+":"+m.message_id;
   const tools=op==="tools";
-  const tasks=op==="test"||tools?probes.map((args,index)=>({...route(...args),...(tools?{input:structures[index]}:{})})):[
+  const tasks=op==="test"||tools?controlTasks(tools):[
     route(MAIN,SCOUT,q),route(SCOUT,BOB,q),route(BOB,MAIN,q)
   ];
   for(const [index,task] of tasks.entries()){task.task_id=m.message_id+":"+index;task.correlation_id=String(m.message_id);task.created_at=now;task.deadline=now+15*60000;}
@@ -239,7 +263,8 @@ export async function networkTick(env,apis,now=Date.now(),answer=modelAnswer){
           text=structuredControl(task.input)??"";
         }else{
           if(job.mode==="test")task.model_attempts=1;
-          text=safeText(await answer(task,job,env,false));
+          const draft=await answer(task,job,env,false);
+          if(job.mode==="test"||safeAgentDraft(draft))text=safeText(draft);
         }
         reason=classifyProbe(text,task.expected);
       }
