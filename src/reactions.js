@@ -23,7 +23,13 @@ export async function react(m,api,{vary=false}={}){
       Array.isArray(chat.available_reactions)&&chat.available_reactions.some(r=>r.type==="emoji"&&r.emoji===e));
     // Stable variety across messages; repeat deliveries never change the choice.
     const emoji=eligible[vary?m.message_id%eligible.length:0];
-    if(emoji)await bounded(api("setMessageReaction",{chat_id,message_id:m.message_id,
+    if(!emoji)return;
+    const ok=await bounded(api("setMessageReaction",{chat_id,message_id:m.message_id,
       reaction:[{type:"emoji",emoji}],is_big:false}),1800);
-  }catch{console.warn("telegram_reaction_unavailable");}
+    return ok===true?"confirmed":"unknown";
+  }catch(error){
+    if(error?.reactionNotVisible)return "not_visible";
+    if(Number.isInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500)return "failed";
+    return "unknown";
+  }
 }

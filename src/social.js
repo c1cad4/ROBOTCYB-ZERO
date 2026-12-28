@@ -3,7 +3,8 @@ import {validStyle,promptFor,recordPrompt,recordResponse,tone} from "./social-vo
 // Group-only settings: no transcript, member list or private profile.
 const title="RobotCYB · Сообщество 1";
 const hour=3600000;
-const modes={"дайджест":[8,13,19],"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
+const modes={"воскресенье":[19],"дайджест":[8,13,19],"новости":[8,13,19],"тихо":[9,18],"активно":[8,12,16,20],"ведущий":[8,10,12,14,16,18,20]};
+const newsMode=mode=>["воскресенье","новости","дайджест"].includes(mode);
 const topics={
  "идеи":["Какую задачу вы давно хотите автоматизировать?","Какой совет вы проверили на практике и передумали?","Что можно улучшить в нашем сообществе за один день?","Какой проект вы бы начали с нулевым бюджетом?","Какая мелочь экономит вам час в неделю?","Чему вы научились у человека из другой профессии?","Какой вопрос вы хотели бы задать всей группе?","Каким результатом недели хочется поделиться?"],
  "ферма":["Что первым делом проверяете утром в хозяйстве?","Как вы считаете запас корма до следующей поставки?","Какой датчик на ферме оказался действительно полезным?","Что бы вы автоматизировали при нехватке электричества?","Как сравниваете цену мешков разного веса?","Какую ошибку в начале сезона можно предотвратить зимой?","Что из самодельного служит дольше покупного?","Какие записи помогают вам планировать закупки?"],
@@ -23,10 +24,15 @@ export async function admin(api,chat,id){
 }
 export function nextSlot(now,mode){
   const day=Math.floor((now+10*hour)/(24*hour))*24*hour-10*hour;
+  if(mode==="воскресенье"){
+    const days=(7-new Date(now+10*hour).getUTCDay())%7;
+    const sunday=day+(24*days+19)*hour;
+    return sunday>now?sunday:sunday+7*24*hour;
+  }
   const hours=modes[mode];
   return hours.map(h=>day+h*hour).find(t=>t>now)??day+(24+hours[0])*hour;
 }
-export async function socialCommand(m,env,api,name,now){
+export async function socialCommand(m,env,api,name,now,closedRoom=false){
   const chat=m.chat.id,user=m.from.id;
   if(!Number.isSafeInteger(chat)||chat>=0||m.sender_chat||m.forward_origin||m.forward_date)return false;
   const cmd=/^\/social(?:@(\w+))?(?:\s+(.+))?$/iu.exec(m.text?.trim()||"");
@@ -54,9 +60,17 @@ export async function socialCommand(m,env,api,name,now){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(chat,title).run();
     await say("Инициатива отключена. Настройки группы удалены.");return true;
   }
-  if((["новости","дайджест"].includes(mode)&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
+  if((mode==="воскресенье"&&!closedRoom)||(newsMode(mode)&&(topic!=="ии"||style!=="база"))||!Object.hasOwn(modes,mode)||!Object.hasOwn(topics,topic)||!validStyle(style)||extra){
     const row=await db.prepare("SELECT content FROM everyday_items WHERE "+scope).bind(chat,title).first();
     const c=row&&JSON.parse(row.content);
+    if(closedRoom){
+      await say((c?"Сейчас включён режим «"+c.mode+"».":"Новости выключены.")+
+        "\n/social воскресенье ии — только еженедельный обзор в 19:00"+
+        "\n/social новости ии — новые релизы в 08:00, 13:00 и 19:00"+
+        "\n/social дайджест ии — новости и воскресный обзор вместо вечерних новостей"+
+        "\n/social стоп — выключить. Время Владивостока.");
+      return true;
+    }
     await say((c?c.mode+" · "+c.topic+" · "+(c.style||"база")+"\nОтвечали на "+(c.answered||0)+" из "+c.index+" вопросов"+(!c.user?" · пауза до повторной настройки":c.silent>=2?" · пауза до ответа или повторной настройки":""):"Инициатива выключена")+
       "\n/social новости ии — релизы агентов в 08, 13 и 19 часов, если есть новые\n/social дайджест ии — новости без паузы и воскресный обзор в 19:00\n/social тихо идеи — 2 раза в день\n/social активно ферма — 4 раза\n/social ведущий ии — 7 раз\nДля генерации добавь характер: друг, философ, скептик или ведущий. Пример — /social активно ферма друг. Без характера использую готовые вопросы. Для новостей доступна только тема ии без характера. Время Владивостока. Одна ветка на группу.\n/social стоп — выключить.");
     return true;
@@ -64,6 +78,10 @@ export async function socialCommand(m,env,api,name,now){
   const data={mode,topic,style,thread,user,index:0,silent:0};
   const result=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES(?,?,-8,'note',?,?,'saved',?,?) ON CONFLICT(owner_id,message_id,kind) DO UPDATE SET content=excluded.content,created_at=excluded.created_at,due_at=excluded.due_at WHERE everyday_items.title=excluded.title")
     .bind(crypto.randomUUID(),chat,title,JSON.stringify(data),now,nextSlot(now,mode)).run();
+  if(mode==="воскресенье"){
+    await say(result.meta.changes?"Обзор ИИ-агентов будет выходить только по воскресеньям в 19:00 по Владивостоку, если есть новые релизы. Выключить — /social стоп.":"Не удалось сохранить настройки.");
+    return true;
+  }
   await say(result.meta.changes?"Режим «"+mode+"» · "+topic+" · "+style+" · Владивосток\n"+modes[mode].map(h=>String(h).padStart(2,"0")+":00").join(", ")+(mode==="дайджест"?"\nПо воскресеньям вечером обзор недели. Без паузы. Отключить — /social стоп.":"\nПосле двух вопросов без ответа сделаю паузу. Отключить — /social стоп."):"Не удалось сохранить настройки.");
   return true;
 }
@@ -111,7 +129,7 @@ async function finishNews(db,chat,release,now,state,id){
 const runTitle="RobotCYB · Слоты новостей 1";
 const slotScope="owner_id=? AND message_id=-13 AND kind='note' AND title=? AND state='saved'";
 async function newsSlot(db,chat,slot,mode,state){
-  const weekly=mode==="дайджест"&&new Date(slot+10*hour).getUTCDay()===0&&new Date(slot+10*hour).getUTCHours()===19;
+  const weekly=(mode==="дайджест"||mode==="воскресенье")&&new Date(slot+10*hour).getUTCDay()===0&&new Date(slot+10*hour).getUTCHours()===19;
   const path=weekly?"$.sunday":"$.daily";
   const data=JSON.stringify({slot,state});
   await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-13,'note',?,'{}','saved',?)")
@@ -132,11 +150,16 @@ export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews,r
   for(const r of results){
     const c=JSON.parse(r.content),chat=r.owner_id;
     if(room&&(chat!==room.chat||c.user!==room.owner||c.thread!==0||c.topic!=="ии"||
-      !["новости","дайджест"].includes(c.mode)))continue;
+      !newsMode(c.mode)))continue;
+    if(!Object.hasOwn(modes,c.mode)||(!room&&c.mode==="воскресенье"))continue;
     const next=nextSlot(now,c.mode);
     const move=async due=>(await db.prepare("UPDATE everyday_items SET due_at=? WHERE id=? AND due_at=? AND content=?").bind(due,r.id,r.due_at,r.content).run()).meta.changes;
-    const news=["новости","дайджест"].includes(c.mode);
+    const news=newsMode(c.mode);
     const slotState=state=>news?newsSlot(db,chat,r.due_at,c.mode,state):Promise.resolve();
+    if(c.mode==="воскресенье"&&r.due_at!==nextSlot(r.due_at-1,c.mode)){
+      if(await move(next))await slotState("missed");
+      continue;
+    }
     if(!allowed.includes(String(c.user))||c.silent>=2){if(await move(null))await slotState("paused");continue;}
     if(now-r.due_at>=15*60000){if(await move(next))await slotState("missed");continue;}
     if(!await admin(api,chat,c.user)){if(await move(next))await slotState("not-authorized");continue;}
@@ -163,7 +186,7 @@ export async function deliverSocial(db,now,api,allowed,ai,newsSource=agentNews,r
         c.seen=[...(c.seen||[]),prompt.id].slice(-30);
       }
       else recordPrompt(c,prompt);
-      c.index++;if(c.mode!=="дайджест")c.silent++;c.last=sent?.message_id??null;
+      c.index++;if(c.mode!=="дайджест"&&c.mode!=="воскресенье")c.silent++;c.last=sent?.message_id??null;
       await db.prepare("UPDATE everyday_items SET content=?,due_at=? WHERE id=? AND content=? AND due_at=?").bind(JSON.stringify(c),c.silent>=2?null:next,r.id,r.content,next).run();
     }catch(error){
       const state=Number.isSafeInteger(error?.telegramCode)&&error.telegramCode>=400&&error.telegramCode<500?"failed":"unknown";

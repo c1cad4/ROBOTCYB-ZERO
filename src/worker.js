@@ -58,7 +58,7 @@ import {weeklyReceipt,  weeklyStatus, cybCallback, deliverWeekly, personalitySto
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
-import { marketReply, refreshProjectQuotes, hubQuotes, isolatedMarket } from "./market.js";
+import { marketReply, refreshProjectQuotes, warmProjectQuotes, hubQuotes, isolatedMarket } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
@@ -212,6 +212,7 @@ function telegram(token) {
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
+    if(data.ok===true&&response.ok&&method==="setMessageReaction")return data.result===true;
     if(data.ok===true && response.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return data.result;
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
     if (method === "answerCallbackQuery" && data.error_code === 400) return;
@@ -225,6 +226,8 @@ function telegram(token) {
     const error = new Error("Telegram request failed");
     error.retryAfter = data.parameters?.retry_after;
     error.telegramCode = data.error_code;
+    if(method==="setMessageReaction"&&data.error_code===400&&/message.*not found|message_id_invalid/i.test(data.description??""))
+      error.reactionNotVisible=true;
     error.confirmedThrottle = response.status===429 && data.ok===false && data.error_code===429;
     throw error;
   };
@@ -1372,10 +1375,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if(path==="/__agent_room_preview_ready") {
+    const warming=path==="/__agent_room_preview_quotes";
+    if(warming||path==="/__agent_room_preview_ready") {
       const match=/^[a-f0-9]{8}-robotcyb-zero-staging\.dmitry-suh\.workers\.dev$/.test(url.hostname);
       const expiry=Number(env.AGENT_ROOM_PREVIEW_UNTIL);
-      if(!match||request.method!=="GET"||!env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||
+      if(!match||url.protocol!=="https:"||url.port||url.search||request.method!==(warming?"POST":"GET")||
+        !env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||expiry>Date.now()+1200000||
         Date.now()>=expiry||request.headers.get("X-Agent-Room-Preview")!==env.AGENT_ROOM_PREVIEW_KEY)
         return new Response(null,{status:404});
       try{
@@ -1388,6 +1393,7 @@ export default {
           env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
         // Validate migrations without fetching private rows or invoking AI.
         if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
+        if(warming&&env.AGENT_ROOM_MARKET_REQUIRED!=="on")return new Response(null,{status:503});
         if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
           if(!isolatedMarket(env))return new Response(null,{status:503});
           await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
@@ -1413,6 +1419,7 @@ export default {
           ...roomChecks.map(sql=>env.AGENT_ROOM_DB.prepare(sql).first())
         ]);
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
+        let groupReaders=0;
         const bots=await Promise.all([
           ...calls.map(async ([name,token])=>{
             if(!token)throw Error("missing");
@@ -1420,6 +1427,7 @@ export default {
             const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
               botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
             const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+            if(me?.can_read_all_group_messages===true)groupReaders++;
             const updates=hook?.allowed_updates;
             if(name==="robotcyb_bot"&&updates!==undefined&&
               (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
@@ -1427,6 +1435,11 @@ export default {
           })
         ]);
         if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});
+        if(warming){
+          if(Date.now()>=expiry)return new Response(null,{status:404});
+          const result=await warmProjectQuotes(isolatedMarket(env));
+          return Response.json({...result,groupReaders},{headers:{"Cache-Control":"no-store"}});
+        }
         return new Response(null,{status:204});
       }catch{return new Response(null,{status:503});}
     }
@@ -1506,9 +1519,10 @@ export default {
       track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
+      // Allow a full minute of slack before the five-minute hub cutoff.
+      const market=isolatedMarket(env);
+      if(market&&now%240_000<60_000)track("quotes",refreshProjectQuotes(market));
       if (now % 300_000 < 60_000) {
-        const market=isolatedMarket(env);
-        if(market)track("quotes",refreshProjectQuotes(market,Date.now()));
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
         track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,room?.chat??null));
         track("watches", checkWatches(env.DB, now, api, access));

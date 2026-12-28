@@ -40,7 +40,7 @@ function setup(t,entry=check){
         sends.push({id,...body});
         if(options.fail)throw Error("lost receipt");
         if(options.change)group.username="opened";
-        return ok({chat:group,from:user(id),message_id:100+sends.length});
+        return ok({chat:options.wrongChat?{id:-999}:group,from:user(options.wrongSender?99:id),message_id:options.repeatId?101:100+sends.length});
       case "setMessageReaction":
         reactions.push([id,body.message_id,body.reaction[0].emoji]);
         return ok(!options.deny);
@@ -181,4 +181,72 @@ test("directed visibility probes address only the intended peers and cannot invo
   assert.deepEqual(f.reactions,[[2,101,"🤔"],[3,102,"🔥"],[1,103,"🎉"]]);
   assert.equal((await f.post()).status,409);
   assert.equal(f.sends.length,4);
+});
+
+import tools from "../pilot/room-check/tools.js";
+test("six tool checks in three silent messages, one claim, no model, reaction or scheduled work",async t=>{
+  const f=setup(t,tools);
+  assert.equal(tools.scheduled,undefined);
+  assert.equal((await f.post("bad")).status,404);
+  assert.equal((await f.post(undefined,undefined,"?chat=-999")).status,404);
+  assert.equal((await f.post(undefined,undefined,"","message")).status,404);
+  assert.equal(f.sends.length,0);
+  const responses=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(await responses.find(r=>r.ok).json(),{messages:3,checks:6});
+  assert.deepEqual(f.sends.map(m=>m.id),[2,3,1]);
+  assert.ok(f.sends.every(m=>m.chat_id===-123&&m.disable_notification&&m.protect_content));
+  const lines=f.sends.flatMap(m=>m.text.split("\n").slice(1));
+  assert.equal(new Set(lines.map(l=>l.split(" · ")[0])).size,6);
+  assert.deepEqual(lines.map(l=>l.split(" — ")[1]),["400","15","1","0","НЕТ","НЕТ"]);
+  assert.equal(f.reactions.length,0);
+  assert.equal(f.status(),"confirmed");
+});
+for(const failure of ["change","fail","wrongSender","wrongChat","repeatId"])test("tool round stops on "+failure+" without repeating",async t=>{
+  const f=setup(t,tools);
+  f.options[failure]=true;
+  assert.equal((await f.post()).status,502);
+  delete f.group.username;
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,failure==="repeatId"?2:1);
+  assert.equal(f.status(),"unknown");
+});
+
+test("quote warmup runs only on the authenticated preview with an isolated market binding",async t=>{
+  const {default:worker}=await import("../src/worker.js");
+  const f=setup(t),sql=new DatabaseSync(":memory:");
+  t.after(()=>sql.close());
+  sql.exec(readFileSync(new URL("../pilot/market.sql",import.meta.url),"utf8"));
+  const db={prepare(query){
+    const stmt=sql.prepare(query);
+    return {first:()=>stmt.get(),bind:(...a)=>({run:()=>({meta:stmt.run(...a)}),first:()=>stmt.get(...a),all:()=>({results:stmt.all(...a)})})};
+  }};
+  const env={...f.env,MARKET_DB:db,AGENT_ROOM_MARKET_REQUIRED:"on"};
+  const post=({key="preview",prefix="1234abcd-",method="POST",patch={},query=""}={})=>worker.fetch(new Request(
+    "https://"+prefix+"robotcyb-zero-staging.dmitry-suh.workers.dev/__agent_room_preview_quotes"+query,
+    {method,headers:{"X-Agent-Room-Preview":key}}),{...env,...patch});
+  for(const input of [{key:""},{prefix:""},{method:"GET"},{query:"?price=1"},{patch:{AGENT_ROOM_PREVIEW_UNTIL:"1"}}]){
+    assert.equal((await post(input)).status,404);
+  }
+  for(const patch of [{MARKET_DB:f.env.AGENT_ROOM_DB},{AGENT_ROOM_MARKET_REQUIRED:"off"},{MARKET_DB:f.env.DB}]){
+    assert.equal((await post({patch})).status,503);
+  }
+  assert.equal(sql.prepare("SELECT count(*) n FROM project_quote_health").get().n,0);
+  const telegram=globalThis.fetch;
+  const robot=["8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump","5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ"];
+  const farm=["9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump","4155gZUL9omQeB8zyaTrEtxAGqzj1Bmn7szxX2n7tMii"];
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    if(new URL(url).hostname==="api.telegram.org")return telegram(url,opts);
+    assert.equal(new URL(url).hostname,"api.geckoterminal.com");
+    const [mint,address]=url.includes(farm[0])?farm:robot;
+    const item={attributes:{address,base_token_price_usd:"0.02",reserve_in_usd:50},
+      relationships:{base_token:{data:{id:"solana_"+mint}}}};
+    return Response.json({data:mint===farm[0]?[item]:item});
+  });
+  const response=await post();
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{direct:2,backup:0,updated:2,fresh:2,displayed:2,groupReaders:0});
+  assert.equal((await (await post()).json()).updated,0);
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });

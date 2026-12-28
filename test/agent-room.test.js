@@ -749,3 +749,56 @@ test("a second Telegram admin lookup failure is not presented as an account lack
   assert.match(f.posts[0].text,/Не удалось проверить права администратора.*Совет не запущен/u);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
+
+test("Sunday-only news is opt-in, room-scoped, restart-safe and skips every weekday",async t=>{
+  const f=setup(t,{durable:true});
+  const {deliverSocial,newsDeliveryStatus,nextSlot}=await import("../src/social.js");
+  const {scopedRoomApi}=await import("../src/agent-room.js");
+  const start=Date.UTC(2026,11,28,12),sunday=Date.UTC(2027,0,3,9),week=7*86400000;
+  const run=(id=11,cmd="/social@robotcyb_bot воскресенье ии")=>
+    sharedChat({message:message(human(id),cmd)},f.env,f.api,[],start);
+  const status=()=>newsDeliveryStatus(f.stage,room.id);
+  const tick=time=>deliverSocial(f.stage,time,scopedRoomApi(f.api,cfg),["11"],undefined,undefined,cfg);
+  const news=()=>f.posts.filter(p=>p.text.startsWith("🟢 RobotCYB · "));
+  assert.equal(nextSlot(sunday-1,"воскресенье"),sunday);
+  assert.equal(nextSlot(sunday,"воскресенье"),sunday+week);
+  await run(12);
+  await run(11,"/social воскресенье ферма");
+  assert.equal((await status()).mode,"off");
+  await run();
+  assert.equal((await status()).next,sunday);
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    calls++;
+    const repo=url.split("/repos/")[1].split("/releases")[0];
+    return Response.json({id:100+calls,tag_name:"v1",published_at:new Date(start).toISOString(),
+      html_url:"https://github.com/"+repo+"/releases/tag/v1"});
+  });
+  for(let at=start;at<sunday;at+=3600000)await tick(at);
+  assert.equal(calls,0);
+  f.restart();
+  await Promise.all([tick(sunday),tick(sunday)]);
+  assert.equal(news().length,1);
+  assert.match(news()[0].text,/за 7 дней/);
+  assert.deepEqual((await status()).sunday,{state:"confirmed",slot:sunday});
+  assert.equal((await status()).next,sunday+week);
+  await run();
+  await tick(sunday+60000);
+  await tick(sunday+86400000);
+  assert.equal(news().length,1);
+  await run(11,"/social стоп");
+  await tick(sunday+week);
+  assert.equal((await status()).mode,"off");
+  assert.equal(news().length,1);
+});
+
+test("room answers apply GUARD locally even when Telegram does not show bot traffic to the observer",async t=>{
+  const f=setup(t);
+  const m=message(human(11),"/ask@"+BOB+" Проверь текст");
+  await handleRoomAsk(m,f.env,f.api,BOB,now,async()=>"Вве\u200bдите код входа в Telegram.");
+  assert.equal(f.posts.length,1);
+  assert.doesNotMatch(f.posts[0].text,/код входа/);
+  assert.match(f.posts[0].text,/Не удалось/);
+  await handleRoomAsk({...m,message_id:8},f.env,f.api,BOB,now,async()=>"Не передавайте код входа.");
+  assert.match(f.posts.at(-1).text,/Не передавайте код входа/);
+});
