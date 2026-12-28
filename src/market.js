@@ -450,7 +450,7 @@ const readRows = async collect => {
 
 export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
   const rows=await readRows(collect);
-  let accepted=0;
+  let accepted=0, alreadyStored=0;
   let reserves;
   for(const token of Object.values(tokens)){
     const row=newestQuote(rows,token,now);
@@ -467,6 +467,19 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
       const changed=(saved.meta?.changes??saved.changes)===1;
       outcome=changed?"updated":"unchanged";
       if(changed)accepted++;
+      else {
+        // Concurrent ticks may observe the very same pair of snapshots.
+        // Silence a duplicate alert only after checking the winning write.
+        try {
+          const stored=await db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?")
+            .bind(token.mint).first();
+          const current=JSON.parse(stored.payload);
+          if(hubSource(current,token) && current.fetchedAt===stored.fetched_at &&
+             current.fetchedAt<=now+30000 && (current.fetchedAt>row.fetchedAt ||
+               (current.fetchedAt===row.fetchedAt && current.price===row.price && current.reserve===row.reserve)))
+            alreadyStored++;
+        } catch { /* Missing or malformed data must still raise the incomplete-pair warning. */ }
+      }
     }
     let rpc=null;
     if(outcome==="no_verified_usd"){
@@ -483,7 +496,7 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
         .bind(token.mint,now,outcome,rpc?.at??null,rpc?JSON.stringify(rpc):null).run();
     }catch{console.warn("market_health_write_failed")}
   }
-  if(accepted!==2)console.warn("incomplete_project_quotes",{accepted});
+  if(accepted+alreadyStored!==2)console.warn("incomplete_project_quotes",{accepted,alreadyStored});
   return accepted;
 }
 export async function storedQuote(db,token,now=Date.now()){

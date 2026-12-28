@@ -267,3 +267,21 @@ test("admin freshness agrees with the hub for invalid pools, providers and store
     assert.equal(await storedQuote(db,b,now),null);
   }
 });
+
+test("only intact identical or newer snapshots suppress an unchanged-pair warning", async t => {
+  const {db,sql} = quoteStore(t);
+  const now = Date.now(), warnings = [];
+  t.mock.method(console, "warn", name => warnings.push(name));
+  const a = {mint:robotMint,address:robotPool,price:0.01,reserve:87,fetchedAt:now,source:"GeckoTerminal"};
+  const b = {...a,mint:farmMint,address:farmPool};
+  const poll = (second=b) => refreshProjectQuotes(db,now,async()=>[a,second]);
+  assert.equal(await poll(),2);
+  assert.equal(await poll(),0);
+  assert.equal(await poll({...b,fetchedAt:now-10}),0);
+  assert.deepEqual(warnings,[]);
+  assert.equal(await poll({...b,price:0.02}),0);
+  assert.deepEqual(warnings,["incomplete_project_quotes"]);
+  sql.prepare("UPDATE project_quotes SET payload='{}' WHERE mint=?").run(farmMint);
+  assert.equal(await poll(),0);
+  assert.equal(warnings.length,2);
+});

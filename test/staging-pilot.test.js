@@ -80,6 +80,8 @@ test("staging rehearsal never polls quote providers with a private or room datab
 test("staging rehearsal runs Sunday scheduler, two users, reactions, two quotes and GUARD with no live transport", async t => {
   const { env, sentinel, primary, review } = scenario(t);
   const posts = [], reactions = [], observed = [], denied = [], offsets = [];
+  const warnings = [];
+  t.mock.method(console, "warn", name => warnings.push(name));
   let now = sunday - 60000, sequence = 100;
   t.mock.method(Date, "now", () => now);
   const message = (from, text) => ({ from, chat: room, message_id: sequence++, date: now/1000, text });
@@ -164,4 +166,5 @@ test("staging rehearsal runs Sunday scheduler, two users, reactions, two quotes 
   assert.equal(review.sql.prepare("SELECT count(*) n FROM events").get().n,observed.length);
   assert.equal(review.sql.prepare("SELECT count(*) n FROM events WHERE result='link-mismatch'").get().n,1);
   assert.deepEqual(denied,[]);
+  assert.deepEqual(warnings.filter(w => w === "incomplete_project_quotes"), []);
 });
