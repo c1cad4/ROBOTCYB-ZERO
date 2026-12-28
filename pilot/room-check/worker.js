@@ -47,15 +47,25 @@ function legacyTransportImpossible(){
   }
 }
 
-async function run(env){
+// Inert command mentions allow Telegram to route the test to a peer.
+// These are not /ask commands and cannot start a model round.
+const addressedLines=[
+  [MAIN,"Тест связи · Если поступило 12 коробок по 10 яиц, сколько всего?"],
+  [SCOUT,"Идея: проверяем умножением — 12 × 10."],
+  [BOB,"Готово! Получилось 120 яиц."],
+  [MAIN,"Тест видимости для GUARD. Ответ не требуется."],
+];
+const targets=[SCOUT,BOB,MAIN,"robotcyb_guard_bot"];
+async function run(env,addressed){
+  const key=addressed?"closed-addressed-rc1-20261228":"closed-room-rc1-20261228";
   const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
   if(!room||room.people.length!==2||db===env.MARKET_DB)return reply(503);
   const apis=[env.TELEGRAM_BOT_TOKEN,env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN].map(token=>client(token,room));
   // Reserve once across versions and simultaneous dispatches, before the first send.
-  const result=await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-29,'note',?,?,'saved',?)")
-    .bind(key,room.chat,key,'{"status":"claimed"}',Date.now()).run();
+  const result=await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,?,'note',?,?,'saved',?)")
+    .bind(key,room.chat,addressed?-30:-29,key,'{"status":"claimed"}',Date.now()).run();
   if(result.meta.changes!==1){
-    if(!legacyTransportImpossible())return reply(409);
+    if(addressed||!legacyTransportImpossible())return reply(409);
     // Only the byte-exact pre-fix record is eligible. All subsequent states
     // include the transport version, including crashes and missing receipts.
     const recovered=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=? AND message_id=-29 AND content=?")
@@ -63,22 +73,22 @@ async function run(env){
         JSON.stringify({status:"unknown",receipts:[],reactions:[]})).run();
     if(recovered.meta.changes!==1)return reply(409);
   }
-  const receipts=[],reactions=[];
+  const receipts=[],reactions=[],review=[];
   let stage="room";
   const record=async status=>{
     const saved=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=?")
-      .bind(JSON.stringify({status,receipts,reactions,transport:2,stage}),key,room.chat,key).run();
+      .bind(JSON.stringify({status,receipts,reactions,transport:2,stage,...(addressed?{review}:{})}),key,room.chat,key).run();
     if(saved.meta.changes!==1)throw Error("record");
   };
   const allowed=async api=>Date.now()<Number(env.AGENT_ROOM_PREVIEW_UNTIL)&&await verifyAgentRoom(api,room);
   try{
     const messages=[];
-    for(const [i,[name,text]] of lines.entries()){
+    for(const [i,[name,text]] of (addressed?addressedLines:lines).entries()){
       stage="room";
-      const api=apis[i];
+      const api=apis[i%3];
       if(!await allowed(api))throw Error("room");
       stage="send";
-      const sent=await api("sendMessage",{chat_id:room.chat,text,disable_notification:true,protect_content:true});
+      const sent=await api("sendMessage",{chat_id:room.chat,text:addressed?"/probe@"+targets[i]+" "+text:text,disable_notification:true,protect_content:true});
       stage="receipt";
       if(sent?.chat?.id!==room.chat||sent.from?.id!==room.bots[name]||sent.from.is_bot!==true||
         !Number.isSafeInteger(sent.message_id)||sent.message_id<=0||receipts.includes(sent.message_id))throw Error("receipt");
@@ -87,19 +97,24 @@ async function run(env){
       await record("partial");
     }
     stage="reaction";
-    for(const [i,message] of messages.entries()){
+    for(const [i,message] of messages.slice(0,3).entries()){
       const api=apis[(i+1)%apis.length];
       if(!await allowed(api))throw Error("room");
+      let outcome="disabled";
       await react(message,async(method,body)=>{
         if(method==="getChat")return api(method,body);
         if(method!=="setMessageReaction"||body.message_id!==receipts[i])throw Error("reaction");
-        if(await api(method,body)===true)reactions.push(i);
+        outcome="unknown";
+        try{
+          if(await api(method,body)===true){reactions.push(i);outcome="confirmed"}
+        }catch(error){if(["not_visible","not_allowed","restricted","rate_limit","rejected"].includes(error.code))outcome=error.code}
       });
+      review.push(outcome);
       await record("partial");
     }
     const complete=reactions.length===3;
     await record(complete?"confirmed":"partial");
-    return reply(complete?200:502,{messages:receipts.length,reactions:reactions.length});
+    return reply(complete?200:502,{messages:receipts.length,reactions:reactions.length,...(addressed?{review}:{})});
   }catch{
     await record("unknown");
     return reply(502,{messages:receipts.length,reactions:reactions.length});
@@ -149,7 +164,7 @@ async function reactionCheck(env){
   return reply(r.status==="confirmed"?200:502,{messages:3,reactions:r.reactions.length,review:r.review});
 }
 
-export async function preview(request,env,reactionsOnly=false){
+export async function preview(request,env,reactionsOnly=false,addressed=false){
     const url=new URL(request.url);
     if(url.pathname==="/health"&&request.method==="GET")return new Response("ok");
     if(url.pathname==="/telegram")return reply(403);
@@ -175,7 +190,7 @@ export async function preview(request,env,reactionsOnly=false){
       }
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
       if(check.status!==204)return reply(check.status);
-      return reactionsOnly?await reactionCheck(env):await run(env);
+      return reactionsOnly?await reactionCheck(env):await run(env,addressed);
     }catch{return reply(503)}
 }
 export default {fetch:(req,env)=>preview(req,env)};
