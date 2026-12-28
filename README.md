@@ -26,11 +26,16 @@ Check the scope of export and erasure for each enabled feature before rollout.
 условный баланс. Реальных платежей и внешних рассылок нет. Режим Telegram
 выключен по умолчанию.
 
+В том же закрытом пилоте команда `/mission hives` показывает, как две заявки
+делят четыре учебных улья. [Проверка с CybCore](docs/feed-mission.md) сравнивает
+оба порядка заявок в SQLite без реальных броней.
+
 ## Release candidate
 
 Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
-and simulated Telegram and model calls. For the optional pixel OCR test, install
-Tesseract and Russian language data, then run
+and simulated Telegram and model calls. CI prepares four synthetic JPEGs and runs
+the pixel OCR test with Russian Tesseract. For local OCR coverage, install Pillow,
+DejaVu Sans, Tesseract and Russian language data, then run
 
 ```sh
 python scripts/receipt-photo-fixtures.py /tmp/robotcyb-fixtures

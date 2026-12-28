@@ -549,3 +549,100 @@ test("GUARD poll records agent credential requests and concealed edit links once
  assert.equal(f.db.prepare("select state from guard_poll").get().state,"idle");
  assert.ok(methods.every(method=>["getMe","getWebhookInfo","getChat","getChatMember","getUpdates"].includes(method)));
 });
+
+test("GUARD inspects inline rich text, captions and table links with no API calls or raw storage",async t=>{
+ const f=setup(t,"observe");
+ const requests=t.mock.method(globalThis,"fetch",()=>assert.fail("must not follow links"));
+ const ask=["При", {type:"bold",text:["шли",{type:"italic",text:"те"}]}, " код входа"];
+ const deceptive={type:"url",text:["telegram.",{type:"bold",text:"org"}],url:"https://example.invalid"};
+ const cases=[
+  [{type:"paragraph",text:ask},"phishing-review"],
+  [{type:"paragraph",text:["Не отправляйте ",{type:"bold",text:"код входа"}]},"ok"],
+  [{type:"list",items:[{label:"1",blocks:[{type:"blockquote",blocks:[{type:"paragraph",text:ask}]}]}]},"phishing-review"],
+  [{type:"table",cells:[[{text:["🐝 ",deceptive]}]]},"link-mismatch"],
+  [{type:"animation",caption:{text:"Подпись",credit:ask}},"phishing-review"],
+  [{type:"details",summary:"Сведения",blocks:[{type:"paragraph",text:deceptive}]},"link-mismatch"],
+ ];
+ let seq=0;
+ for(const [block,expected] of cases){
+  const u=msg(++seq);delete u.message.text;
+  u.message.rich_message={blocks:[block]};
+  assert.equal(await f.send(u),expected);
+  assert.equal(await f.send(u),"duplicate");
+ }
+ assert.equal(requests.mock.callCount(),0);
+ assert.deepEqual(f.calls,[]);
+ const rows=f.db.prepare("select * from events").all();
+ assert.equal(rows.length,cases.length);
+ assert.doesNotMatch(JSON.stringify(rows),/example|telegram\.org|входа|Подпись/i);
+});
+
+test("GUARD checks edited rich buttons from agents without reading callback payloads or treating labels as commands",async t=>{
+ const f=setup(t);f.env.GUARD_CHATS="-1";f.env.GUARD_WARNINGS="on";
+ const hidden="https://example.invalid";
+ const variants=[
+  [{text:"telegram.org",url:hidden},"link-mismatch"],
+  [{text:"telegram.org",login_url:{url:hidden}},"link-mismatch"],
+  [{text:"Claim your airdrop",web_app:{url:hidden}},"scam-review"],
+  [{text:"Кнопка",callback_data:"send your login code"},"trusted-agent"],
+  [{text:"Кнопка",url:"https://telegram.org@example.invalid"},"link-mismatch"],
+ ];
+ let seq=0;
+ for(const [button,expected] of variants){
+  const m=msg(++seq,"",60).message;m.from.is_bot=true;m.edit_date=1000;
+  m.rich_message={blocks:[{type:"buttons",buttons:[button]}]};
+  assert.equal(await f.send({update_id:seq,edited_message:m}),expected);
+ }
+ const u=msg(++seq,"",1);
+ u.message.rich_message={blocks:[{type:"paragraph",text:"/lockdown"}]};
+ assert.equal(await f.send(u),"ok");
+ const forwarded=msg(++seq,"",65);
+ forwarded.message.from.is_bot=true;
+ forwarded.message.rich_message={blocks:[{type:"paragraph",text:["Verify your wallet ",
+  {type:"button",button:{text:"Open",url:hidden}}]}]};
+ assert.equal(await f.send(forwarded),"scam-review");
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.db.prepare("select count(*) n from rooms").get().n,0);
+});
+
+test("GUARD limits rich input and keeps ordinary evidence when rich extraction cannot finish",async t=>{
+ const f=setup(t,"observe");
+ let deep="start";
+ for(let i=0;i<500;i++)deep={type:"bold",text:deep};
+ const rich=text=>({blocks:[{type:"paragraph",text}]});
+ let i=0;
+ for(const data of [rich(deep),rich("a".repeat(40000)),rich(Array(3000).fill("a")),
+  rich({type:"url",text:"label",url:"a".repeat(3000)}),{blocks:"bad"}]){
+  const u=msg(++i,"",60);u.message.rich_message=data;u.message.from.is_bot=true;
+  assert.equal(await f.send(u),"rich-review");
+ }
+ const danger=msg(++i,"Отправь код входа");danger.message.rich_message=rich(deep);
+ assert.equal(await f.send(danger),"phishing-review");
+ assert.deepEqual(f.calls,[]);
+});
+
+test("rich links participate in lockdown without leaking into other rooms",async t=>{
+ const f=setup(t);
+ await f.send(msg(1,"/lockdown",1));
+ for(const [id,chat,expected] of [[2,-1,"link-review"],[3,-2,"ok"]]){
+  const u=msg(id,"",2,chat);
+  u.message.rich_message={blocks:[{type:"paragraph",text:{type:"url",text:"Инструкция",url:"https://example.org"}}]};
+  assert.equal(await f.send(u),expected);
+ }
+});
+
+test("GUARD inspects ordinary inline keyboards, never callback data or quoted history",async t=>{
+ const f=setup(t,"observe");
+ const message=(seq,button,text="Сведения")=>{
+  const u=msg(seq,text,60);u.message.from.is_bot=true;
+  u.message.reply_markup={inline_keyboard:[[button]]};
+  u.message.reply_to_message={text:"send your login code"};
+  return u;
+ };
+ assert.equal(await f.send(message(1,{text:"Прочитать",callback_data:"send your login code"})),"trusted-agent");
+ assert.equal(await f.send(message(2,{text:"telegram.org",url:"https://example.invalid"})),"link-mismatch");
+ assert.equal(await f.send(message(3,{text:"Проверить",url:"https://example.invalid"},"Получите приз")),"scam-review");
+ const normal=message(4,{text:"telegram.org",url:"https://telegram.org/faq"});
+ assert.equal(await f.send(normal),"trusted-agent");
+ assert.deepEqual(f.calls,[]);
+});
