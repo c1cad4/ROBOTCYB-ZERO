@@ -238,7 +238,10 @@ function validProjectPool(pool,token){
 function selectProjectPool(pools,token,requireUsd){
   const matches=(Array.isArray(pools)?pools:[]).filter(pool=>matchesProjectPool(pool,token));
   const priced=token?.mint||requireUsd?matches.filter(pool=>validProjectPool(pool,token)):[];
-  const eligible=priced.length||requireUsd?priced:matches;
+  // Scheduled snapshots must be usable by the hub. Ignore unrelated pools
+  // before ranking, so the next provider can still supply the intended pair.
+  const eligible=requireUsd ? priced.filter(p=>knownReservePool(token.mint,p.attributes.address))
+    : priced.length ? priced : matches;
   eligible.sort((a,b)=>(marketNumber(b.attributes.reserve_in_usd)??-1)-(marketNumber(a.attributes.reserve_in_usd)??-1));
   return eligible[0]??null;
 }
@@ -291,6 +294,12 @@ async function weeklyCard(token) {
     "https://www.geckoterminal.com/ru/solana/pools/" + address;
 }
 
+// The same isolation rule applies to background writes, status and private reads.
+export function isolatedMarket(env) {
+  const db = env?.MARKET_DB;
+  return db && db !== env.DB && db !== env.AGENT_ROOM_DB && db !== env.GUARD_DB ? db : null;
+}
+
 export async function marketReply(source, env) {
   const address = poolAddress(source);
   const both = /^(?:покажи\s+)?наши\s+токены[.!?\s]*$/iu.test(source);
@@ -323,10 +332,10 @@ export async function marketReply(source, env) {
       } catch (error) {
         chain ??= reserveCards();
         const live=(await chain).find(r=>r.mint===token.mint);
-        const cached=await storedReserve(env?.MARKET_DB,token);
+        const cached=await storedReserve(isolatedMarket(env),token);
         const row=live&&(!cached||live.at>=cached.at)?live:cached;
         if(row) return reserveText(row,token);
-        const sample=await storedQuote(env?.MARKET_DB,token)??sampleCard(samples,token);
+        const sample=await storedQuote(isolatedMarket(env),token)??sampleCard(samples,token);
         if(sample) return sample;
         const reason=error?.status===429?"DEX Screener временно ограничил запросы. Попробуй позже.":
           Number.isInteger(error?.status)?"DEX Screener не предоставил данные.":
@@ -411,15 +420,42 @@ export async function storedReserve(db,token,now=Date.now()){
     return row?.at===data?.rpc_fetched_at&&validReserve(row,token,now)?row:null;
   }catch{return null}
 }
-export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
+
+function hubSource(row, token) {
+  return row?.mint===token.mint && knownReservePool(token.mint,row.address) &&
+    (!token.pool || token.pool===row.address) && Number.isSafeInteger(row.fetchedAt) &&
+    row.fetchedAt>0 && row.fetchedAt<=8640000000000000 &&
+    Number.isFinite(row.price) && row.price>0 && Number.isFinite(row.reserve) && row.reserve>0 &&
+    ["GeckoTerminal","DEX Screener","CoinGecko Onchain"].includes(row.source);
+}
+
+function newestQuote(rows, token, now) {
+  let best, conflict=false;
+  for(const row of rows) {
+    if(!hubSource(row,token) || row.fetchedAt-now>30000 || now-row.fetchedAt>300000)continue;
+    if(!best || row.fetchedAt>best.fetchedAt) {
+      best=row;
+      conflict=false;
+    } else if(row.fetchedAt===best.fetchedAt && (row.price!==best.price || row.reserve!==best.reserve)) {
+      conflict=true;
+    }
+  }
+  return conflict ? null : best;
+}
+
+const readRows = async collect => {
   const rows=await Promise.resolve().then(collect).catch(()=>[]);
+  return Array.isArray(rows) ? rows : [];
+};
+
+export async function refreshProjectQuotes(db,now,collect=collectPublicPools,chain=collect===collectPublicPools?reserveCards:async()=>[]){
+  const rows=await readRows(collect);
   let accepted=0;
   let reserves;
   for(const token of Object.values(tokens)){
-    const row=rows.find(r=>r.mint===token.mint);
+    const row=newestQuote(rows,token,now);
     let outcome="no_verified_usd";
-    if(row&&sampleCard([row],token,now+30000)&&row.fetchedAt-now<=30000&&now-row.fetchedAt<=300000&&
-       Number.isFinite(row.price)&&Number.isFinite(row.reserve)&&typeof row.source==="string"){
+    if(row){
       const compact={mint:row.mint,address:row.address,fetchedAt:row.fetchedAt,
         source:row.source.slice(0,64),price:row.price,reserve:row.reserve,
         volume:Number.isFinite(row.volume)?row.volume:null};
@@ -434,7 +470,7 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
     }
     let rpc=null;
     if(outcome==="no_verified_usd"){
-      reserves??=await Promise.resolve().then(chain).catch(()=>[]);
+      reserves??=await readRows(chain);
       const candidate=reserves.find(r=>validReserve(r,token,now+30000));
       if(candidate)rpc={mint:token.mint,address:candidate.address,base:candidate.base,sol:candidate.sol,slot:candidate.slot,at:candidate.at};
     }
@@ -453,8 +489,10 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
 export async function storedQuote(db,token,now=Date.now()){
   if(!db)return null;
   try{
-    const row=await db.prepare("SELECT payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
-    return row?sampleCard([JSON.parse(row.payload)],token,now):null;
+    const data=await db.prepare("SELECT fetched_at,payload FROM project_quotes WHERE mint=?").bind(token.mint).first();
+    if(!data)return null;
+    const row=JSON.parse(data.payload);
+    return row?.fetchedAt===data.fetched_at&&hubSource(row,token)?sampleCard([row],token,now):null;
   }catch{return null}
 }
 
@@ -473,9 +511,9 @@ export async function projectQuoteStatus(db,now=Date.now()){
       }catch{}
       if(!data)return {name:token.name,state:"missing",...health};
       const row=JSON.parse(data.payload);
+      if(!hubSource(row,token)||row.fetchedAt!==data.fetched_at||row.fetchedAt>now)
+        return {name:token.name,state:"invalid"};
       const age=now-row.fetchedAt;
-      if(row.fetchedAt!==data.fetched_at||!Number.isSafeInteger(row.fetchedAt)||age<0||
-        !sampleCard([row],token,row.fetchedAt))return {name:token.name,state:"invalid"};
       return {name:token.name,state:age<=300000?"fresh":age<86400000?"archival":"expired",age,...health};
     }catch{return {name:token.name,state:"unavailable"}}
   }));
@@ -497,11 +535,7 @@ export async function hubQuotes(db,now,language){
       const data=rows.find(r=>r?.mint===token.mint);
       if(data){
         const row=JSON.parse(data.payload);
-        if(row?.mint===token.mint&&knownReservePool(token.mint,row.address)&&
-           (!token.pool||token.pool===row.address)&&Number.isSafeInteger(row.fetchedAt)&&
-           row.fetchedAt===data.fetched_at&&row.fetchedAt<=now&&now-row.fetchedAt<=300000&&
-           Number.isFinite(row.price)&&row.price>0&&Number.isFinite(row.reserve)&&row.reserve>0&&
-           ["GeckoTerminal","DEX Screener","CoinGecko Onchain"].includes(row.source)){
+        if(hubSource(row,token)&&row.fetchedAt===data.fetched_at&&row.fetchedAt<=now&&now-row.fetchedAt<=300000){
           return name+"  $"+Number(row.price.toPrecision(8))+" · "+new Date(row.fetchedAt).toISOString().slice(11,16)+" UTC";
         }
       }

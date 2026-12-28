@@ -355,7 +355,7 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
   const {join}=await import("node:path");
   const f=fixture(t);
   let current;
-  const cases=["clear","blurred","conflicting","cropped"];
+  const cases=["clear","tilted","blurred","conflicting","cropped","glare"];
   t.mock.method(globalThis,"fetch",async raw=>{
     const url=new URL(raw);
     assert.equal(url.hostname,"api.telegram.org");
@@ -364,7 +364,7 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
     return new Response(current);
   });
   const results=[];
-  let recognized="";
+  let recognized;
   f.env.AI={run:async(_, input)=>{
     // The test replaces Workers AI only. Pixel recognition is real Tesseract.
     const image=input.image??input.messages?.flatMap(m=>Array.isArray(m.content)?m.content:[])
@@ -380,16 +380,23 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
     return {response:recognized+(item&&total?"\nПОКУПКА: "+item.toLowerCase()+" за "+total:"")};
   }};
   for(const name of cases){
+    recognized=undefined;
     current=readFileSync(join(process.env.ROBOTCYB_OCR_FIXTURES,name+".jpg"));
     const start=performance.now();
-    const reply=(await f.sendMessage(11,"",{photo:[{file_id:"fixture"}],caption:"Разбери чек"})).at(-1).body;
+    const owner=name==="tilted"?12:11;
+    const reply=(await f.sendMessage(owner,"",{photo:[{file_id:"fixture-"+name}],caption:"Разбери чек"})).at(-1).body;
+    assert.equal(typeof recognized,"string","Tesseract must process "+name);
     const offered=reply.reply_markup?.inline_keyboard?.flat().some(b=>b.callback_data?.startsWith("saveitem:"))??false;
-    assert.equal(offered,name==="clear");
-    assert.match(reply.text,name==="clear"?/Проверь покупку.*1\s400/u:/Ничего не сохранил.*чёткое фото/u);
+    assert.equal(reply.chat_id,owner);
+    const expected={clear:/Проверь покупку.*1\s400/u,tilted:/Проверь покупку.*1\s350/u}[name];
+    assert.equal(offered,Boolean(expected),name);
+    assert.match(reply.text,expected??/Ничего не сохранил.*чёткое фото/u);
     if(name==="conflicting")assert.match(recognized,/1400.*1500/su);
     results.push({name,offered,handlerMs:Math.round(performance.now()-start)});
   }
-  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='draft'").get().n,1);
+  const drafts=f.sqlite.prepare("SELECT owner_id,content FROM everyday_items WHERE state='draft' ORDER BY owner_id").all();
+  assert.deepEqual(drafts.map(d=>d.owner_id),[11,12]);
+  assert.notEqual(drafts[0].content,drafts[1].content);
   assert.equal(f.sqlite.prepare("SELECT count(*) n FROM everyday_items WHERE state='saved'").get().n,0);
   t.diagnostic(JSON.stringify(results));
 });
@@ -651,4 +658,31 @@ test("only authorized sandbox owners can view fixed hive cases", async t => {
   assert.match((await f.press(11, "mission:hives:b")).text, /на паузе/);
   delete f.env.MISSION_SANDBOX;
   assert.doesNotMatch(JSON.stringify(await f.send(12, "/mission hives")), /4 улья на пасеке/);
+});
+
+test("farm orders preview stays private across two users, replays and revoked consent", async t => {
+  const f = missionFixture(t);
+  const external = t.mock.method(globalThis, "fetch", async () => assert.fail("no outbound transport"));
+  const [home] = await f.send(11, "/mission");
+  const button = home.body.reply_markup.inline_keyboard.flat().find(b => b.callback_data === "mission:orders");
+  const initial = await f.press(11, button.callback_data);
+  const [other] = await f.send(12, "/mission@robotcyb_bot orders");
+  assert.equal(other.body.protect_content, true);
+  assert.equal(other.body.text, initial.text);
+  assert.match(initial.text, /Доступно 12 десятков.*Доступно 4 дес.*Остаток 40 шт/su);
+  const history = await f.press(11, "mission:orders:history");
+  assert.match(history.text, /Юг просит 7.*Север просит 8.*Остаток 50 шт/su);
+  assert.equal((await f.press(11, "mission:orders:history")).text, history.text);
+  const revoked = await f.press(12, "mission:orders:withdraw");
+  assert.doesNotMatch(revoked.text, /Север просит/);
+  assert.match(revoked.text, /отозвал согласие/);
+  assert.equal(await f.press(12, "mission:orders", 11), undefined);
+  assert.equal(await f.press(11, "mission:orders:fulfill"), undefined);
+  assert.deepEqual(await f.send(333, "/mission orders"), []);
+  assert.deepEqual(await f.send(11, "/mission orders", { forward_origin: {} }), []);
+  assert.equal(f.count(), 0);
+  await personalityStore(f.env.DB).set(11, "memoryPaused", true, f.time);
+  assert.match((await f.press(11, "mission:orders")).text, /на паузе/);
+  assert.equal((await f.press(12, "mission:orders")).text, initial.text);
+  assert.equal(external.mock.callCount(), 0);
 });

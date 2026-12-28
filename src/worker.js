@@ -58,7 +58,7 @@ import {weeklyReceipt,  weeklyStatus, cybCallback, deliverWeekly, personalitySto
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
-import { marketReply, refreshProjectQuotes, hubQuotes } from "./market.js";
+import { marketReply, refreshProjectQuotes, hubQuotes, isolatedMarket } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
@@ -267,12 +267,12 @@ function modes(t) {
 }
 
 async function showHome(env, dialogs, owner, render, t, now) {
-  const {DB:db,MARKET_DB:market}=env;
+  const db=env.DB, market=isolatedMarket(env);
   const aiAvailable=Boolean(env.AI);
   const language=(await personalityStore(db).read(owner)).language ?? (t===copy.ru?"ru":"en");
   const [active,quotes]=await Promise.all([
     aiAvailable && dialogs.active(owner),
-    market && market!==db && market!==env.AGENT_ROOM_DB ? hubQuotes(market,now,language) : ""
+    market ? hubQuotes(market,now,language) : ""
   ]);
   t=language==="ru"?copy.ru:copy.en;
   const intro=language==="zh"?"我是 RobotCYB。可以聊天、记录任务或设置提醒。":
@@ -1384,7 +1384,7 @@ export default {
         // Validate migrations without fetching private rows or invoking AI.
         if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
         if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
-          if(!env.MARKET_DB||env.MARKET_DB===env.DB||env.MARKET_DB===env.AGENT_ROOM_DB)return new Response(null,{status:503});
+          if(!isolatedMarket(env))return new Response(null,{status:503});
           await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
           await env.MARKET_DB.prepare("SELECT mint,attempted_at,outcome,rpc_fetched_at,rpc_payload FROM project_quote_health LIMIT 0").first();
         }
@@ -1499,7 +1499,8 @@ export default {
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
       if (now % 300_000 < 60_000) {
-        if(env.MARKET_DB)track("quotes",refreshProjectQuotes(env.MARKET_DB,Date.now()));
+        const market=isolatedMarket(env);
+        if(market)track("quotes",refreshProjectQuotes(market,Date.now()));
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
         track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,room?.chat??null));
         track("watches", checkWatches(env.DB, now, api, access));

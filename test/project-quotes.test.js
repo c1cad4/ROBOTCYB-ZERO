@@ -9,7 +9,8 @@ test("Both token snapshots remain independent on partial outages, old polls, inv
  const db={prepare(s){const stmt=sql.prepare(s);return {bind(...v){return {first:()=>stmt.get(...v),run:()=>stmt.run(...v)}}}}};
  const now=Date.now();
  const a={mint:"8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump",address:"5WqZLHfDKBnUAkiLfGjJ9sZADqGBLhZwCBABK8gwatoQ",source:"GeckoTerminal",price:1,reserve:100,fetchedAt:now};
- const b={...a,mint:"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump",address:"B".repeat(43)};
+ const b={...a,mint:"9QLCEL7Xo9VTwgBeAYU1PWX7JJ8joKxQCYw3msjUpump",address:farmPool};
+ assert.equal(await refreshProjectQuotes(db,now,async()=>[{...b,address:"B".repeat(43)}]),0);
  assert.equal(await refreshProjectQuotes(db,now,async()=>[a,b]),2);
  assert.equal(await refreshProjectQuotes(db,now,async()=>[{...a,fetchedAt:now-50},{...b,price:0}]),0);
  assert.equal(await refreshProjectQuotes(db,now,async()=>[{...a,address:b.address}]),0);
@@ -195,4 +196,74 @@ test("no direct verified price for quote-side DEX token leaves only the independ
    return new Response(null,{status:503});
  });
  assert.deepEqual((await collectPublicPools()).map(r=>[r.mint,r.price]),[[robotMint,0.002]]);
+});
+
+function quoteStore(t) {
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(readFileSync(new URL("../pilot/market.sql", import.meta.url), "utf8"));
+  const db = {prepare(query) {
+    const stmt = sql.prepare(query);
+    return {bind: (...values) => ({
+      run: () => stmt.run(...values), first: () => stmt.get(...values),
+      all: () => ({results:stmt.all(...values)}),
+    })};
+  }};
+  return {sql, db};
+}
+
+test("scheduled USD selection cannot choose a larger unsupported pool over a displayable one", async t => {
+  const {collectPublicPools} = await import("../src/market.js?hub-pinned-pools");
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = new URL(raw);
+    if (url.hostname === "api.geckoterminal.com" && url.pathname.endsWith(robotPool))
+      return Response.json({data:providerPool(robotMint, robotPool, "0.002", 100)});
+    if (url.hostname === "api.geckoterminal.com" && url.pathname.endsWith(farmMint + "/pools"))
+      return Response.json({data:[providerPool(farmMint, otherPool, "9", 1e7),
+        providerPool(farmMint, farmPool, "0.003", 100)]});
+    return new Response(null, {status:503});
+  });
+  assert.deepEqual((await collectPublicPools()).map(r => r.address), [robotPool, farmPool]);
+});
+
+test("unlisted primary farm pools continue to the independent DEX source", async t => {
+  const {collectPublicPools} = await import("../src/market.js?unlisted-primary");
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = new URL(raw);
+    if (url.hostname === "api.geckoterminal.com" && url.pathname.endsWith(robotPool))
+      return Response.json({data:providerPool(robotMint, robotPool, "0.002", 100)});
+    if (url.hostname === "api.geckoterminal.com" && url.pathname.endsWith(farmMint + "/pools"))
+      return Response.json({data:[providerPool(farmMint, otherPool, "9", 1e7)]});
+    if (url.hostname === "api.dexscreener.com" && url.pathname.endsWith(farmMint))
+      return Response.json([dexPair(farmMint,otherMint,farmPool,"0.002",72)]);
+    return new Response(null, {status:503});
+  });
+  const rows = await collectPublicPools();
+  assert.deepEqual(rows.map(r => [r.address, r.source]), [[robotPool, "GeckoTerminal"], [farmPool, "DEX Screener"]]);
+});
+
+test("malformed feeds, competing rows and bad reserve data cannot hide the other fresh quote", async t => {
+  const {db, sql} = quoteStore(t);
+  const now = Date.now();
+  const a = {mint:robotMint, address:robotPool, price:1, reserve:8, fetchedAt:now, source:"GeckoTerminal"};
+  const b = {...a, mint:farmMint, address:farmPool, price:2};
+  assert.equal(await refreshProjectQuotes(db,now,async()=>[null, {...a,price:0}, a, {...b,fetchedAt:now-10}, b]),2);
+  assert.equal(await refreshProjectQuotes(db,now+10,async()=>[null,{...b,address:otherPool,fetchedAt:now+10}],async()=>null),0);
+  assert.equal(sql.prepare("SELECT fetched_at FROM project_quotes WHERE mint=?").get(farmMint).fetched_at,now);
+  assert.equal(await refreshProjectQuotes(db,now+100,async()=>({}),async()=>({})),0);
+  assert.equal(await refreshProjectQuotes(db,now+200,async()=>[{...a,price:2,fetchedAt:now+200}, {...a,price:3,fetchedAt:now+200},
+    {...b,source:"untrusted",fetchedAt:now+200}]),0);
+});
+
+test("admin freshness agrees with the hub for invalid pools, providers and stored timestamps", async t => {
+  const {projectQuoteStatus,hubQuotes} = await import("../src/market.js");
+  const {db, sql} = quoteStore(t);
+  const now = Date.now();
+  const b = {mint:farmMint, address:farmPool, price:0.005, reserve:50, fetchedAt:now, source:"GeckoTerminal"};
+  for (const change of [{address:otherPool}, {source:"untrusted"}, {price:"0.005"}, {fetchedAt:now-1}]) {
+    sql.prepare("INSERT OR REPLACE INTO project_quotes VALUES(?,?,?)").run(farmMint,now,JSON.stringify({...b,...change}));
+    assert.equal((await projectQuoteStatus(db,now))[1].state,"invalid");
+    assert.doesNotMatch(await hubQuotes(db,now,"ru"),/0\.005/);
+    assert.equal(await storedQuote(db,b,now),null);
+  }
 });
