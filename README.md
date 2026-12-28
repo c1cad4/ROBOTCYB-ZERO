@@ -33,8 +33,9 @@ Check the scope of export and erasure for each enabled feature before rollout.
 ## Release candidate
 
 Run `npm test` with Node.js 24 and Git. Tests use temporary SQLite databases
-and simulated Telegram and model calls. For the optional pixel OCR test, install
-Tesseract and Russian language data, then run
+and simulated Telegram and model calls. CI prepares four synthetic JPEGs and runs
+the pixel OCR test with Russian Tesseract. For local OCR coverage, install Pillow,
+DejaVu Sans, Tesseract and Russian language data, then run
 
 ```sh
 python scripts/receipt-photo-fixtures.py /tmp/robotcyb-fixtures

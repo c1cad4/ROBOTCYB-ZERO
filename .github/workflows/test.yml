@@ -41,7 +41,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm test
+      - name: Prepare Russian receipt OCR with synthetic JPEGs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus python3-pil fonts-dejavu-core
+          model="$(dpkg-query -L tesseract-ocr-rus | grep '/rus[.]traineddata$')"
+          test -s "$model"
+          fixtures="$RUNNER_TEMP/receipt-fixtures"
+          /usr/bin/python3 scripts/receipt-photo-fixtures.py "$fixtures"
+          echo "ROBOTCYB_OCR_TESSDATA=$(dirname "$model")" >> "$GITHUB_ENV"
+          echo "ROBOTCYB_OCR_FIXTURES=$fixtures" >> "$GITHUB_ENV"
+      - name: Run all tests including Russian OCR
+        run: |
+          test -s "${ROBOTCYB_OCR_TESSDATA:?}/rus.traineddata"
+          test -s "${ROBOTCYB_OCR_FIXTURES:?}/clear.jpg"
+          npm test
       # The simulation uses only the standard library and a temporary SQLite DB.
       # CybCore is a SHA-1 repository inside this SHA-256 checkout.
       - name: Check out the reviewed offline hive pilot
