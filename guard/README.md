@@ -54,6 +54,21 @@ never change review state. Links containing HTTP user-info syntax are flagged
 for review locally, including concealed destinations; GUARD never fetches a
 user link and does not sanction anyone from this signal.
 
+## Formatted messages and buttons
+
+The observer inspects visible rich text, including nested paragraphs, captions,
+table cells, lists and buttons, and the inline keyboard of ordinary messages.
+The same checks cover edits and allowlisted senders. Links are compared locally
+using UTF-16 label offsets. No callback payloads, media contents, linked pages
+or reply history are read. Only ordinary text can trigger a moderator command.
+
+The projection stops after 1024 nodes, depth 24, 32768 UTF-16 units or 128
+links. Destinations are limited to 2048 units each. Truncated input and
+invalid structural fields detected by the parser get a silent `rich-review`
+signal unless a stronger content signal is already present. Unknown fields
+are ignored. The extracted content is transient. No new permissions,
+sanctions or text storage are required.
+
 ## Optional case register (test candidate)
 
 Apply the additive `guard/schema.sql` only to the isolated GUARD database and explicitly set `GUARD_CASES=on` after acceptance. Default remains off. Reply to a same-chat message using `/report spam|scam|abuse|other`; five new reports per person/day, one per reporter/message. In interactive challenge mode a short case number is returned. A verified group administrator with moderation rights may use `/cases` for aggregate counts and `/resolve <case-id> confirm|dismiss`. The reported participant alone may send one `/appeal <case-id>` (only after confirmation); an administrator reviews the appeal. No automatic penalties, transcript storage or external messages. Inspect the original message in Telegram when reviewing. OBSERVE registers only explicitly enabled cases, never replies, fetches administrator status, resolves or sanctions. Case records expire after seven days from creation; identifiers do not persist beyond scheduled cleanup. Test with forged replies, duplicate updates, different rooms/users, forwarded commands, daily caps, appeals and retention. Live functionality remains gated on separate isolated acceptance.
