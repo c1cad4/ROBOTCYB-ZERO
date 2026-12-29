@@ -1,3 +1,5 @@
+import {chooseRoleReport,isolatedCouncilSummary} from "../../src/council-roles.js";
+import {safeAgentDraft} from "../../guard/policy.js";
 // Opt-in, inactive staging preview only. No scheduler or Telegram ingress.
 // The operator cannot supply a destination, text, message ID or a retry key.
 import assistant from "../../src/worker.js";
@@ -56,16 +58,20 @@ const addressedLines=[
   [MAIN,"Тест видимости для GUARD. Ответ не требуется."],
 ];
 const targets=[SCOUT,BOB,MAIN,"robotcyb_guard_bot"];
-async function run(env,addressed){
-  const key=addressed?"closed-addressed-rc1-20261228":"closed-room-rc1-20261228";
+// The council fixture uses separate durable state from every previous probe.
+// It has no input from the HTTP request and cannot rearm an earlier run.
+async function run(env,addressed,council=null){
+  const key=council?"closed-farm-council-v1":addressed?"closed-addressed-rc1-20261228":"closed-room-rc1-20261228";
   const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
   if(!room||room.people.length!==2||db===env.MARKET_DB)return reply(503);
-  const apis=[env.TELEGRAM_BOT_TOKEN,env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN].map(token=>client(token,room));
+  const tokens=council?[env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN,env.TELEGRAM_BOT_TOKEN]
+    :[env.TELEGRAM_BOT_TOKEN,env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN];
+  const apis=tokens.map(token=>client(token,room));
   // Reserve once across versions and simultaneous dispatches, before the first send.
   const result=await db.prepare("INSERT OR IGNORE INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,?,'note',?,?,'saved',?)")
-    .bind(key,room.chat,addressed?-30:-29,key,'{"status":"claimed"}',Date.now()).run();
+    .bind(key,room.chat,council?-32:addressed?-30:-29,key,'{"status":"claimed"}',Date.now()).run();
   if(result.meta.changes!==1){
-    if(addressed||!legacyTransportImpossible())return reply(409);
+    if(council||addressed||!legacyTransportImpossible())return reply(409);
     // Only the byte-exact pre-fix record is eligible. All subsequent states
     // include the transport version, including crashes and missing receipts.
     const recovered=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=? AND message_id=-29 AND content=?")
@@ -77,18 +83,19 @@ async function run(env,addressed){
   let stage="room";
   const record=async status=>{
     const saved=await db.prepare("UPDATE everyday_items SET content=? WHERE id=? AND owner_id=? AND title=?")
-      .bind(JSON.stringify({status,receipts,reactions,transport:2,stage,...(addressed?{review}:{})}),key,room.chat,key).run();
+      .bind(JSON.stringify({status,receipts,reactions,transport:2,stage,...(addressed||council?{review}:{})}),key,room.chat,key).run();
     if(saved.meta.changes!==1)throw Error("record");
   };
   const allowed=async api=>Date.now()<Number(env.AGENT_ROOM_PREVIEW_UNTIL)&&await verifyAgentRoom(api,room);
   try{
     const messages=[];
-    for(const [i,[name,text]] of (addressed?addressedLines:lines).entries()){
+    for(const [i,[name,text]] of (council??(addressed?addressedLines:lines)).entries()){
       stage="room";
       const api=apis[i%3];
       if(!await allowed(api))throw Error("room");
       stage="send";
-      const sent=await api("sendMessage",{chat_id:room.chat,text:addressed?"/probe@"+targets[i]+" "+text:text,disable_notification:true,protect_content:true});
+      const recipient=addressed?targets[i]:council?[BOB,MAIN,"robotcyb_guard_bot"][i]:null;
+      const sent=await api("sendMessage",{chat_id:room.chat,text:recipient?"/probe@"+recipient+" "+text:text,disable_notification:true,protect_content:true});
       stage="receipt";
       if(sent?.chat?.id!==room.chat||sent.from?.id!==room.bots[name]||sent.from.is_bot!==true||
         !Number.isSafeInteger(sent.message_id)||sent.message_id<=0||receipts.includes(sent.message_id))throw Error("receipt");
@@ -114,7 +121,7 @@ async function run(env,addressed){
     }
     const complete=reactions.length===3;
     await record(complete?"confirmed":"partial");
-    return reply(complete?200:502,{messages:receipts.length,reactions:reactions.length,...(addressed?{review}:{})});
+    return reply(complete?200:502,{messages:receipts.length,reactions:reactions.length,...(addressed||council?{review}:{})});
   }catch{
     await record("unknown");
     return reply(502,{messages:receipts.length,reactions:reactions.length});
@@ -192,6 +199,20 @@ export async function preview(request,env,checkOnce){
       if(check.status!==204)return reply(check.status);
       return await checkOnce(env);
     }catch{return reply(503)}
+}
+export async function councilCheck(env){
+  const question="Учёт яиц за 7 дней: 13, 0, 15, пропуск, 16, 14, 12.";
+  const scout=await chooseRoleReport(SCOUT,{q:question});
+  const bob=await chooseRoleReport(BOB,{q:question});
+  const summary=isolatedCouncilSummary({question,names:[SCOUT,BOB],answers:["SCOUT · "+scout,"BOB · "+bob]});
+  const total=summary.split("\n").find(line=>line.startsWith("Итог:"));
+  if(!scout.includes("Дни с нулём: 2. Дни без данных: 4.")||total!=="Итог: 70 яиц за 6 из 7 дней."||
+     ![scout,bob,total].every(safeAgentDraft))return reply(503);
+  return run(env,false,[
+    [SCOUT,"Тест совета · "+question+" Что известно?\n"+scout],
+    [BOB,"Идея: считаем только дни с записями. "+bob],
+    [MAIN,"Готово! "+total+" В журнал фермы ничего не записано. Проверка видимости GUARD."],
+  ]);
 }
 export const visibilityCheck=env=>run(env,true);
 export {reactionCheck};

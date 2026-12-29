@@ -444,7 +444,7 @@ test("GUARD rolling upgrade without optional join table retains original raid de
 });
 
 
-test("GUARD interactive webhook accepts only exact current private test room and ordinary bot membership",async t=>{
+test("GUARD interactive webhook accepts only exact current private test room and verified bot membership",async t=>{
   const {webhookUpdate}=await import("../guard/worker.js"),f=setup(t);
   const env={...f.env,GUARD_CHATS:"-1",GUARD_USERNAME:"robotcyb_guard_bot"};
   const room={id:-1,title:"robotcyb agent",type:"group"},me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
@@ -682,7 +682,7 @@ test("GUARD readiness rejects shared bindings and missing schema before Telegram
  assert.equal(await probe(),"schema");
  assert.deepEqual(methods,[]);
 });
-test("GUARD readiness rejects wrong identity, webhook, public room and elevated membership",async t=>{
+test("GUARD readiness rejects wrong identity, webhook, public room and incomplete admin metadata",async t=>{
  const {cfg,results,probe,methods}=preview(t);
  results.getChatMember.status="administrator";
  assert.equal(await probe(),"membership-required");
@@ -718,4 +718,18 @@ test("GUARD runtime rejects missing or shared database bindings before ingress, 
       assert.equal(jobs.length,0);
     }
   }
+});
+
+test("GUARD observer accepts only a named, non-anonymous bot administrator in the pinned room",async t=>{
+  const {results,probe,methods}=preview(t);
+  const user={...results.getMe};
+  const admin={user,status:"administrator",can_manage_chat:true,is_anonymous:false};
+  results.getChatMember=admin;
+  assert.equal(await probe(),"ready");
+  for(const patch of [{is_anonymous:true},{can_manage_chat:false},{status:"creator"},{status:"restricted"},
+    {user:{...user,id:51}},{user:{...user,is_bot:false}},{user:{...user,username:"another_bot"}}]){
+    results.getChatMember={...admin,...patch};
+    assert.equal(await probe(),"membership-required");
+  }
+  assert.ok(methods.every(method=>Object.hasOwn(results,method)));
 });

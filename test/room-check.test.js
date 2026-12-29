@@ -32,7 +32,7 @@ function setup(t,entry=check){
     const ok=result=>Response.json({ok:true,result});
     switch(method){
       case "getMe":return ok(user(id));
-      case "getChatMember":return ok({user:user(id),status:"member"});
+      case "getChatMember":return ok({user:user(id),status:"member",...options.membership});
       case "getWebhookInfo":return ok({url:id===1?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":""});
       case "getChat":return ok(group);
       case "getChatAdministrators":return ok([{status:"creator",user:{id:11,is_bot:false}}]);
@@ -245,8 +245,44 @@ test("quote warmup runs only on the authenticated preview with an isolated marke
   });
   const response=await post();
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{direct:2,backup:0,updated:2,fresh:2,displayed:2,groupReaders:0});
+  assert.deepEqual(await response.json(),{direct:2,backup:0,updated:2,fresh:2,displayed:2,groupReaders:0,groupAdmins:0});
   assert.equal((await (await post()).json()).updated,0);
   assert.equal(f.sends.length+f.reactions.length,0);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+
+import councilCheck from "../pilot/room-check/council.js";
+test("closed farm council computes the correct reports with named admins and one durable send batch",async t=>{
+  const f=setup(t,councilCheck);
+  assert.equal(councilCheck.scheduled,undefined);
+  f.options.membership={status:"administrator",can_manage_chat:true,is_anonymous:false};
+  const results=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(results.map(x=>x.status).sort(),[200,409]);
+  assert.deepEqual(f.sends.map(x=>x.id),[2,3,1]);
+  assert.ok(f.sends.every(m=>m.chat_id===-123&&m.disable_notification&&m.protect_content));
+  assert.match(f.sends[0].text,/Дни с нулём: 2. Дни без данных: 4/);
+  assert.match(f.sends[1].text,/70 яиц за 6 из 7 дней/);
+  assert.match(f.sends[2].text,/^\/probe@robotcyb_guard_bot .*Итог: 70 яиц/);
+  assert.deepEqual(f.reactions.map(([bot,id])=>[bot,id]),[[3,101],[1,102],[2,103]]);
+  assert.equal(f.status(),"confirmed");
+});
+test("anonymous admin, arbitrary input and public room block the farm council before claiming",async t=>{
+  const f=setup(t,councilCheck);
+  f.options.membership={status:"administrator",can_manage_chat:true,is_anonymous:true};
+  assert.equal((await f.post()).status,503);
+  delete f.options.membership;
+  assert.equal((await f.post(undefined,undefined,"","force")).status,404);
+  f.group.username="public";
+  assert.equal((await f.post()).status,503);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+  assert.equal(f.sends.length,0);
+});
+for(const failure of ["fail","deny","wrongSender"])test("farm council preserves failed "+failure+" without replay",async t=>{
+  const f=setup(t,councilCheck);
+  f.options[failure]=true;
+  const result=await f.post();
+  assert.equal(result.status,502);
+  if(failure==="deny")assert.deepEqual((await result.json()).review,["unknown","unknown","unknown"]);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,failure==="deny"?3:1);
 });
