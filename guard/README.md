@@ -110,3 +110,14 @@ write or publication; public, repurposed, forum/history-visible rooms, stale
 updates and mismatched identities are rejected. This is intentionally a staging
 safety gate, not general public moderation or an administrator permission
 grant. Observation remains silent and requires no interactive preflight.
+
+## Updating the existing observer
+
+On the integration branch, select `guard-observer` in the manual staging
+workflow and supply only the isolated GUARD D1 ID. The job checks the pinned
+database and uploads an inactive version to the GUARD staging service.
+It verifies the binding metadata and never sets a webhook, edits triggers,
+writes secrets or polls Telegram. Promote only the verified version on that
+service and retain the former version for rollback. Confirm a recent
+`guard_poll.updated_at` and a new event from a controlled group command.
+The observer entry point rejects HTTP requests and interactive configuration.

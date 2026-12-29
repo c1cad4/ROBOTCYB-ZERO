@@ -3,15 +3,19 @@ on:
   workflow_dispatch:
     inputs:
       closed_check:
-        description: "Optional room-council sends 3 silent reports and tries 3 reactions once in robotcyb agent. Leave blank for read-only bot checks and quote refresh."
+        description: "Blank checks bots and quotes. room-council sends 3 silent reports and tries 3 reactions once in robotcyb agent. guard-observer uploads only inactive GUARD."
         required: false
         type: string
       room_db:
-        description: ID of the isolated Agent Room D1
-        required: true
+        description: Agent Room D1 ID (required except for guard-observer)
+        required: false
         type: string
       market_db:
         description: ID of the isolated public quote cache D1
+        required: false
+        type: string
+      guard_db:
+        description: Isolated GUARD staging D1 ID (guard-observer only)
         required: false
         type: string
 permissions:
@@ -22,7 +26,7 @@ concurrency:
 
 jobs:
   prepare-agent-room:
-    if: github.repository == 'c1cad4/ROBOTCYB-ZERO' && (github.ref == 'refs/heads/pilot/guard-integration' || github.ref == 'refs/heads/pilot/agent-network-readiness' || github.ref == 'refs/heads/pilot/council-role-preflight') && github.actor == 'c1cad4'
+    if: inputs.closed_check != 'guard-observer' && inputs.guard_db == '' && github.repository == 'c1cad4/ROBOTCYB-ZERO' && (github.ref == 'refs/heads/pilot/guard-integration' || github.ref == 'refs/heads/pilot/agent-network-readiness' || github.ref == 'refs/heads/pilot/council-role-preflight') && github.actor == 'c1cad4'
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -175,3 +179,45 @@ jobs:
           console.log("Public pool snapshots, no cache writes:",pools.length);
           for(const p of pools)console.log(JSON.stringify({mint:p.mint,source:p.source,price:p.price,reserve:p.reserve,at:new Date(p.fetchedAt).toISOString()}));
           JS
+
+  prepare-guard-observer:
+    if: inputs.closed_check == 'guard-observer' && github.repository == 'c1cad4/ROBOTCYB-ZERO' && github.ref == 'refs/heads/pilot/guard-integration' && github.actor == 'c1cad4' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 6
+    env:
+      GIT_DEFAULT_HASH: sha256
+      WRANGLER_SEND_METRICS: 'false'
+      GUARD_D1_ID: ${{ inputs.guard_db }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify release revision and observer policy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test test/guard*.test.js
+          node scripts/guard-stage.mjs config
+      - name: Upload only the inactive GUARD observer and verify its bindings
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$(mktemp)"
+          trap 'rm -f "$out" wrangler.guard-stage.json' EXIT
+          if ! NO_COLOR=1 npx --yes wrangler@4.176.0 versions upload --keep-vars --config wrangler.guard-stage.json >"$out" 2>&1; then
+            echo 'Inactive GUARD upload failed.'
+            grep -Eo 'code: [0-9]{3,8}|Unknown argument: [a-z-]+' "$out" | sort -u || true
+            exit 1
+          fi
+          version="$(sed -nE 's/^Worker Version ID: ([0-9a-f-]{36})$/\1/p' "$out" | tail -n 1)"
+          [[ "$version" =~ ^[0-9a-f-]{36}$ ]]
+          echo "Inactive GUARD version: $version"
+          node scripts/guard-stage.mjs verify "$version"
