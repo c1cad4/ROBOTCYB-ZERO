@@ -157,8 +157,12 @@ jobs:
               fi
               if [[ -n "$CLOSED_CHECK" ]]; then
                 echo 'One-shot closed room preview. Do not activate this version.'
-                code=$(curl --silent --show-error --max-time 60 --output "$dir/receipt" --write-out '%{http_code}' -X POST -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__room_check_once")
+                code=$(curl --silent --show-error --max-time 60 -D "$dir/check-headers" --output "$dir/receipt" --write-out '%{http_code}' -X POST -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__room_check_once")
                 echo "Room check HTTP status: $code"
+                if [[ "$code" == 503 ]]; then
+                  tr -d '\r' <"$dir/check-headers" | awk '
+                    tolower($1)=="x-agent-room-stage:" && $2 ~ /^(body|preflight|config|schema|bots|roster|binding|report|execution)(-timeout)?$/ {print "Room check stage:",$2}'
+                fi
                 if [[ "$CLOSED_CHECK" == room-tools ]]; then
                   [[ "$code" == 200 ]]
                   jq -ce 'select(.messages==3 and .checks==6) | {checks,messages}' "$dir/receipt"

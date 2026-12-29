@@ -282,6 +282,70 @@ test("closed farm council computes the correct reports with named admins and one
   assert.deepEqual(f.reactions.map(([bot,id])=>[bot,id]),[[3,101],[1,102],[2,103]]);
   assert.equal(f.status(),"confirmed");
 });
+
+test("authenticated preview limits Telegram concurrency and retries one timed-out read",async t=>{
+  const f=setup(t,councilCheck),fetcher=globalThis.fetch;
+  let active=0,peak=0,reads=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    peak=Math.max(peak,++active);
+    try{
+      await Promise.resolve();
+      if(url.endsWith("/getChatMember")&&++reads===1)throw new DOMException("private","TimeoutError");
+      return await fetcher(url,init);
+    }finally{active--}
+  });
+  assert.equal((await f.post()).status,200);
+  assert.ok(peak<=3);
+  assert.equal(reads,4);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.sends.length,3);
+  assert.equal(f.reactions.length,3);
+});
+test("the timeout budget is shared across identity and roster and never consumes a claim on failure",async t=>{
+  const f=setup(t,councilCheck),fetcher=globalThis.fetch;
+  let identity=0,roster=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if((url.endsWith("/getMe")&&++identity===1)||(url.endsWith("/getChatAdministrators")&&++roster))
+      throw new DOMException(url,"TimeoutError");
+    return fetcher(url,init);
+  });
+  const result=await f.post();
+  assert.equal(result.status,503);
+  assert.equal(result.headers.get("X-Agent-Room-Stage"),"roster-timeout");
+  assert.equal(await result.text(),"");
+  assert.doesNotMatch(JSON.stringify([...result.headers]),/telegram|fake|bot[123]/);
+  assert.deepEqual([identity,roster],[4,1]);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal((await f.post("unauthorized")).headers.has("X-Agent-Room-Stage"),false);
+});
+test("a Telegram rate limit before claiming is not retried or exposed",async t=>{
+  const f=setup(t,councilCheck),fetcher=globalThis.fetch;
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(!url.endsWith("/getChatAdministrators"))return fetcher(url,init);
+    calls++;
+    return Response.json({ok:false,error_code:429,description:url,parameters:{retry_after:1}},{status:429});
+  });
+  const result=await f.post();
+  assert.equal(result.status,503);
+  assert.equal(result.headers.get("X-Agent-Room-Stage"),"roster");
+  assert.equal(calls,1);
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
+});
+for(const method of ["sendMessage","setMessageReaction"])test("a timeout cannot replay "+method+" after a council claim",async t=>{
+  const f=setup(t,councilCheck),fetcher=globalThis.fetch;
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url.endsWith("/"+method)&&++calls===1)throw new DOMException("no receipt","TimeoutError");
+    return fetcher(url,init);
+  });
+  assert.equal((await f.post()).status,502);
+  assert.equal((await f.post()).status,409);
+  assert.equal(calls,method==="sendMessage"?1:3);
+  assert.equal(f.status(),method==="sendMessage"?"unknown":"partial");
+});
 test("read-only authenticated preview counts the four named admins and every visible right separately",async t=>{
   const f=setup(t,councilCheck);
   const denied=await f.ready("wrong");

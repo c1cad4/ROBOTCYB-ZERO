@@ -371,7 +371,11 @@ test("Russian OCR on rendered receipt photos reaches the real Telegram handler",
       .find(x=>x.type==="image_url")?.image_url?.url;
     const bytes=Buffer.from(image.split(",")[1],"base64");
     assert.deepEqual(bytes,current);
-    const ocr=spawnSync("tesseract",["stdin","stdout","--tessdata-dir",process.env.ROBOTCYB_OCR_TESSDATA,"-l","rus","--psm","6"],{input:bytes,encoding:"utf8",timeout:5000});
+    // Node already runs several test files in parallel. Keep the OCR fixture
+    // from spawning a second thread pool for each image on a busy runner.
+    const ocr=spawnSync("tesseract",["stdin","stdout","--tessdata-dir",process.env.ROBOTCYB_OCR_TESSDATA,"-l","rus","--psm","6"],{
+      input:bytes,encoding:"utf8",timeout:5000,env:{...process.env,OMP_THREAD_LIMIT:"1"}
+    });
     assert.equal(ocr.status,0,ocr.stderr);
     recognized=ocr.stdout.trim();
     const item=/^(КОРМ\s+\d+\s+КГ)$/imu.exec(recognized)?.[1];
