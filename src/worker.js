@@ -235,6 +235,25 @@ function telegram(token) {
   };
 }
 
+// One extra read across the entire authenticated preflight. Never wrap
+// Telegram writes, getUpdates, a rate limit, or an API rejection.
+function previewReaders(expiry) {
+  let retried=false;
+  return token=>{
+    const api=telegram(token);
+    return async(method,body)=>{
+      if(!["getMe","getWebhookInfo","getChatMember","getChat","getChatAdministrators"].includes(method))
+        throw Error("invalid preview method");
+      try { return await api(method,body) }
+      catch(error){
+        if(retried||error?.name!=="TimeoutError"||error.telegramCode!=null||Date.now()>=expiry)throw error;
+        retried=true;
+        return api(method,body);
+      }
+    };
+  };
+}
+
 function makeView(api, chatId, messageId) {
   return (text, rows = [], {disablePreview=false}={}) => api(messageId ? "editMessageText" : "sendMessage", {
     chat_id: chatId,
@@ -1385,6 +1404,9 @@ export default {
         !env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||expiry>Date.now()+1200000||
         Date.now()>=expiry||request.headers.get("X-Agent-Room-Preview")!==env.AGENT_ROOM_PREVIEW_KEY)
         return new Response(null,{status:404});
+      let stage="config";
+      const unavailable=(error)=>new Response(null,{status:error?.roomMigrated===true?409:503,
+        headers:{"Cache-Control":"no-store","X-Agent-Room-Stage":stage+(error?.name==="TimeoutError"?"-timeout":"")}});
       try{
         const room=agentRoomConfig(env);
         // Webhook ingress needs the legacy list. The isolated room uses its own
@@ -1392,12 +1414,13 @@ export default {
         const ingressReady=env.TELEGRAM_WEBHOOK_SECRET?.trim()&&
           pilotAllowlist(env).some(value=>/^[1-9][0-9]*$/u.test(value)&&Number.isSafeInteger(Number(value)));
         if(!ingressReady||!room||room.people.length!==2||
-          env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return new Response(null,{status:503});
+          env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return unavailable();
         // Validate migrations without fetching private rows or invoking AI.
-        if(!env.DB||typeof env.AI?.run!=="function")return new Response(null,{status:503});
-        if(warming&&env.AGENT_ROOM_MARKET_REQUIRED!=="on")return new Response(null,{status:503});
+        if(!env.DB||typeof env.AI?.run!=="function")return unavailable();
+        if(warming&&env.AGENT_ROOM_MARKET_REQUIRED!=="on")return unavailable();
+        stage="schema";
         if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
-          if(!isolatedMarket(env))return new Response(null,{status:503});
+          if(!isolatedMarket(env))return unavailable();
           await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
           await env.MARKET_DB.prepare("SELECT mint,attempted_at,outcome,rpc_fetched_at,rpc_payload FROM project_quote_health LIMIT 0").first();
         }
@@ -1420,28 +1443,32 @@ export default {
           ...primaryChecks.map(sql=>env.DB.prepare(sql).first()),
           ...roomChecks.map(sql=>env.AGENT_ROOM_DB.prepare(sql).first())
         ]);
+        stage="bots";
+        const reader=previewReaders(expiry);
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
         let groupReaders=0,groupAdmins=0;
-        const bots=await Promise.all([
-          ...calls.map(async ([name,token])=>{
-            if(!token)throw Error("missing");
-            const botApi=telegram(token);
-            const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
-              botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
-            const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
-            if(member?.status==="administrator")groupAdmins++;
-            if(member?.status==="administrator"||me?.can_read_all_group_messages===true)groupReaders++;
-            const updates=hook?.allowed_updates;
-            if(name==="robotcyb_bot"&&updates!==undefined&&
-              (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
-            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&activeRoomBot(member,room.bots[name],name);
-          })
-        ]);
-        if(!bots.every(Boolean))return new Response(null,{status:503});
-        const roster=await roomAdminSummary(telegram(env.TELEGRAM_BOT_TOKEN),room);
-        if(!roster)return new Response(null,{status:503});
+        // Run one read at a time per bot, with at most three in flight.
+        const bots=await Promise.all(calls.map(async ([name,token])=>{
+          if(!token)throw Error("missing");
+          const botApi=reader(token);
+          const me=await botApi("getMe",{});
+          const hook=await botApi("getWebhookInfo",{});
+          const member=await botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]});
+          const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+          if(member?.status==="administrator")groupAdmins++;
+          if(member?.status==="administrator"||me?.can_read_all_group_messages===true)groupReaders++;
+          const updates=hook?.allowed_updates;
+          if(name==="robotcyb_bot"&&updates!==undefined&&
+            (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
+          return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&activeRoomBot(member,room.bots[name],name);
+        }));
+        if(!bots.every(Boolean))return unavailable();
+        stage="roster";
+        const roster=await roomAdminSummary(reader(env.TELEGRAM_BOT_TOKEN),room);
+        if(!roster)return unavailable();
+        if(Date.now()>=expiry)return new Response(null,{status:404});
         if(warming){
-          if(Date.now()>=expiry)return new Response(null,{status:404});
+          stage="quotes";
           const result=await warmProjectQuotes(isolatedMarket(env));
           return Response.json({...result,groupReaders,groupAdmins},{headers:{"Cache-Control":"no-store"}});
         }
@@ -1449,7 +1476,7 @@ export default {
           "Cache-Control":"no-store","X-Agent-Room-Type":roster.type,
           "X-Agent-Room-Admins":String(roster.named),"X-Agent-Room-Full":String(roster.full)
         }});
-      }catch(error){return new Response(null,{status:error?.roomMigrated===true?409:503,headers:{"Cache-Control":"no-store"}});}
+      }catch(error){return unavailable(error);}
     }
     const onStaging = url.origin === new URL(terminalUrl).origin;
     if(onStaging && path==="/reader" && request.method==="GET")return reader();

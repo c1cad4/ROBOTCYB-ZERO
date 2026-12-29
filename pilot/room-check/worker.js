@@ -16,6 +16,7 @@ const lines=[
   [BOB,`Готово! За ${measured.length} учтённых дней — ${measured.reduce((a,b)=>a+b,0)} яиц. Полный итог недели неизвестен.`],
 ];
 const reply=(status,body)=>new Response(body?JSON.stringify(body):null,{status,headers:{"Cache-Control":"no-store"}});
+const unavailable=stage=>new Response(null,{status:503,headers:{"Cache-Control":"no-store","X-Agent-Room-Stage":stage}});
 
 export function client(token,room){
   return async(method,body)=>{
@@ -63,7 +64,7 @@ const targets=[SCOUT,BOB,MAIN,"robotcyb_guard_bot"];
 async function run(env,addressed,council=null){
   const key=council?"closed-farm-council-v1":addressed?"closed-addressed-rc1-20261228":"closed-room-rc1-20261228";
   const room=agentRoomConfig(env),db=env.AGENT_ROOM_DB;
-  if(!room||room.people.length!==2||db===env.MARKET_DB)return reply(503);
+  if(!room||room.people.length!==2||db===env.MARKET_DB)return unavailable("binding");
   const tokens=council?[env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN,env.TELEGRAM_BOT_TOKEN]
     :[env.TELEGRAM_BOT_TOKEN,env.SCOUT_BOT_TOKEN,env.BOB_PILOT_TOKEN];
   const apis=tokens.map(token=>client(token,room));
@@ -182,6 +183,7 @@ export async function preview(request,env,checkOnce){
        !/^[a-f0-9]{8}-robotcyb-zero-staging\.dmitry-suh\.workers\.dev$/.test(url.hostname)||
        !(Number(env.AGENT_ROOM_PREVIEW_UNTIL)>Date.now())||
        Number(env.AGENT_ROOM_PREVIEW_UNTIL)>Date.now()+1200000)return reply(404);
+    let stage="body";
     try{
       // Workers may supply a readable stream for an empty POST. Inspect
       // bytes only after authentication and never buffer a caller payload.
@@ -195,15 +197,17 @@ export async function preview(request,env,checkOnce){
           }
         }finally{reader.releaseLock()}
       }
+      stage="preflight";
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
-      if(check.status!==204)return reply(check.status);
+      if(check.status!==204)return check;
       // The farm council is intended for the upgraded group. An old basic
       // group may still answer read requests. Do not spend the one-shot
       // claim there, or when the four expected bot identities are absent.
       if(checkOnce===councilCheck && (check.headers.get("X-Agent-Room-Type")!=="supergroup" ||
         check.headers.get("X-Agent-Room-Admins")!=="4"))return reply(409);
+      stage="execution";
       return await checkOnce(env);
-    }catch{return reply(503)}
+    }catch{return unavailable(stage)}
 }
 export async function councilCheck(env){
   const question="Учёт яиц за 7 дней: 13, 0, 15, пропуск, 16, 14, 12.";
@@ -212,7 +216,7 @@ export async function councilCheck(env){
   const summary=isolatedCouncilSummary({question,names:[SCOUT,BOB],answers:["SCOUT · "+scout,"BOB · "+bob]});
   const total=summary.split("\n").find(line=>line.startsWith("Итог:"));
   if(!scout.includes("Дни с нулём: 2. Дни без данных: 4.")||total!=="Итог: 70 яиц за 6 из 7 дней."||
-     ![scout,bob,total].every(safeAgentDraft))return reply(503);
+     ![scout,bob,total].every(safeAgentDraft))return unavailable("report");
   return run(env,false,[
     [SCOUT,"Тест совета · "+question+" Что известно?\n"+scout],
     [BOB,"Идея: считаем только дни с записями. "+bob],
