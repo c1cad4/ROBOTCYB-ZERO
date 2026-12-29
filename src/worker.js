@@ -1,3 +1,4 @@
+import {activeRoomBot} from "../guard/room-role.js";
 import { missionUpdate } from "./missions/telegram.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
 import {agentRoomConfig, agentRoomScope, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
@@ -1419,7 +1420,7 @@ export default {
           ...roomChecks.map(sql=>env.AGENT_ROOM_DB.prepare(sql).first())
         ]);
         const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
-        let groupReaders=0;
+        let groupReaders=0,groupAdmins=0;
         const bots=await Promise.all([
           ...calls.map(async ([name,token])=>{
             if(!token)throw Error("missing");
@@ -1427,18 +1428,19 @@ export default {
             const [me,hook,member]=await Promise.all([botApi("getMe",{}),botApi("getWebhookInfo",{}),
               botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]})]);
             const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
-            if(me?.can_read_all_group_messages===true)groupReaders++;
+            if(member?.status==="administrator")groupAdmins++;
+            if(member?.status==="administrator"||me?.can_read_all_group_messages===true)groupReaders++;
             const updates=hook?.allowed_updates;
             if(name==="robotcyb_bot"&&updates!==undefined&&
               (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
-            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&member?.user?.id===room.bots[name]&&member.status==="member";
+            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&activeRoomBot(member,room.bots[name],name);
           })
         ]);
         if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});
         if(warming){
           if(Date.now()>=expiry)return new Response(null,{status:404});
           const result=await warmProjectQuotes(isolatedMarket(env));
-          return Response.json({...result,groupReaders},{headers:{"Cache-Control":"no-store"}});
+          return Response.json({...result,groupReaders,groupAdmins},{headers:{"Cache-Control":"no-store"}});
         }
         return new Response(null,{status:204});
       }catch{return new Response(null,{status:503});}

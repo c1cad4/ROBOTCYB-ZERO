@@ -396,3 +396,20 @@ test("untrusted council instructions never reach a peer or Telegram even when th
   assert.deepEqual(f.row().tasks.map(t=>t.state),["failed","cancelled","cancelled"]);
   assert.doesNotMatch(JSON.stringify(f.row())+JSON.stringify(f.posts),/пришлите|из СМС/i);
 });
+
+test("an administrator can deliver a verified instrument report but cannot hide behind the group",async t=>{
+  const f=fixture(t);
+  const api=f.apis[SCOUT];
+  let anonymous=false;
+  f.apis[SCOUT]=async(method,body)=>method==="getChatMember"
+    ? {user:{id:botIds[SCOUT],username:SCOUT,is_bot:true},status:"administrator",can_manage_chat:true,is_anonymous:anonymous}
+    : api(method,body);
+  await f.run(message("/network tools"));
+  await f.tick(time);
+  assert.equal(f.row().tasks[0].state,"confirmed");
+  anonymous=true;
+  for(let i=1;i<=4;i++)await f.tick(time+i*60000);
+  assert.equal(f.row().tasks[4].receiver,SCOUT);
+  assert.equal(f.row().tasks[4].state,"failed");
+  assert.equal(f.posts.filter(p=>p.name===SCOUT).length,1);
+});

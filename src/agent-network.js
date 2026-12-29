@@ -1,3 +1,4 @@
+import {activeRoomBot} from "../guard/room-role.js";
 import {safeAgentDraft} from "../guard/policy.js";
 import {agentRoomConfig,privateRoom,verifyAgentRoom,MAIN,SCOUT,BOB,roomReceipt} from "./agent-room.js";
 import {chatCompletion,chatProbe,modelText} from "./chat-provider.js";
@@ -201,7 +202,7 @@ async function verifiedApi(api,room,name){
   try{
     const [me,member,allowed]=await Promise.all([api("getMe",{}),api("getChatMember",{chat_id:room.chat,user_id:room.bots[name]}),verifyAgentRoom(api,room)]);
     return allowed&&me?.id===room.bots[name]&&me.is_bot===true&&me.username?.toLowerCase()===name
-      &&member?.user?.id===room.bots[name]&&member.status==="member";
+      &&activeRoomBot(member,room.bots[name],name);
   }catch{return false;}
 }
 async function send(api,room,name,text){

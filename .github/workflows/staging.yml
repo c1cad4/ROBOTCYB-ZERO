@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       closed_check:
-        description: "Optional: room-tools sends 3 silent instrument reports once to robotcyb agent. Legacy checks: room-addressed, room-reactions, room-rc1."
+        description: "Optional room-council sends 3 silent reports and tries 3 reactions once in robotcyb agent. Leave blank for read-only bot checks and quote refresh."
         required: false
         type: string
       room_db:
@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           umask 077
           if [[ -n "$CLOSED_CHECK" ]]; then
-            [[ ( "$CLOSED_CHECK" == room-tools || "$CLOSED_CHECK" == room-rc1 || "$CLOSED_CHECK" == room-reactions || "$CLOSED_CHECK" == room-addressed ) && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            [[ ( "$CLOSED_CHECK" == room-council || "$CLOSED_CHECK" == room-tools || "$CLOSED_CHECK" == room-rc1 || "$CLOSED_CHECK" == room-reactions || "$CLOSED_CHECK" == room-addressed ) && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
             [[ -n "$MARKET_D1_ID" ]]
           fi
           dir="$(mktemp -d)"
@@ -80,7 +80,7 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           import {randomBytes,createHash} from 'node:crypto';
-          const entry=process.env.CLOSED_CHECK==="room-tools"?"pilot/room-check/tools.js":process.env.CLOSED_CHECK==="room-addressed"?"pilot/room-check/addressed.js":process.env.CLOSED_CHECK==="room-reactions"?"pilot/room-check/reactions.js":process.env.CLOSED_CHECK==="room-rc1"?"pilot/room-check/worker.js":"src/worker.js";
+          const entry=process.env.CLOSED_CHECK==="room-council"?"pilot/room-check/council.js":process.env.CLOSED_CHECK==="room-tools"?"pilot/room-check/tools.js":process.env.CLOSED_CHECK==="room-addressed"?"pilot/room-check/addressed.js":process.env.CLOSED_CHECK==="room-reactions"?"pilot/room-check/reactions.js":process.env.CLOSED_CHECK==="room-rc1"?"pilot/room-check/worker.js":"src/worker.js";
           const database=process.env.AGENT_ROOM_D1_ID;
           const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
           const base=process.env.STAGING_D1_ID;
@@ -129,7 +129,7 @@ jobs:
                 test "$(status -X POST "$preview/__agent_room_preview_quotes")" = 404
                 verify_quotes() {
                   curl --silent --show-error --fail --max-time 55 --output "$dir/quotes" -X POST -H "X-Agent-Room-Preview: $(cat "$dir/key")" "$preview/__agent_room_preview_quotes"
-                  jq -ce '{direct,backup,updated,fresh,displayed,groupReaders}' "$dir/quotes"
+                  jq -ce '{direct,backup,updated,fresh,displayed,groupReaders,groupAdmins}' "$dir/quotes"
                   jq -e '.fresh==2 and .displayed==2 and (.direct+.backup)==2' "$dir/quotes" >/dev/null
                 }
                 verify_quotes

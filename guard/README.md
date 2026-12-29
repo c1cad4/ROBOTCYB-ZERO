@@ -16,7 +16,7 @@ This Worker is separate from the Telegram assistant. Use a dedicated test bot, D
 - Verify with npm test on Node 24. The prebuilt delivery and Cron bundles remain separate fixed experiments and do not deploy this branch.
 
 ## Optional closed observation transport
-Instead of a webhook, use GUARD_TRANSPORT=poll, GUARD_MODE=observe, GUARD_CHATS set to the one private numeric pilot room ID and a dedicated GUARD_TOKEN secret. Apply the complete schema including guard_poll. Add the minute trigger alongside the daily cleanup only when authorized. Never run two consumers for the same bot. The poll checks identity, empty webhook, exact private room title and ordinary membership. It blocks HTTP ingress and never sends. Only updates visible under Telegram privacy rules are processed. Check SELECT state,updated_at FROM guard_poll and aggregated event counts. Disable the minute trigger to stop observation.
+Instead of a webhook, use GUARD_TRANSPORT=poll, GUARD_MODE=observe, GUARD_CHATS set to the one private numeric pilot room ID and a dedicated GUARD_TOKEN secret. Apply the complete schema including guard_poll. Add the minute trigger alongside the daily cleanup only when authorized. Never run two consumers for the same bot. The poll checks identity, empty webhook, exact private room title and verified membership (member or non-anonymous administrator with the configured bot identity and manage-chat flag). It blocks HTTP ingress and never sends. Only updates visible under Telegram privacy rules are processed. Check SELECT state,updated_at FROM guard_poll and aggregated event counts. Disable the minute trigger to stop observation.
 
 ## Observation acceptance
 Run `node --test test/guard.test.js test/agent-room.test.js` on Node 24.

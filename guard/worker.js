@@ -1,3 +1,4 @@
+import {activeRoomBot} from "./room-role.js";
 import {policy} from "./policy.js";
 export {policy};
 import {caseCommand,purgeCases} from "./cases.js";
@@ -150,7 +151,7 @@ async function observerIdentity(env,call,chat){
   if(group?.id!==chat||group.title!=="robotcyb agent"||group.username||group.active_usernames?.length||group.is_forum===true||group.has_visible_history===true||
      !["group","supergroup"].includes(group.type))return "wrong-room";
   const member=await call("getChatMember",{chat_id:chat,user_id:me.id});
-  if(member?.user?.id!==me.id||member.status!=="member")return "membership-required";
+  if(!activeRoomBot(member,me.id,"robotcyb_guard_bot"))return "membership-required";
   return "ready";
 }
 
@@ -231,7 +232,7 @@ export async function webhookUpdate(update,env,api,now=Date.now()){
     const room=await api("getChat",{chat_id:chat});
     if(room?.id!==chat||room.title!=="robotcyb agent"||room.username||room.active_usernames?.length||room.is_forum===true||room.has_visible_history===true||!["group","supergroup"].includes(room.type))return "blocked-room";
     const member=await api("getChatMember",{chat_id:chat,user_id:me.id});
-    if(member?.user?.id!==me.id||member.status!=="member")return "blocked-membership";
+    if(!activeRoomBot(member,me.id,"robotcyb_guard_bot"))return "blocked-membership";
     // Fresh message/update or callback (its original prompt can be up to a
     // minute old); edits use edit_date. No stale challenge on delayed queues.
     const timestamp=update.edited_message?m.edit_date:m.date;
