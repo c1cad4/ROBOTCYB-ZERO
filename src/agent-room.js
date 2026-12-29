@@ -20,11 +20,28 @@ const unsafeOrigin = m => m.sender_chat || m.forward_origin || m.forward_date ||
 const rootRoom = (m, cfg) => privateRoom(m.chat, cfg) && !m.is_topic_message && m.message_thread_id == null;
 const safeText = raw => raw.replace(/\p{C}+/gu," ").replace(/\s+/gu," ").trim();
 
-export function agentRoomConfig(env) {
-  if (!env.AGENT_ROOM_DB || env.AGENT_ROOM_DB===env.DB || typeof env.AGENT_ROOM_CONFIG !== "string") return null;
+function isolatedRoomStorage(env) {
+  const db=env.AGENT_ROOM_DB;
+  return typeof db?.prepare==="function" && ![env.DB,env.GUARD_DB,env.MARKET_DB].includes(db);
+}
+
+// A known room ID stays reserved even if the binding or permissions are invalid.
+// A decimal string can reserve a chat, but only a numeric ID can enable the pilot.
+export function agentRoomScope(env) {
   let c;
-  try { c=JSON.parse(env.AGENT_ROOM_CONFIG); } catch { return null; }
-  if (!Number.isSafeInteger(c?.chat) || c.chat >= 0 || !positive(c.owner) || !Array.isArray(c.people)
+  if(typeof env.AGENT_ROOM_CONFIG==="string"){
+    try { c=JSON.parse(env.AGENT_ROOM_CONFIG); } catch { /* No identifiable chat. */ }
+  }
+  const id=typeof c?.chat==="string" && /^-[1-9][0-9]*$/.test(c.chat) ? Number(c.chat) : c?.chat;
+  const reservedChat=Number.isSafeInteger(id) && id<0 ? id : null;
+  const room=reservedChat!==null && c.chat===reservedChat && isolatedRoomStorage(env) ? validatedRoom(c) : null;
+  return {reservedChat,room};
+}
+export function agentRoomConfig(env) {
+  return agentRoomScope(env).room;
+}
+function validatedRoom(c) {
+  if (!positive(c.owner) || !Array.isArray(c.people)
       || c.people.length > 2 || !c.people.every(positive) || !c.people.includes(c.owner)
       || names.some(n => !positive(c.bots?.[n])) || new Set([...c.people,...names.map(n=>c.bots[n])]).size !== c.people.length+3)
     return null;
@@ -132,7 +149,7 @@ async function defaultAnswer(name,p,ai) {
 const sendSafe = raw => typeof raw==="string" ? safeText(raw).replace(/(?:https?:\/\/|www\.|t\.me\/)[^\s]+/giu,"[ссылка не проверена]").replace(/[@/]/gu," ").replace(/\s+/gu," ").trim().slice(0,750) : "";
 
 export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=defaultAnswer,cfg=agentRoomConfig(env),observe,{deferOnTransportError=false}={}) {
-  if(!cfg || m?.chat?.id!==cfg.chat)return false;
+  if(!cfg || m?.chat?.id!==cfg.chat || !isolatedRoomStorage(env))return false;
   const p=classifyAgentRequest(m,cfg,name,now);
   if(!p)return false;
   if(!await verifyAgentRoom(api,cfg,{deferOnTransportError}))return true;

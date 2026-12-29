@@ -58,6 +58,11 @@ jobs:
           test -s "${ROBOTCYB_OCR_TESSDATA:?}/rus.traineddata"
           test -s "${ROBOTCYB_OCR_FIXTURES:?}/clear.jpg"
           npm test
+      - name: Rehearse shared runtime with restricted filesystem and process access
+        run: >
+          node --test --test-isolation=none --permission --allow-fs-read=.
+          test/farm-orders.test.js test/project-quotes.test.js test/staging-pilot.test.js
+          test/room-check.test.js test/reactions.test.js test/guard.test.js
       # The simulation uses only the standard library and a temporary SQLite DB.
       # CybCore is a SHA-1 repository inside this SHA-256 checkout.
       - name: Check out the pinned offline farm pilots

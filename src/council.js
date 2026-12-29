@@ -182,7 +182,10 @@ export async function recordRelayedCouncil(db, ai, api, room, p, text, messageId
   }
   return false;
 }
-export async function expireCouncils(db,now,api,allowed){
-  const {results}=await db.prepare("SELECT id,owner_id,content FROM everyday_items WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
+export async function expireCouncils(db,now,api,allowed,{onlyChat=null,excludedChat=null}={}){
+  const {results}=await db.prepare(`SELECT id,owner_id,content FROM everyday_items
+    WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=?
+    AND (? IS NULL OR owner_id=?) AND (? IS NULL OR owner_id<>?) ORDER BY due_at LIMIT 5`)
+    .bind(title,now,onlyChat,onlyChat,excludedChat,excludedChat).all();
   for(const row of results)await closeExpiredRound(db,row,row.owner_id,now,api,allowed);
 }

@@ -58,7 +58,7 @@ function scenario(t) {
     GUARD_MODE: "observe", GUARD_DB: review.binding, GUARD_TRANSPORT: "poll", GUARD_CHATS: String(room.id),
     GUARD_TRUSTED_IDS: "101,102,103", GUARD_TOKEN: "104:fixture",
   };
-  return { env, sentinel, primary, review };
+  return { env, sentinel, primary, review, chat };
 }
 
 async function tick(handler, env, scheduledTime, cron = "* * * * *") {
@@ -167,4 +167,73 @@ test("staging rehearsal runs Sunday scheduler, two users, reactions, two quotes 
   assert.equal(review.sql.prepare("SELECT count(*) n FROM events WHERE result='link-mismatch'").get().n,1);
   assert.deepEqual(denied,[]);
   assert.deepEqual(warnings.filter(w => w === "incomplete_project_quotes"), []);
+});
+
+test("an unavailable room binding cannot redirect a closed group command to primary storage", async t => {
+  const { env, primary, sentinel } = scenario(t);
+  const calls = [];
+  const api = async method => {
+    calls.push(method);
+    if (method === "getChatAdministrators") return [{ status:"creator", user:human(11) }];
+    if (method === "getChat") return room;
+  };
+  const message = { chat:room, from:human(11), text:"/social дайджест ии", message_id:55, date:sunday/1000 };
+  const config = JSON.parse(env.AGENT_ROOM_CONFIG);
+  for (const patch of [
+    ...[undefined, {}, env.DB, env.MARKET_DB, sentinel.GUARD_DB].map(AGENT_ROOM_DB => ({ AGENT_ROOM_DB })),
+    { AGENT_ROOM_CONFIG:JSON.stringify({...config,people:[12]}) },
+    { AGENT_ROOM_CONFIG:JSON.stringify({...config,chat:String(room.id)}) },
+    { TELEGRAM_BOT_USERNAME:"different_bot" },
+  ]) {
+    await sharedChat({ message }, { ...env, GUARD_DB:sentinel.GUARD_DB, ...patch }, api, ["11"], sunday);
+    assert.equal(primary.sql.prepare("SELECT count(*) n FROM everyday_items WHERE owner_id=?").get(room.id).n, 0);
+    assert.deepEqual(calls, []);
+  }
+  const guest_message = { ...message, guest_query_id:"fixture", text:"Привет!" };
+  await sharedChat({ guest_message }, env, api, ["11"], sunday);
+  assert.deepEqual(calls, []);
+});
+
+test("primary cron skips the reserved room even if its isolated binding is missing", async t => {
+  const { env, primary } = scenario(t);
+  const calls = [];
+  t.mock.method(Date, "now", () => sunday);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push([String(url).split("/").at(-1), body.chat_id]);
+    return Response.json({ ok:true, result:[{ status:"creator", user:human(11) }] });
+  });
+  const put = primary.sql.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES(?,?,?,'note',?,?,'saved',?,?)");
+  const expired = JSON.stringify({bots:[],round:{owner:11,thread:0,end:sunday,answers:[]}});
+  put.run("old-council",room.id,-9,"RobotCYB · Совет 1",expired,sunday-300000,sunday);
+  put.run("other-council",-555,-9,"RobotCYB · Совет 1",expired,sunday-300000,sunday);
+  const social = JSON.stringify({mode:"тихо",topic:"ии",user:11,index:0,thread:0,silent:0});
+  put.run("old-news",room.id,-8,"RobotCYB · Сообщество 1",social,sunday-300000,sunday);
+  await tick(worker, { ...env, MARKET_DB:undefined, AGENT_ROOM_DB:undefined }, sunday);
+  assert.deepEqual(calls, [["sendMessage",-555]]);
+  assert.equal(primary.sql.prepare("SELECT count(*) n FROM everyday_items WHERE owner_id=? AND due_at=?").get(room.id,sunday).n, 2);
+});
+
+
+test("isolated scheduler leaves council rows from other chats untouched before applying its batch limit", async t => {
+  const { env, chat } = scenario(t);
+  t.mock.method(Date, "now", () => sunday);
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const method = String(url).split("/").at(-1);
+    const body = JSON.parse(options.body);
+    assert.equal(body.chat_id, room.id);
+    if (method === "sendMessage") posts.push(body.chat_id);
+    const result = method === "getChat" ? room : method === "getChatAdministrators"
+      ? [{ status:"creator", user:human(11) }] : { message_id:1, chat:room };
+    return Response.json({ ok:true, result });
+  });
+  const put = chat.sql.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at,due_at) VALUES(?,?,-9,'note','RobotCYB · Совет 1',?,'saved',?,?)");
+  const expired = JSON.stringify({bots:[],round:{owner:11,thread:0,end:sunday-1000,answers:[]}});
+  for (const id of [-1,-2,-3,-4,-5,room.id]) {
+    put.run("round"+id,id,expired,sunday-300000,id===room.id?sunday:sunday-1000);
+  }
+  await tick(worker,{...env,MARKET_DB:undefined},sunday);
+  assert.deepEqual(posts,[room.id]);
+  assert.equal(chat.sql.prepare("SELECT count(*) n FROM everyday_items WHERE message_id=-9 AND due_at IS NOT NULL").get().n,5);
 });

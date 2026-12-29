@@ -6,14 +6,23 @@ const minute=60000;
 const id=x=>Number.isSafeInteger(x)&&x>0;
 const bind=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const changed=async stmt=>(await stmt.run()).meta.changes>0;
+// Readiness and every runtime entrypoint must enforce the same storage
+// isolation, including the retention cron. Comparing binding references
+// is a runtime sanity check; deployment must also verify distinct D1 IDs.
+function isolatedGuard(env){
+  const db=env.GUARD_DB;
+  return db&&typeof db.prepare==="function"&&![env.DB,env.AGENT_ROOM_DB,env.MARKET_DB].includes(db)?db:null;
+}
 const command=/^\/(guard|lockdown|unlock|stats|report|appeal|cases|resolve)(?:@([a-z0-9_]+))?(?:\s|$)/i;
 export async function processUpdate(u,env,api,now=Date.now()){
+  const db=isolatedGuard(env);
+  if(!db)return "blocked-storage";
   const callback=u.callback_query,m=callback?.message||u.message||u.edited_message;
   const chat=m?.chat?.id,actor=callback?.from||m?.from;
   if(!Number.isSafeInteger(u.update_id)||u.update_id<0||!Number.isSafeInteger(chat)||chat>=0||
     !["group","supergroup"].includes(m.chat.type)||!id(actor?.id)||m.sender_chat||
     !String(env.GUARD_CHATS||"").split(",").includes(String(chat)))return "ignored";
-  const db=env.GUARD_DB, user=actor.id;
+  const user=actor.id;
   const q=(sql,...args)=>bind(db,sql,...args);
   const kind=callback?"click":m.new_chat_members?"join":u.edited_message?"edit":"message";
   if(!await changed(q("INSERT OR IGNORE INTO events(chat,seq,actor,at,kind) VALUES(?,?,?,?,?)",chat,u.update_id,user,now,kind)))return "duplicate";
@@ -147,8 +156,8 @@ async function observerIdentity(env,call,chat){
 
 // Internal staging probe. No public route, queue access, cursor writes or moderation.
 export async function observerReadiness(env,fetcher=globalThis.fetch){
-  const db=env.GUARD_DB;
-  if(!observerConfigured(env)||!db||[env.DB,env.AGENT_ROOM_DB,env.MARKET_DB].includes(db))return "configuration";
+  const db=isolatedGuard(env);
+  if(!observerConfigured(env)||!db)return "configuration";
   try{
     for(const fields of [
       "singleton,cursor,updated_at,state FROM guard_poll",
@@ -165,8 +174,9 @@ export async function observerReadiness(env,fetcher=globalThis.fetch){
   }catch{return "unavailable"}
 }
 export async function observePoll(env,api,now){
-  if(!observerConfigured(env))return;
-  const db=env.GUARD_DB,chat=Number(env.GUARD_CHATS);
+  const db=isolatedGuard(env);
+  if(!db||!observerConfigured(env))return;
+  const chat=Number(env.GUARD_CHATS);
   const old=await bind(db,"SELECT cursor FROM guard_poll WHERE singleton=?",1).first();
   let cursor=old?.cursor||0,state="unavailable",stage="preflight";
   const call=(method,body)=>{stage=method;return api(method,body)};
@@ -208,6 +218,7 @@ export async function observePoll(env,api,now){
 // This also prevents a repurposed room from receiving challenges, case
 // notices or callback actions. Observation polling is unchanged.
 export async function webhookUpdate(update,env,api,now=Date.now()){
+  if(!isolatedGuard(env))return "blocked-storage";
   const m=update?.callback_query?.message||update?.message||update?.edited_message;
   const chat=m?.chat?.id;
   if(!Number.isSafeInteger(chat)||chat>=0||!String(env.GUARD_CHATS||"").split(",").includes(String(chat)))return "ignored";
@@ -230,13 +241,16 @@ export async function webhookUpdate(update,env,api,now=Date.now()){
 }
 export default {
   scheduled(event,env,ctx){
-    if(event.cron==="17 2 * * *")ctx.waitUntil(purge(env.GUARD_DB,event.scheduledTime));
-    if(event.cron==="* * * * *")ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime));
+    const db=isolatedGuard(env);
+    if(!db)return;
+    if(event.cron==="17 2 * * *")ctx.waitUntil(purge(db,event.scheduledTime));
+    if(event.cron==="* * * * *"&&observerConfigured(env))
+      ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime));
   },
   async fetch(req,env){
     if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});
     if(!env.GUARD_SECRET||env.GUARD_SECRET.length<32||req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.GUARD_SECRET)return new Response(null,{status:403});
-    if(!env.GUARD_DB||!env.GUARD_TOKEN||!env.GUARD_CHATS)return new Response(null,{status:503});
+    if(!isolatedGuard(env)||!env.GUARD_TOKEN||!env.GUARD_CHATS)return new Response(null,{status:503});
     try{await webhookUpdate(await req.json(),env,telegram(env.GUARD_TOKEN));return new Response("ok")}
     catch{return new Response(null,{status:503})}
   }

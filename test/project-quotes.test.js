@@ -333,3 +333,30 @@ test("project cards can use verified fresh D1 prices without waiting for provide
   assert.match(text,/RobotCYB.*0,01.*CicadaFarm.*0,02/s);
   assert.doesNotMatch(text,/архивный/);
 });
+
+test("a backwards clock change cannot keep future memory or edge prices alive, even as stale fallback",async t=>{
+  const {collectPublicPools}=await import("../src/market.js?backwards-clock");
+  let now=Date.now(),calls=0,offline=false;
+  t.mock.method(Date,"now",()=>now);
+  const robot=providerPool(robotMint,robotPool,"0.02",100);
+  const farm=providerPool(farmMint,farmPool,"0.03",100);
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"caches");
+  Object.defineProperty(globalThis,"caches",{configurable:true,value:{default:{
+    match:async req=>Response.json({snapshot:{fetchedAt:now+3600000,payload:{data:req.url.includes(robotPool)?robot:[farm]}}}),
+    put:async()=>{}
+  }}});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,"caches",previous);else delete globalThis.caches});
+  t.mock.method(globalThis,"fetch",async raw=>{
+    const u=new URL(raw);
+    if(offline||u.hostname!=="api.geckoterminal.com")return new Response(null,{status:503});
+    calls++;
+    return Response.json({data:u.pathname.includes(robotPool)?robot:[farm]});
+  });
+  assert.deepEqual((await collectPublicPools()).map(r=>r.fetchedAt),[now,now]);
+  now-=15000;
+  assert.deepEqual((await collectPublicPools()).map(r=>r.fetchedAt),[now,now]);
+  assert.equal(calls,4);
+  offline=true;
+  now-=15000;
+  assert.deepEqual(await collectPublicPools(),[]);
+});
