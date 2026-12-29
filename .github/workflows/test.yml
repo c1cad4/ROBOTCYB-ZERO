@@ -1,0 +1,81 @@
+name: ROBOTCYB ZERO tests
+on:
+  push:
+    branches: [main, fix/privacy-export-delete-pilot, pilot/guard-integration, pilot/telegram-reconciled, pilot/agent-network-readiness, pilot/council-role-preflight, "pilot/audit-*"]
+  pull_request:
+    branches: [main, pilot/cron-acceptance, pilot/guard-integration]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      # checkout@v4 interprets a SHA-256 object ID as a ref name.
+      # The branch may advance before checkout. Pin and verify the event
+      # commit before executing any code from the repository.
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          case "${EXPECTED_SHA:-}" in
+            ''|*[!0-9a-f]*) echo "Invalid event SHA" >&2; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40|64) ;;
+            *) echo "Invalid event SHA length" >&2; exit 1 ;;
+          esac
+          if [ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]; then
+            if ! git cat-file -e "$EXPECTED_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
+            fi
+            test "$(git cat-file -t "$EXPECTED_SHA")" = commit
+            git checkout --detach "$EXPECTED_SHA"
+          fi
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare Russian receipt OCR with synthetic JPEGs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus python3-pil fonts-dejavu-core
+          model="$(dpkg-query -L tesseract-ocr-rus | grep '/rus[.]traineddata$')"
+          test -s "$model"
+          fixtures="$RUNNER_TEMP/receipt-fixtures"
+          /usr/bin/python3 scripts/receipt-photo-fixtures.py "$fixtures"
+          echo "ROBOTCYB_OCR_TESSDATA=$(dirname "$model")" >> "$GITHUB_ENV"
+          echo "ROBOTCYB_OCR_FIXTURES=$fixtures" >> "$GITHUB_ENV"
+      - name: Run all tests including Russian OCR
+        run: |
+          test -s "${ROBOTCYB_OCR_TESSDATA:?}/rus.traineddata"
+          test -s "${ROBOTCYB_OCR_FIXTURES:?}/clear.jpg"
+          npm test
+      - name: Rehearse shared runtime with restricted filesystem and process access
+        run: >
+          node --test --test-isolation=none --permission --allow-fs-read=.
+          test/farm-orders.test.js test/project-quotes.test.js test/staging-pilot.test.js
+          test/room-check.test.js test/reactions.test.js test/guard.test.js
+      # The simulation uses only the standard library and a temporary SQLite DB.
+      # CybCore is a SHA-1 repository inside this SHA-256 checkout.
+      - name: Check out the pinned offline farm pilots
+        uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha1
+        with:
+          repository: c1cad4/CybCore
+          ref: b012a7c96ef1dfd244518ea96048eee1e2c0b308
+          path: .integration/CybCore
+          persist-credentials: false
+      - name: Verify hive and product orders against CybCore
+        run: |
+          test "$(git -C .integration/CybCore rev-parse HEAD)" = "b012a7c96ef1dfd244518ea96048eee1e2c0b308"
+          python3 scripts/check-hive-mission.py .integration/CybCore
+          python3 scripts/check-farm-orders.py .integration/CybCore
