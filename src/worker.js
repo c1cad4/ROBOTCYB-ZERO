@@ -1,7 +1,7 @@
-import {activeRoomBot} from "../guard/room-role.js";
+import {activeRoomBot,roomMoved} from "../guard/room-role.js";
 import { missionUpdate } from "./missions/telegram.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
-import {agentRoomConfig, agentRoomScope, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
+import {agentRoomConfig, agentRoomScope, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom, roomAdminSummary} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -225,6 +225,7 @@ function telegram(token) {
       }
     }
     const error = new Error("Telegram request failed");
+    if(roomMoved(method,body?.chat_id,response.status,data))error.roomMigrated=true;
     error.retryAfter = data.parameters?.retry_after;
     error.telegramCode = data.error_code;
     if(method==="setMessageReaction"&&data.error_code===400&&/message.*not found|message_id_invalid/i.test(data.description??""))
@@ -1436,14 +1437,19 @@ export default {
             return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&activeRoomBot(member,room.bots[name],name);
           })
         ]);
-        if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});
+        if(!bots.every(Boolean))return new Response(null,{status:503});
+        const roster=await roomAdminSummary(telegram(env.TELEGRAM_BOT_TOKEN),room);
+        if(!roster)return new Response(null,{status:503});
         if(warming){
           if(Date.now()>=expiry)return new Response(null,{status:404});
           const result=await warmProjectQuotes(isolatedMarket(env));
           return Response.json({...result,groupReaders,groupAdmins},{headers:{"Cache-Control":"no-store"}});
         }
-        return new Response(null,{status:204});
-      }catch{return new Response(null,{status:503});}
+        return new Response(null,{status:204,headers:{
+          "Cache-Control":"no-store","X-Agent-Room-Type":roster.type,
+          "X-Agent-Room-Admins":String(roster.named),"X-Agent-Room-Full":String(roster.full)
+        }});
+      }catch(error){return new Response(null,{status:error?.roomMigrated===true?409:503,headers:{"Cache-Control":"no-store"}});}
     }
     const onStaging = url.origin === new URL(terminalUrl).origin;
     if(onStaging && path==="/reader" && request.method==="GET")return reader();

@@ -1,4 +1,4 @@
-import {activeRoomBot} from "./room-role.js";
+import {activeRoomBot,roomMoved} from "./room-role.js";
 import {policy} from "./policy.js";
 export {policy};
 import {caseCommand,purgeCases} from "./cases.js";
@@ -129,6 +129,10 @@ export function telegram(token,{fetcher=globalThis.fetch,readOnly=false}={}){
         });
       }catch{throw Error(controller.signal.aborted?"telegram-timeout":"telegram-transport")}
       if(response.status>=300&&response.status<400)throw Error("telegram-redirect");
+      if(response.status===400 && ["getChat","getChatMember"].includes(method)){
+        const data=await response.json().catch(()=>null);
+        if(roomMoved(method,body.chat_id,response.status,data))throw Error("room-migrated");
+      }
       if(!response.ok)throw Error("telegram-http-"+response.status);
       let data;
       try{data=await response.json()}catch{throw Error("telegram-json")}
@@ -172,7 +176,7 @@ export async function observerReadiness(env,fetcher=globalThis.fetch){
   }catch{return "schema"}
   try{
     return await observerIdentity(env,telegram(env.GUARD_TOKEN,{fetcher,readOnly:true}),Number(env.GUARD_CHATS));
-  }catch{return "unavailable"}
+  }catch(error){return error?.message==="room-migrated"?"room-migrated":"unavailable"}
 }
 export async function observePoll(env,api,now){
   const db=isolatedGuard(env);
@@ -207,7 +211,7 @@ export async function observePoll(env,api,now){
     state=processed?"observed":"idle";
   }catch(error){
     const reason=/^telegram-(timeout|transport|redirect|http-[1-5][0-9]{2}|json|api)$/.test(error?.message??"")?error.message:"failed";
-    state="unavailable:"+stage+":"+reason;
+    state=error?.message==="room-migrated"?"room-migrated":"unavailable:"+stage+":"+reason;
   }finally{
     await bind(db,`INSERT INTO guard_poll VALUES(1,?,?,?)
       ON CONFLICT(singleton) DO UPDATE SET cursor=max(cursor,excluded.cursor),updated_at=excluded.updated_at,state=excluded.state

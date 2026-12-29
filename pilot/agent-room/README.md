@@ -45,3 +45,17 @@ separately from unknown delivery. Never automatically replay the prior attempt.
 ## Farm council acceptance
 
 Use the isolated staging workflow on the integration branch. Run the blank check for quote refresh and the aggregate reader/admin counts. The separate `room-council` check sends three silent messages to the pinned private room and attempts three cross-bot reactions. It calculates a seven-day fixture with the real SCOUT and BOB tools and a coordinator summary. The final message addresses GUARD. Verify GUARD observation separately. This is neither model inference nor proof of native bot-to-bot routing. The database claim survives restarts and ambiguous delivery. Never activate a one-shot preview.
+
+The authenticated readiness check asks Telegram for the administrator list with
+`return_bots=true`. It reports the room type, named bot administrators and how
+many have all nine group controls. The first three bots must match their configured
+IDs. The GUARD count uses its exact username. GUARD verifies its own numeric
+identity independently. The council rehearsal requires all four named administrators
+in the private supergroup before it claims a send. The counters grant no rights.
+
+Readiness HTTP 409 or GUARD poll state `room-migrated` indicates a Telegram
+migration response. An old group can also still return readable metadata.
+Verify the private successor, creator and bots before updating the chat ID in
+the two staging bindings. Never follow a replacement ID automatically. Verify
+the blank check and the observer again. A 409 on the one-shot POST can also
+mean the room is ineligible or the run was already claimed. Do not reset a claim.

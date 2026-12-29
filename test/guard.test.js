@@ -124,6 +124,41 @@ test("Poll diagnostics identify the failed stage without persisting exception de
  assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,0);
 });
 
+test("GUARD separates a Telegram migration from ordinary errors without following it or acknowledging updates",async t=>{
+  const {telegram}=await import("../guard/worker.js");
+  const f=setup(t,"observe");
+  const cfg={...f.env,GUARD_CHATS:"-1",GUARD_TRANSPORT:"poll"};
+  f.db.exec("INSERT INTO guard_poll VALUES(1,43,100,'idle')");
+  const methods=[];
+  let replacement=-1000000000123;
+  const fetcher=async(url,opts)=>{
+    const method=url.split("/").pop(),body=JSON.parse(opts.body);
+    methods.push(method);
+    if(method==="getMe")return Response.json({ok:true,result:{id:50,is_bot:true,username:"robotcyb_guard_bot"}});
+    if(method==="getWebhookInfo")return Response.json({ok:true,result:{url:""}});
+    assert.equal(method,"getChat");
+    assert.equal(body.chat_id,-1);
+    return Response.json({ok:false,error_code:400,description:"private detail",
+      parameters:{migrate_to_chat_id:replacement}},{status:400});
+  };
+  const api=telegram(cfg.GUARD_TOKEN,{readOnly:true,fetcher});
+  const row=()=>f.db.prepare("SELECT * FROM guard_poll").get();
+  const {cfg:readConfig}=preview(t);
+  assert.equal(await observerReadiness(readConfig,fetcher),"room-migrated");
+  await observePoll(cfg,api,1000000);
+  assert.equal(row().state,"room-migrated");
+  assert.equal(row().cursor,43);
+  assert.doesNotMatch(JSON.stringify(row()),/1000000000123|private detail/);
+  for(const invalid of [null,"-1000000000123",-2,-1000000000000,-1997852516353,1000]){
+    replacement=invalid;
+    await observePoll(cfg,api,1100000);
+    assert.equal(row().state,"unavailable:getChat:telegram-http-400");
+    assert.equal(row().cursor,43);
+  }
+  assert.equal(f.db.prepare("SELECT count(*) n FROM events").get().n,0);
+  assert.deepEqual([...new Set(methods)],["getMe","getWebhookInfo","getChat"]);
+});
+
 test("GUARD distinguishes safe labels and concealed destinations in edited captions with emoji",async t=>{
  const f=setup(t,"observe");
  const label="https://robotcyb.ai",caption="🛡️ "+label;
