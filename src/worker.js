@@ -1,6 +1,6 @@
 import { missionUpdate } from "./missions/telegram.js";
 import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
-import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
+import {agentRoomConfig, agentRoomScope, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -1498,13 +1498,13 @@ export default {
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
-      track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
-      const room=agentRoomConfig(env);
+      const {room,reservedChat}=agentRoomScope(env);
+      track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env),{excludedChat:reservedChat}));
       if(room){
         if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now,
           (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id)));
         if(env.AGENT_ROOM_DB!==env.DB){
-          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
+          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String),{onlyChat:room.chat}));
           if(now%300000<60000)
             track("agent_room_news",deliverSocial(env.AGENT_ROOM_DB,Date.now(),scopedRoomApi(api,room),[String(room.owner)],undefined,undefined,room));
           if(networkEnabled(env)&&env.SCOUT_BOT_TOKEN&&env.BOB_PILOT_TOKEN)
@@ -1524,7 +1524,7 @@ export default {
       if(market&&now%240_000<60_000)track("quotes",refreshProjectQuotes(market));
       if (now % 300_000 < 60_000) {
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
-        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,room?.chat??null));
+        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,reservedChat));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));

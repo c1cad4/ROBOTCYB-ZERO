@@ -1,4 +1,4 @@
-import {agentRoomConfig, handleRoomAsk, SCOUT} from "./agent-room.js";
+import {agentRoomScope, handleRoomAsk, SCOUT} from "./agent-room.js";
 import {chatCompletion} from "./chat-provider.js";
 import {react} from "./reactions.js";
 const key="scout-offset-v1";
@@ -11,7 +11,7 @@ export function scoutQuestion(m,main,pilots){
 }
 export async function scoutTick(env,api,pilots,now){
   const db=env.DB;
-  const room=agentRoomConfig(env);
+  const {room,reservedChat}=agentRoomScope(env);
   let stage="getMe", outcome="idle";
   try {
   const me=await api("getMe",{});
@@ -37,10 +37,10 @@ export async function scoutTick(env,api,pilots,now){
   for(const u of updates){
     if(u.update_id<acknowledged)continue;
     const m=u.message;
-    const isolated=room && m?.chat?.id===room.chat;
+    const isolated=reservedChat!==null && m?.chat?.id===reservedChat;
     // Keep an isolated update pending if verification or the attempt claim fails.
     // Once the durable room claim exists, replay cannot duplicate an uncertain send.
-    if(isolated && me.id===room.bots[SCOUT] && me.is_bot===true){
+    if(isolated && room && me.id===room.bots[SCOUT] && me.is_bot===true){
       stage="isolated";
       outcome=await handleRoomAsk(m,env,api,SCOUT,now,undefined,room,undefined,{deferOnTransportError:true})?"isolated-handled":"isolated-filtered";
     }

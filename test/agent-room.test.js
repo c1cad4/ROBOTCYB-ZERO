@@ -168,6 +168,37 @@ test("SCOUT retries isolated pre-claim transport failure and orders updates with
   assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[7,8]);
   assert.equal(f.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get().content,"16");
 });
+for(const lost of [false,true])test("SCOUT restart after failed cursor write, receipt "+(lost?"unknown":"confirmed"),async t=>{
+  const f=setup(t,{durable:true}),primary=setup(t,{durable:true});
+  f.changeBot(SCOUT);
+  f.setUpdates([{update_id:74,message:message(bot(BOB),"/ask@"+SCOUT+" Проверь тему",{message_id:70})}]);
+  if(lost)f.loseResponse();
+  let fault=true;
+  const env={...f.env,TELEGRAM_BOT_TOKEN:"101:fixture",DB:{prepare(sql){
+    if(fault&&sql.includes("VALUES(?,0,-101,")){fault=false;throw Error("cursor write failure");}
+    return primary.stage.prepare(sql);
+  }}};
+  const cursor=()=>primary.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get()?.content;
+  await assert.rejects(scoutTick(env,f.api,[],now),/cursor write failure/);
+  assert.equal(cursor(),undefined);
+  assert.equal(f.posts.length,1);
+  f.restart();primary.restart();
+  await Promise.all(Array.from({length:5},()=>scoutTick(env,f.api,[],now+1000)));
+  assert.equal(cursor(),"75");
+  assert.equal(f.posts.length,1);
+  assert.deepEqual(f.sql.prepare("SELECT state FROM agent_room_attempts WHERE receiver=?").all(SCOUT).map(r=>r.state),[lost?"unknown":"confirmed"]);
+});
+
+test("a reserved room cannot route SCOUT to the public topic if the binding is absent",async t=>{
+  const f=setup(t);
+  f.changeBot(SCOUT);
+  const topic={chat:{...room,type:"supergroup",username:"robotcyb"},is_topic_message:true,message_thread_id:2670};
+  f.setUpdates([{update_id:75,message:message(human(11),"/ask@"+SCOUT+" Проверь тему",topic)}]);
+  const env={...f.env,DB:f.stage,AGENT_ROOM_DB:undefined,TELEGRAM_BOT_TOKEN:"101:fixture"};
+  await scoutTick(env,f.api,["11"],now);
+  assert.deepEqual(f.calls.map(([method])=>method),["getMe","getUpdates"]);
+  assert.equal(f.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get().content,"76");
+});
 test("Telegram webhook entry rejects unauthenticated calls and accepts both verified roles",async t=>{
   const f=setup(t);
   const {default:worker}=await import("../src/worker.js");
