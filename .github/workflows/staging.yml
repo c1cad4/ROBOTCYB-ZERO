@@ -187,7 +187,6 @@ jobs:
     timeout-minutes: 6
     env:
       GIT_DEFAULT_HASH: sha256
-      WRANGLER_SEND_METRICS: 'false'
       GUARD_D1_ID: ${{ inputs.guard_db }}
     steps:
       - uses: actions/checkout@v4
@@ -201,23 +200,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --test test/guard*.test.js
-          node scripts/guard-stage.mjs config
       - name: Upload only the inactive GUARD observer and verify its bindings
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          out="$(mktemp)"
-          trap 'rm -f "$out" wrangler.guard-stage.json' EXIT
-          if ! NO_COLOR=1 npx --yes wrangler@4.176.0 versions upload --keep-vars --config wrangler.guard-stage.json >"$out" 2>&1; then
-            echo 'Inactive GUARD upload failed.'
-            grep -Eo 'code: [0-9]{3,8}|Unknown argument: [a-z-]+' "$out" | sort -u || true
-            exit 1
-          fi
-          version="$(sed -nE 's/^Worker Version ID: ([0-9a-f-]{36})$/\1/p' "$out" | tail -n 1)"
-          [[ "$version" =~ ^[0-9a-f-]{36}$ ]]
-          echo "Inactive GUARD version: $version"
-          node scripts/guard-stage.mjs verify "$version"
+        run: node scripts/guard-stage.mjs

@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {writeFileSync} from "node:fs";
+import {readFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 
 const worker="robotcyb-guard-staging";
@@ -11,8 +11,10 @@ export function guardConfig(database){
   if(typeof database!=="string"||!/^[a-f0-9-]{36}$/.test(database)||
     createHash("sha256").update(database).digest("hex")!==fingerprint)throw Error("Unverified GUARD database");
   return {
-    name:worker,main:"guard/observe.js",compatibility_date:"2026-01-10",keep_vars:true,
-    vars,d1_databases:[{binding:"GUARD_DB",database_name:worker,database_id:database}]
+    main_module:"observe.js",compatibility_date:"2026-01-10",
+    keep_bindings:["secret_text"],
+    bindings:[{type:"d1",name:"GUARD_DB",id:database},
+      ...Object.entries(vars).map(([name,text])=>({type:"plain_text",name,text}))]
   };
 }
 
@@ -26,22 +28,46 @@ export function verifiedBindings(bindings,database){
     Object.entries(vars).every(([name,value])=>byName(name)?.type==="plain_text"&&byName(name).text===value);
 }
 
-async function stage(){
-  const {GUARD_D1_ID:db,CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_ACCOUNT_ID:account}=process.env;
-  const cfg=guardConfig(db);
-  if(process.argv[2]==="config"){
-    writeFileSync("wrangler.guard-stage.json",JSON.stringify(cfg),{flag:"wx",mode:0o600});
-    return;
+// A fixed list of local ES modules. Never include runtime configuration files.
+export function observerForm(metadata){
+  const form=new FormData();
+  form.set("metadata",JSON.stringify(metadata));
+  for(const file of ["observe.js","worker.js","room-role.js","policy.js","rich-message.js","cases.js","notices.js"]){
+    const bytes=readFileSync(new URL("../guard/"+file,import.meta.url));
+    form.set(file,new Blob([bytes],{type:"application/javascript+module"}),file);
   }
-  const version=process.argv[3];
-  if(process.argv[2]!=="verify"||!token||!/^[a-f0-9]{32}$/.test(account)||!/^[a-f0-9-]{36}$/.test(version))
-    throw Error("Invalid version input");
-  const url="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/versions/"+version;
-  const res=await fetch(url,{headers:{Authorization:"Bearer "+token},redirect:"error",signal:AbortSignal.timeout(15000)});
-  const {result,success}=res.ok?await res.json():{};
-  if(!success||result?.id!==version||!verifiedBindings(result.resources?.bindings,db))
-    throw Error("GUARD binding verification failed");
-  console.log("Verified inactive observer version:",version);
+  return form;
+}
+
+export async function stage(env,request=fetch){
+  const {GUARD_D1_ID:db,CLOUDFLARE_API_TOKEN:token,CLOUDFLARE_ACCOUNT_ID:account}=env;
+  const cfg=guardConfig(db);
+  if(!token||!/^[a-f0-9]{32}$/.test(account))throw Error("configuration");
+  const url="https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/versions";
+  async function version(op,path,body){
+    const res=await request(url+path,{method:body?"POST":"GET",body,
+      headers:{Authorization:"Bearer "+token},redirect:"error",signal:AbortSignal.timeout(30000)});
+    const data=await res.json().catch(()=>null);
+    if(!res.ok||data?.success!==true||!data?.result){
+      const code=data?.errors?.[0]?.code;
+      console.error(op,"HTTP",res.status,"code",Number.isSafeInteger(code)?code:"unknown");
+      throw Error("version request");
+    }
+    return data.result;
+  }
+  const {id}=await version("Upload","",observerForm(cfg));
+  if(typeof id!=="string"||!/^[a-f0-9-]{36}$/.test(id))throw Error("version");
+  console.log("Inactive GUARD version:",id);
+  const result=await version("Verify","/"+id);
+  const bindings=result.resources?.bindings;
+  if(result.id!==id||!verifiedBindings(bindings,db)){
+    if(Array.isArray(bindings)){
+      console.error("Binding counts",bindings.length,
+        ...["d1","plain_text","secret_text"].map(type=>bindings.filter(b=>b.type===type).length));
+    }
+    throw Error("verification");
+  }
+  console.log("Verified inactive observer version:",id);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
-  stage().catch(()=>{console.error("GUARD staging verification failed. Do not activate.");process.exitCode=1});
+  stage(process.env).catch(()=>{console.error("GUARD staging verification failed. Do not activate.");process.exitCode=1});
