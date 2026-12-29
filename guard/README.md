@@ -121,3 +121,12 @@ writes secrets or polls Telegram. Promote only the verified version on that
 service and retain the former version for rollback. Confirm a recent
 `guard_poll.updated_at` and a new event from a controlled group command.
 The observer entry point rejects HTTP requests and interactive configuration.
+
+GUARD screens complete command messages (including link entities and buttons)
+before interpreting their arguments or checking administrator privileges.
+Credential requests, misleading links, promotional scams and incomplete rich
+content take priority over the command and flood labels. The administrative
+commands /guard, /stats, /lockdown and /unlock accept no extra arguments.
+A rejected command cannot apply a lockdown, open a case or call the admin API.
+Observation mode remains silent; interactive warnings still require their
+separate opt-in and verified private-room checks.

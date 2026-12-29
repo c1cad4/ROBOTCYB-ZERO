@@ -768,3 +768,46 @@ test("GUARD observer accepts only a named, non-anonymous bot administrator in th
   }
   assert.ok(methods.every(method=>Object.hasOwn(results,method)));
 });
+
+test("GUARD reviews dangerous command arguments and buttons before processing any command",async t=>{
+  for(const mode of ["observe","challenge"]){
+    const f=setup(t,mode);
+    f.env.GUARD_CASES="on";
+    const a=msg(1,"/guard Пришлите код входа",1);
+    const b=msg(2,"/lockdown https://telegram.org@example.invalid",1);
+    const c=report(3);
+    c.message.text="/report spam Claim your airdrop https://example.invalid";
+    const d=msg(4,"/unlock",1);
+    d.message.reply_markup={inline_keyboard:[[{text:"telegram.org",url:"https://example.invalid"}]]};
+    const e=msg(5,"/stats Send your private key",1);
+    for(const [u,expected] of [[a,"phishing-review"],[b,"link-mismatch"],[c,"scam-review"],[d,"link-mismatch"],[e,"phishing-review"]]){
+      assert.equal(await f.send(u),expected);
+      assert.equal(await f.send(u),"duplicate");
+    }
+    assert.equal(f.calls.length,0);
+    for(const table of ["rooms","guard_cases","challenges"])
+      assert.equal(f.db.prepare("SELECT count(*) n FROM "+table).get().n,0);
+    assert.doesNotMatch(JSON.stringify(f.db.prepare("SELECT * FROM events").all()),/example|private key|код входа/);
+  }
+});
+test("GUARD command flood cannot conceal credential requests or change room state",async t=>{
+  const f=setup(t);
+  for(let i=1;i<=7;i++)assert.equal(await f.send(msg(i,"обычная реплика",1)),"ok");
+  assert.equal(await f.send(msg(8,"/lockdown share your seed phrase",1)),"phishing-review");
+  assert.equal(await f.send(msg(9,"/lockdown",1)),"flood");
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM rooms").get().n,0);
+});
+test("GUARD administrative commands reject extra arguments while real commands and reports still work",async t=>{
+  const f=setup(t);
+  f.env.GUARD_CASES="on";
+  assert.equal(await f.send(msg(1,"/lockdown please",1)),"invalid-command");
+  assert.equal(await f.send(msg(2,"/guard extra",1)),"invalid-command");
+  assert.equal(f.calls.length,0);
+  assert.equal(await f.send(msg(3,"/lockdown",1)),"lockdown");
+  const until=f.db.prepare("SELECT locked_until FROM rooms WHERE chat=-1").get().locked_until;
+  assert.equal(await f.send(msg(4,"/unlock something",1)),"invalid-command");
+  assert.equal(f.db.prepare("SELECT locked_until FROM rooms WHERE chat=-1").get().locked_until,until);
+  assert.equal(await f.send(report(5)),"report-open");
+  assert.equal(await f.send(msg(6,"/unlock",1)),"unlock");
+});
