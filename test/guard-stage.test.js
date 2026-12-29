@@ -35,3 +35,22 @@ test("GUARD observer rejects inbound updates and configuration drift before star
     assert.equal((await observer.fetch(new Request("https://test.invalid/guard",{method:"POST"}),cfg)).status,404);
   }
 });
+
+import {observerForm,stage} from "../scripts/guard-stage.mjs";
+test("observer upload includes only the transitive local JS modules and metadata",async()=>{
+  const metadata={main_module:"observe.js",keep_bindings:["secret_text"]};
+  const form=observerForm(metadata);
+  assert.deepEqual(JSON.parse(form.get("metadata")),metadata);
+  const needed=new Set([metadata.main_module]);
+  for(const name of needed){
+    const part=form.get(name);
+    assert.equal(part?.type,"application/javascript+module");
+    for(const match of (await part.text()).matchAll(/from "\.\/([^"]+)"/g))needed.add(match[1]);
+  }
+  assert.deepEqual([...form.keys()].sort(),["metadata",...needed].sort());
+});
+test("a wrong observer database cannot initiate Cloudflare requests",async()=>{
+  let calls=0;
+  await assert.rejects(stage({GUARD_D1_ID:"0".repeat(36)},()=>{calls++}),/Unverified/);
+  assert.equal(calls,0);
+});
