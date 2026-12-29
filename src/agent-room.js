@@ -1,4 +1,5 @@
 import {safeAgentDraft} from "../guard/policy.js";
+import {activeRoomBot} from "../guard/room-role.js";
 import {react} from "./reactions.js";
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
@@ -51,14 +52,43 @@ export function privateRoom(chat,cfg) {
   return chat?.id === cfg.chat && ["group","supergroup"].includes(chat.type) && chat.title === title
     && !chat.username && !chat.active_usernames?.length && chat.is_forum !== true && chat.has_visible_history !== true;
 }
+async function verifiedRoster(api,cfg,includeBots=false) {
+  const [chat,admins]=await Promise.all([
+    api("getChat",{chat_id:cfg.chat}),
+    api("getChatAdministrators",{chat_id:cfg.chat,...(includeBots?{return_bots:true}:{})}),
+  ]);
+  const owners=Array.isArray(admins)?admins.filter(a=>a?.status==="creator"):[];
+  if(!privateRoom(chat,cfg)||owners.length!==1||owners[0].user?.id!==cfg.owner||owners[0].user.is_bot!==false)return null;
+  return {chat,admins};
+}
 export async function verifyAgentRoom(api,cfg,{deferOnTransportError=false}={}) {
-  try {
-    const [chat, admins] = await Promise.all([
-      api("getChat",{chat_id:cfg.chat}), api("getChatAdministrators",{chat_id:cfg.chat}),
-    ]);
-    const owners = Array.isArray(admins) ? admins.filter(a=>a?.status==="creator") : [];
-    return privateRoom(chat,cfg) && owners.length===1 && owners[0].user?.id===cfg.owner && owners[0].user.is_bot===false;
-  } catch(error){if(deferOnTransportError)throw error;return false}
+  try {return !!await verifiedRoster(api,cfg)}
+  catch(error){if(deferOnTransportError)throw error;return false}
+}
+
+// Only the authenticated staging preview requests a complete roster.
+// Report the nine non-anonymity controls in the pilot group's admin panel.
+// GUARD is identified by the exact public username for this count only.
+// Its separate Worker independently verifies its token-bound numeric ID.
+const roomRights=["can_change_info","can_send_welcome_messages","can_delete_messages",
+  "can_restrict_members","can_invite_users","can_pin_messages","can_manage_video_chats",
+  "can_manage_tags","can_promote_members"];
+export async function roomAdminSummary(api,cfg) {
+  const roster=await verifiedRoster(api,cfg,true);
+  if(!roster)return null;
+  const {chat,admins}=roster;
+  const seen=new Set();
+  let full=0;
+  for(const name of [...names,"robotcyb_guard_bot"]){
+    const matches=admins.filter(m=>typeof m?.user?.username==="string"&&roomName(m.user)===name);
+    if(matches.length!==1)continue;
+    const member=matches[0];
+    const id=name==="robotcyb_guard_bot"?member.user.id:cfg.bots[name];
+    if(member.status!=="administrator"||!activeRoomBot(member,id,name)||seen.has(id)||cfg.people.includes(id))continue;
+    seen.add(id);
+    if(roomRights.every(right=>member[right]===true))full++;
+  }
+  return {type:chat.type,named:seen.size,full};
 }
 
 export function scopedRoomApi(api,cfg) {

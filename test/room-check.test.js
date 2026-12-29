@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import check from "../pilot/room-check/worker.js";
+import councilCheck from "../pilot/room-check/council.js";
+
+const groupRights=["change_info","send_welcome_messages","delete_messages","restrict_members","invite_users",
+  "pin_messages","manage_video_chats","manage_tags","promote_members"].map(key=>"can_"+key);
+const admin={status:"administrator",can_manage_chat:true,is_anonymous:false,
+  ...Object.fromEntries(groupRights.map(key=>[key,true]))};
 
 function setup(t,entry=check){
   const sql=new DatabaseSync(":memory:");
@@ -15,7 +21,8 @@ function setup(t,entry=check){
   }};
   const names=["robotcyb_bot","robotcyb_scout_bot","robotcyb_bob_bot"];
   const bots=Object.fromEntries(names.map((n,i)=>[n,i+1]));
-  const group={id:-123,type:"group",title:"robotcyb agent"};
+  const upgraded=entry===councilCheck;
+  const group={id:upgraded?-1000000000123:-123,type:upgraded?"supergroup":"group",title:"robotcyb agent"};
   const user=id=>({is_bot:true,id,username:names[id-1]});
   const env={DB:{prepare:()=>({first:()=>null})},AGENT_ROOM_DB:db,
     AGENT_ROOM_CONFIG:JSON.stringify({chat:group.id,owner:11,people:[11,12],bots}),
@@ -24,18 +31,25 @@ function setup(t,entry=check){
     TELEGRAM_BOT_TOKEN:"1:fake",SCOUT_BOT_TOKEN:"2:fake",BOB_PILOT_TOKEN:"3:fake",
     AI:{run(){assert.fail("No inference allowed")}}};
   const sends=[],reactions=[],options={};
+  if(upgraded){
+    options.membership={...admin};
+    options.roster=[user(1),user(2),user(3),{id:4,is_bot:true,username:"robotcyb_guard_bot"}].map(user=>({...admin,user}));
+  }
   t.mock.method(globalThis,"fetch",async(url,opts)=>{
     const [,n,method]=/^https:\/\/api\.telegram\.org\/bot([123]):fake\/(\w+)$/.exec(url);
     if(opts.redirect!==undefined||method==="sendMessage"||method==="setMessageReaction")assert.equal(opts.redirect,"manual");
     const id=Number(n),body=JSON.parse(opts.body);
     if(body.chat_id!=null)assert.equal(body.chat_id,group.id);
+    if(method===options.moved)return Response.json({ok:false,error_code:400,
+      description:"do not expose this response",parameters:{migrate_to_chat_id:-1000000000123}},{status:400});
     const ok=result=>Response.json({ok:true,result});
     switch(method){
       case "getMe":return ok(user(id));
       case "getChatMember":return ok({user:user(id),status:"member",...options.membership});
       case "getWebhookInfo":return ok({url:id===1?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":""});
       case "getChat":return ok(group);
-      case "getChatAdministrators":return ok([{status:"creator",user:{id:11,is_bot:false}}]);
+      case "getChatAdministrators":return ok([{status:"creator",user:{id:options.owner??11,is_bot:false}},
+        ...(body.return_bots===true?options.roster??[]:[])]);
       case "sendMessage":
         sends.push({id,...body});
         if(options.fail)throw Error("lost receipt");
@@ -51,7 +65,10 @@ function setup(t,entry=check){
     new Request("https://"+host+".dmitry-suh.workers.dev/__room_check_once"+suffix,
       {method:"POST",body,headers:{"X-Agent-Room-Preview":key}}),env);
   const status=()=>JSON.parse(sql.prepare("SELECT content FROM everyday_items").get().content).status;
-  return {post,env,group,sends,reactions,status,options,sql};
+  const ready=async(key="preview")=>entry.fetch(new Request(
+    "https://abc12345-robotcyb-zero-staging.dmitry-suh.workers.dev/__agent_room_preview_ready",
+    {headers:{"X-Agent-Room-Preview":key}}),env);
+  return {post,ready,env,group,sends,reactions,status,options,sql};
 }
 test("one closed preview claim across concurrent deliveries, three distinct agents and reactions",async t=>{
   const f=setup(t);
@@ -251,7 +268,6 @@ test("quote warmup runs only on the authenticated preview with an isolated marke
   assert.equal(f.sql.prepare("SELECT count(*) n FROM everyday_items").get().n,0);
 });
 
-import councilCheck from "../pilot/room-check/council.js";
 test("closed farm council computes the correct reports with named admins and one durable send batch",async t=>{
   const f=setup(t,councilCheck);
   assert.equal(councilCheck.scheduled,undefined);
@@ -259,12 +275,73 @@ test("closed farm council computes the correct reports with named admins and one
   const results=await Promise.all([f.post(),f.post()]);
   assert.deepEqual(results.map(x=>x.status).sort(),[200,409]);
   assert.deepEqual(f.sends.map(x=>x.id),[2,3,1]);
-  assert.ok(f.sends.every(m=>m.chat_id===-123&&m.disable_notification&&m.protect_content));
+  assert.ok(f.sends.every(m=>m.chat_id===f.group.id&&m.disable_notification&&m.protect_content));
   assert.match(f.sends[0].text,/Дни с нулём: 2. Дни без данных: 4/);
   assert.match(f.sends[1].text,/70 яиц за 6 из 7 дней/);
   assert.match(f.sends[2].text,/^\/probe@robotcyb_guard_bot .*Итог: 70 яиц/);
   assert.deepEqual(f.reactions.map(([bot,id])=>[bot,id]),[[3,101],[1,102],[2,103]]);
   assert.equal(f.status(),"confirmed");
+});
+test("read-only authenticated preview counts the four named admins and every visible right separately",async t=>{
+  const f=setup(t,councilCheck);
+  const denied=await f.ready("wrong");
+  assert.equal(denied.status,404);
+  assert.equal(denied.headers.has("X-Agent-Room-Admins"),false);
+  const summary=async(n,all)=>{
+    const response=await f.ready();
+    assert.equal(response.status,204);
+    assert.equal(response.headers.get("X-Agent-Room-Type"),"supergroup");
+    assert.equal(response.headers.get("X-Agent-Room-Admins"),String(n));
+    assert.equal(response.headers.get("X-Agent-Room-Full"),String(all));
+    assert.equal(response.headers.get("Cache-Control"),"no-store");
+    assert.equal(await response.text(),"");
+    assert.doesNotMatch(JSON.stringify([...response.headers]),/robotcyb|1000000000123|:fake/);
+  };
+  await summary(4,4);
+  const guard=f.options.roster[3];
+  for(const right of groupRights){
+    guard[right]=false;await summary(4,3);
+    delete guard[right];await summary(4,3);
+    guard[right]=true;
+  }
+  guard.is_anonymous=true;await summary(3,3);
+  guard.is_anonymous=false;
+  f.options.owner=77;
+  const wrongOwner=await f.ready();
+  assert.equal(wrongOwner.status,503);
+  assert.equal(wrongOwner.headers.has("X-Agent-Room-Admins"),false);
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM everyday_items").get().n,0);
+});
+test("a migrated basic group never consumes a council claim or exposes the replacement ID",async t=>{
+  const f=setup(t,councilCheck);
+  f.group.type="group";
+  f.group.id=-123;
+  f.env.AGENT_ROOM_CONFIG=JSON.stringify({...JSON.parse(f.env.AGENT_ROOM_CONFIG),chat:f.group.id});
+  assert.equal((await f.post()).status,409);
+  for(const method of ["getChat","getChatAdministrators","getChatMember"]){
+    f.options.moved=method;
+    const response=await f.ready();
+    assert.equal(response.status,409);
+    assert.equal(await response.text(),"");
+    assert.doesNotMatch(JSON.stringify([...response.headers]),/1000000000123|fake|response/);
+    assert.equal((await f.post()).status,409);
+  }
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM everyday_items").get().n,0);
+});
+test("wrong identities, missing GUARD or anonymous admins cannot spend the one-shot council claim",async t=>{
+  const f=setup(t,councilCheck);
+  const [main,scout,bob,guard]=f.options.roster;
+  for(const roster of [[main,scout,bob],[main,scout,bob,{...guard,is_anonymous:true}],
+    [main,scout,bob,guard,guard],[main,scout,bob,{...guard,user:{...guard.user,id:1}}],
+    [main,scout,bob,{...guard,user:{...guard.user,is_bot:false}}],
+    [main,scout,{...bob,user:{...bob.user,id:99}},guard]]){
+    f.options.roster=roster;
+    assert.equal((await f.post()).status,409);
+  }
+  assert.equal(f.sends.length+f.reactions.length,0);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM everyday_items").get().n,0);
 });
 test("anonymous admin, arbitrary input and public room block the farm council before claiming",async t=>{
   const f=setup(t,councilCheck);

@@ -197,6 +197,11 @@ export async function preview(request,env,checkOnce){
       }
       const check=await assistant.fetch(new Request(url.origin+ready,{headers:request.headers}),env);
       if(check.status!==204)return reply(check.status);
+      // The farm council is intended for the upgraded group. An old basic
+      // group may still answer read requests. Do not spend the one-shot
+      // claim there, or when the four expected bot identities are absent.
+      if(checkOnce===councilCheck && (check.headers.get("X-Agent-Room-Type")!=="supergroup" ||
+        check.headers.get("X-Agent-Room-Admins")!=="4"))return reply(409);
       return await checkOnce(env);
     }catch{return reply(503)}
 }
