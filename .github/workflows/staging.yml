@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       closed_check:
-        description: "Blank checks bots and quotes. room-council sends 3 silent reports and tries 3 reactions once in robotcyb agent. guard-observer uploads only inactive GUARD."
+        description: "Blank checks bots and quotes. room-council sends 3 reports. bob-link enables global BOB bot communication and tries 1 silent message and 1 reaction in robotcyb agent. guard-observer uploads inactive GUARD."
         required: false
         type: string
       room_db:
@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           umask 077
           if [[ -n "$CLOSED_CHECK" ]]; then
-            [[ ( "$CLOSED_CHECK" == room-council || "$CLOSED_CHECK" == room-tools || "$CLOSED_CHECK" == room-rc1 || "$CLOSED_CHECK" == room-reactions || "$CLOSED_CHECK" == room-addressed ) && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            [[ ( "$CLOSED_CHECK" == bob-link || "$CLOSED_CHECK" == room-council || "$CLOSED_CHECK" == room-tools || "$CLOSED_CHECK" == room-rc1 || "$CLOSED_CHECK" == room-reactions || "$CLOSED_CHECK" == room-addressed ) && "$GITHUB_REF" == refs/heads/pilot/guard-integration && "$GITHUB_RUN_ATTEMPT" == 1 ]]
             [[ -n "$MARKET_D1_ID" ]]
           fi
           dir="$(mktemp -d)"
@@ -84,7 +84,9 @@ jobs:
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           import {randomBytes,createHash} from 'node:crypto';
-          const entry=process.env.CLOSED_CHECK==="room-council"?"pilot/room-check/council.js":process.env.CLOSED_CHECK==="room-tools"?"pilot/room-check/tools.js":process.env.CLOSED_CHECK==="room-addressed"?"pilot/room-check/addressed.js":process.env.CLOSED_CHECK==="room-reactions"?"pilot/room-check/reactions.js":process.env.CLOSED_CHECK==="room-rc1"?"pilot/room-check/worker.js":"src/worker.js";
+          const checks={"room-council":"council","room-tools":"tools","room-addressed":"addressed",
+            "room-reactions":"reactions","room-rc1":"worker","bob-link":"bob-link"};
+          const entry=process.env.CLOSED_CHECK?"pilot/room-check/"+checks[process.env.CLOSED_CHECK]+".js":"src/worker.js";
           const database=process.env.AGENT_ROOM_D1_ID;
           const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
           const base=process.env.STAGING_D1_ID;
@@ -162,6 +164,12 @@ jobs:
                 if [[ "$code" == 503 ]]; then
                   tr -d '\r' <"$dir/check-headers" | awk '
                     tolower($1)=="x-agent-room-stage:" && $2 ~ /^(body|preflight|config|schema|bots|roster|binding|report|execution)(-timeout)?$/ {print "Room check stage:",$2}'
+                fi
+                if [[ "$CLOSED_CHECK" == bob-link ]]; then
+                  [[ "$code" == 200 || "$code" == 502 ]]
+                  jq -ce '{setting,http,messages,reactions,stage}' "$dir/receipt"
+                  [[ "$code" == 200 ]] && jq -e '.setting==true and .messages==1 and .reactions==1 and .stage=="complete"' "$dir/receipt" || exit 3
+                  exit 0
                 fi
                 if [[ "$CLOSED_CHECK" == room-tools ]]; then
                   [[ "$code" == 200 ]]

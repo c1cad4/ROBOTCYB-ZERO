@@ -4,6 +4,7 @@ import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import check from "../pilot/room-check/worker.js";
 import councilCheck from "../pilot/room-check/council.js";
+import bobLink from "../pilot/room-check/bob-link.js";
 
 const groupRights=["change_info","send_welcome_messages","delete_messages","restrict_members","invite_users",
   "pin_messages","manage_video_chats","manage_tags","promote_members"].map(key=>"can_"+key);
@@ -21,7 +22,7 @@ function setup(t,entry=check){
   }};
   const names=["robotcyb_bot","robotcyb_scout_bot","robotcyb_bob_bot"];
   const bots=Object.fromEntries(names.map((n,i)=>[n,i+1]));
-  const upgraded=entry===councilCheck;
+  const upgraded=entry===councilCheck||entry===bobLink;
   const group={id:upgraded?-1000000000123:-123,type:upgraded?"supergroup":"group",title:"robotcyb agent"};
   const user=id=>({is_bot:true,id,username:names[id-1]});
   const env={DB:{prepare:()=>({first:()=>null})},AGENT_ROOM_DB:db,
@@ -50,6 +51,11 @@ function setup(t,entry=check){
       case "getChat":return ok(group);
       case "getChatAdministrators":return ok([{status:"creator",user:{id:options.owner??11,is_bot:false}},
         ...(body.return_bots===true?options.roster??[]:[])]);
+      case "setMySettings":
+        (options.settings??=[]).push([id,body,opts.redirect]);
+        if(options.denySetting)return Response.json({ok:false,description:url},{status:403});
+        if(options.changedAfterSetting)group.username="opened";
+        return ok(true);
       case "sendMessage":
         sends.push({id,...body});
         if(options.fail)throw Error("lost receipt");
@@ -57,6 +63,7 @@ function setup(t,entry=check){
         return ok({chat:options.wrongChat?{id:-999}:group,from:user(options.wrongSender?99:id),message_id:options.repeatId?101:100+sends.length});
       case "setMessageReaction":
         reactions.push([id,body.message_id,body.reaction[0].emoji]);
+        if(options.invisible)return Response.json({ok:false,description:"message to react not found"},{status:400});
         return ok(!options.deny);
       default:assert.fail(method);
     }
@@ -70,6 +77,71 @@ function setup(t,entry=check){
     {headers:{"X-Agent-Room-Preview":key}}),env);
   return {post,ready,env,group,sends,reactions,status,options,sql};
 }
+
+function missingBobReaction(t,changes={}){
+  const f=setup(t,bobLink),key="closed-farm-council-v1";
+  const content=JSON.stringify({status:"partial",stage:"reaction",transport:2,receipts:[71,72,73],
+    reactions:[0,2],review:["confirmed","not_visible","confirmed"],...changes});
+  f.sql.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,?,-32,'note',?,?,'saved',?)")
+    .run(key,f.group.id,key,content,Date.now());
+  const saved=id=>f.sql.prepare("SELECT content FROM everyday_items WHERE id=?").get(id)?.content;
+  return {...f,untouched:()=>saved(key)===content,followup:()=>JSON.parse(saved("closed-bob-link-v1")??"null")};
+}
+test("BOB enables only its own communication mode, sends one inert probe, and RobotCYB reacts once",async t=>{
+  const f=missingBobReaction(t);
+  assert.equal(bobLink.scheduled,undefined);
+  assert.equal((await f.ready()).status,204);
+  assert.equal(f.options.settings,undefined);
+  const both=await Promise.all([f.post(),f.post()]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(await both.find(r=>r.ok).json(),{setting:true,http:200,messages:1,reactions:1,stage:"complete"});
+  assert.equal((await f.post()).status,409);
+  assert.deepEqual(f.options.settings,[[3,{can_communicate_with_bots:true},"manual"]]);
+  assert.equal(f.sends.length,1);
+  const m=f.sends[0];
+  assert.equal(m.id,3);assert.equal(m.chat_id,f.group.id);assert.ok(m.disable_notification&&m.protect_content);
+  assert.match(m.text,/^\/probe@robotcyb_bot /u);
+  assert.deepEqual(f.reactions,[[1,101,"🔥"]]);
+  assert.equal(f.followup().status,"confirmed");assert.equal(f.followup().receipt,101);
+  assert.ok(f.untouched());
+});
+test("BOB linkage rejects a changed room, missing rights, wrong prior evidence, unverified caller or shared storage",async t=>{
+  const f=missingBobReaction(t);
+  assert.equal((await f.post("wrong")).status,404);
+  assert.equal((await f.post(undefined,undefined,"","custom")).status,404);
+  assert.equal((await f.post(undefined,"robotcyb-zero-staging")).status,404);
+  f.group.type="group";assert.equal((await f.post()).status,409);f.group.type="supergroup";
+  f.options.roster[3].can_pin_messages=false;assert.equal((await f.post()).status,409);
+  f.options.roster[3].can_pin_messages=true;
+  f.options.owner=999;assert.equal((await f.post()).status,503);delete f.options.owner;
+  f.env.GUARD_DB=f.env.AGENT_ROOM_DB;assert.equal((await f.post()).status,503);delete f.env.GUARD_DB;
+  f.env.BOB_PILOT_TOKEN=f.env.TELEGRAM_BOT_TOKEN;assert.equal((await f.post()).status,503);
+  assert.equal(f.options.settings,undefined);assert.equal(f.followup(),null);
+  assert.equal(f.sends.length+f.reactions.length,0);
+});
+for(const change of [{status:"confirmed"},{reactions:[1,2]},{receipts:[1,2,2]},
+  {review:["confirmed","unknown","confirmed"]}])test("BOB linkage requires the exact missing middle reaction "+JSON.stringify(change),async t=>{
+  const f=missingBobReaction(t,change);
+  assert.equal((await f.post()).status,409);
+  assert.equal(f.options.settings,undefined);assert.equal(f.followup(),null);
+});
+for(const failure of ["denySetting","changedAfterSetting","fail","wrongSender","invisible","deny"])
+  test("BOB linkage stops without replay on "+failure,async t=>{
+    const f=missingBobReaction(t);
+    f.options[failure]=true;
+    const res=await f.post();
+    assert.equal(res.status,502);
+    const summary=await res.json();
+    assert.doesNotMatch(JSON.stringify(summary),/fake|telegram|1000000000123/);
+    assert.equal(summary.setting,failure!=="denySetting");
+    if(failure==="invisible")assert.equal(summary.stage,"not_visible");
+    if(failure==="changedAfterSetting")delete f.group.username;
+    assert.equal((await f.post()).status,409);
+    assert.equal(f.options.settings.length,1);
+    assert.equal(f.sends.length,["denySetting","changedAfterSetting"].includes(failure)?0:1);
+    assert.equal(f.reactions.length,["invisible","deny"].includes(failure)?1:0);
+    assert.ok(f.untouched());
+  });
 test("one closed preview claim across concurrent deliveries, three distinct agents and reactions",async t=>{
   const f=setup(t);
   const responses=await Promise.all([f.post(),f.post()]);

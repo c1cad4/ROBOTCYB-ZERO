@@ -46,6 +46,8 @@ separately from unknown delivery. Never automatically replay the prior attempt.
 
 Use the isolated staging workflow on the integration branch. Run the blank check for quote refresh and the aggregate reader/admin counts. The separate `room-council` check sends three silent messages to the pinned private room and attempts three cross-bot reactions. It calculates a seven-day fixture with the real SCOUT and BOB tools and a coordinator summary. The final message addresses GUARD. Verify GUARD observation separately. This is neither model inference nor proof of native bot-to-bot routing. The database claim survives restarts and ambiguous delivery. Never activate a one-shot preview.
 
+The manual `bob-link` preview changes BOB's Bot-to-Bot Communication Mode **globally**. Use only with explicit approval for that setting and a single follow-up. It requires a partial council receipt with only the middle reaction marked `not_visible`, all four named administrators and all nine rights. It sends one silent BOB probe directed to RobotCYB and attempts one RobotCYB reaction. Verify GUARD independently using its event counts. The follow-up has a separate durable claim. A missing acknowledgement must never trigger a replay. No webhook or timer is required for the preview.
+
 The authenticated readiness check asks Telegram for the administrator list with
 `return_bots=true`. It reports the room type, named bot administrators and how
 many have all nine group controls. The first three bots must match their configured
