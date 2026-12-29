@@ -12,12 +12,11 @@ const titles = {
 };
 const languageOf = (language) => Object.hasOwn(labels, language) ? language : "ru";
 
-export function homeButtons(language, ai, oracleUrl) {
+export function homeButtons(language, ai) {
   const l = labels[languageOf(language)];
   return [
     [...(ai ? [button(l[0],"mode:chat")] : []), button(l[1],"mode:tasks")],
     [button(({ru:"Память",en:"Memory",zh:"记忆"})[languageOf(language)],"personal:show"),button(l[2],"hub:tools"), button(l[3],"cyb:settings")],
-    ...(oracleUrl ? [[{text: "👁 " + ({ru:"Око",en:"Oracle",zh:"预言"}[languageOf(language)]), web_app:{url:oracleUrl}},button("📖 /eyes","eye:journal")]] : []),
   ];
 }
 

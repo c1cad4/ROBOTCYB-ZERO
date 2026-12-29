@@ -79,6 +79,21 @@ await worker.scheduled(event,other);
 const unknown=await other.CRON_PILOT_DB.prepare("SELECT news_receipt,reminder_receipt,trigger_status FROM delivery_pilot_run").first();
 assert.deepEqual({...unknown},{news_receipt:null,reminder_receipt:52,trigger_status:"needs_reconciliation"});
 assert.deepEqual([groupSend,reminderSend],[2,2],"an ambiguous send is not repeated");
+for(const handler of [worker,(await import("../pilot/cron/worker.js")).default]){
+  const shifted=setup(),before=[groupSend,reminderSend];
+  fault=null;
+  clock=minute+32000;
+  for(const ms of [-1,32001,NaN,60000]){
+    await handler.scheduled({...event,scheduledTime:minute+ms},shifted);
+  }
+  clock=minute+61000;
+  await handler.scheduled({...event,scheduledTime:minute+60000},shifted);
+  assert.deepEqual([groupSend,reminderSend],before);
+  await Promise.all([32000,32000].map(ms=>handler.scheduled({...event,scheduledTime:minute+ms},shifted)));
+  assert.deepEqual([groupSend,reminderSend],before.map(n=>n+1));
+  assert.equal((await shifted.CRON_PILOT_DB.prepare("SELECT trigger_status FROM delivery_pilot_run").first()).trigger_status,"passed");
+}
+console.log("Cron: HTTP cannot send, wrong/early/late slots closed, exact scheduled slot delivers once, unknown never repeats.");
+
 Date.now=realNow;
 globalThis.setTimeout=originalTimer;
-console.log("Cron: HTTP cannot send, wrong/early/late slots closed, exact scheduled slot delivers once, unknown never repeats.");

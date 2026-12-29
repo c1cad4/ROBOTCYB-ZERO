@@ -1,4 +1,4 @@
-import {admin} from "./social.js";
+import {adminStatus} from "./social.js";
 import {bounded} from "./deadline.js";
 import {chatCompletion} from "./chat-provider.js";
 import {councilScoutSuffix,isolatedCouncilSummary} from "./council-roles.js";
@@ -50,9 +50,23 @@ export async function council(m,env,api,name,allowed,now,preset,relay){
     if(!prior?.from?.is_bot||prior.from.username?.toLowerCase()!==name.toLowerCase()||!prior.text?.startsWith("/ask@")||!m.text?.trim()||cmd)return false;
   }else if(!cmd||!allowed.includes(String(from.id))||(cmd[1]&&cmd[1].toLowerCase()!==name.toLowerCase()))return false;
   const say=text=>api("sendMessage",{...target(chat,thread(m)),text});
-  if(!from.is_bot&&!await admin(api,chat,from.id)){await say("Совет настраивает администратор группы.");return true;}
   const arg=cmd?.[2]?.trim()||"";
   const op=arg.toLowerCase();
+  if(!from.is_bot){
+    const status=await adminStatus(api,chat,from.id);
+    // Closed-pilot diagnostic; no council state, membership list or delegation.
+    if(preset&&op==="проверка"){
+      await say(status==="admin"?"Проверка совета: Telegram подтвердил твои права администратора. Раунд не запущен."
+        :status==="not-admin"?"Проверка совета: Telegram не видит этот аккаунт среди администраторов группы. Раунд не запущен."
+        :"Проверка совета: не удалось проверить права через Telegram. Раунд не запущен.");
+      return true;
+    }
+    if(status!=="admin"){
+      await say(status==="not-admin"?"Совет настраивает администратор группы."
+        :"Не удалось проверить права администратора через Telegram. Совет не запущен.");
+      return true;
+    }
+  }
   if(preset&&!from.is_bot&&op==="добавить"){await say("В изолированном совете уже закреплены SCOUT и BOB.");return true;}
   if(!from.is_bot&&op==="очистить"){
     await db.prepare("DELETE FROM everyday_items WHERE "+scope).bind(title,chat).run();
@@ -168,7 +182,10 @@ export async function recordRelayedCouncil(db, ai, api, room, p, text, messageId
   }
   return false;
 }
-export async function expireCouncils(db,now,api,allowed){
-  const {results}=await db.prepare("SELECT id,owner_id,content FROM everyday_items WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=? ORDER BY due_at LIMIT 5").bind(title,now).all();
+export async function expireCouncils(db,now,api,allowed,{onlyChat=null,excludedChat=null}={}){
+  const {results}=await db.prepare(`SELECT id,owner_id,content FROM everyday_items
+    WHERE kind='note' AND state='saved' AND message_id=-9 AND title=? AND owner_id<0 AND due_at<=?
+    AND (? IS NULL OR owner_id=?) AND (? IS NULL OR owner_id<>?) ORDER BY due_at LIMIT 5`)
+    .bind(title,now,onlyChat,onlyChat,excludedChat,excludedChat).all();
   for(const row of results)await closeExpiredRound(db,row,row.owner_id,now,api,allowed);
 }

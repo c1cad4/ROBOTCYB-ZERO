@@ -10,7 +10,7 @@ export function pageURL(input){
   return u.href;
 }
 async function read(url){
-  const res=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(6000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai)"}});
+  const res=await fetch(url,{redirect:"manual",signal:AbortSignal.timeout(6000),headers:{"User-Agent":"RobotCYB/1.0 (https://robotcyb.ai)"}});
   if(!res.ok||!res.body||Number(res.headers.get("content-length"))>750000)throw Error("source");
   const stream=res.body.getReader(),decoder=new TextDecoder();
   let html="",size=0;

@@ -1,4 +1,7 @@
-import {agentRoomConfig, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt} from "./agent-room.js";
+import {activeRoomBot,roomMoved} from "../guard/room-role.js";
+import { missionUpdate } from "./missions/telegram.js";
+import {networkEnabled,networkTick,maintainNetwork} from "./agent-network.js";
+import {agentRoomConfig, agentRoomScope, pollBob, scopedRoomApi, verifyAgentRoom, roomReceipt, maintainAgentRoom, roomAdminSummary} from "./agent-room.js";
 import {scoutTick} from "./scout.js";
 import {react} from "./reactions.js";
 import {economy,economyText} from "./economy.js";
@@ -46,17 +49,17 @@ import { internetReply } from "./internet.js";
 import { planRequest, routineDelivery } from "./routines.js";
 import { voiceReply, documentReply } from "./media-replies.js";
 import { fields, personalMemory, memoryContext } from "./personal-memory.js";
-import { ownerReport } from "./admin.js";
+import { ownerReport, acceptanceReport } from "./admin.js";
 import { askOracle, deliverOracleChecks, oracleApi, oracleCallback, oracleJournal, oraclePrompt, renderOracle } from "./oracle.js";
 import { oracleAppResponse } from "./oracle-app.js";
 import { terminalResponse, terminalUrl } from "./terminal-game.js";
 import { followupTitle, followupRequest, offerFollowup, offerFollowupClosure, followupAction, showFollowups, draftFollowupMessage } from "./followups.js";
 import { inlineDemo, publicDemo } from "./demo.js";
-import { weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
+import {weeklyReceipt,  weeklyStatus, cybCallback, deliverWeekly, personalityStore, showCybModes, showPersonality, specialAnswer, specialRequest, styledFailure, stylePrompt, whileTyping } from "./personality.js";
 import { handleMoments, momentStore } from "./moments.js";
 import { getImageRequest, handleImages, musicPrompt } from "./images.js";
 import { deliverSubscriptions, subscriptionReply } from "./subscriptions.js";
-import { marketReply } from "./market.js";
+import { marketReply, refreshProjectQuotes, warmProjectQuotes, hubQuotes, isolatedMarket } from "./market.js";
 import { publicPostReply } from "./public-posts.js";
 import { sharedChat } from "./shared-chat.js";
 import { commitMedia, mediaJobs, mediaUpdate } from "./media-jobs.js";
@@ -205,11 +208,12 @@ function telegram(token) {
       signal: AbortSignal.timeout(8_000),
     });
     const data = await response.json();
-    if(data.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
-    if(data.ok===true && response.ok && method==="sendMessage" && body[reminderReceipt]===true) return data.result;
+    if(data.ok===true && response.ok && method==="sendMessage" && body[roomReceipt]===true) return data.result;
+    if(data.ok===true && response.ok && method==="sendMessage" && (body[reminderReceipt]===true || body[weeklyReceipt]===true)) return data.result;
     if(data.ok && method==="sendMessage" && body.chat_id<0 && body.text?.startsWith("/ask@"))return {message_id:data.result?.message_id};
     if(data.ok && (method==="getUpdates"||method==="getMe"||method==='getWebhookInfo'||method==='getChat'||method==='getChatMember'))return data.result;
     if(data.ok && method==='getChatAdministrators')return data.result;
+    if(data.ok===true&&response.ok&&method==="setMessageReaction")return data.result===true;
     if(data.ok===true && response.ok && method==='sendMessage' && body.chat_id<0 && body.text?.startsWith('🟢 RobotCYB · '))return data.result;
     if (data.ok) return method === "sendMessage" && data.result?.date ? { date: data.result.date } : undefined;
     if (method === "answerCallbackQuery" && data.error_code === 400) return;
@@ -221,18 +225,41 @@ function telegram(token) {
       }
     }
     const error = new Error("Telegram request failed");
+    if(roomMoved(method,body?.chat_id,response.status,data))error.roomMigrated=true;
     error.retryAfter = data.parameters?.retry_after;
     error.telegramCode = data.error_code;
+    if(method==="setMessageReaction"&&data.error_code===400&&/message.*not found|message_id_invalid/i.test(data.description??""))
+      error.reactionNotVisible=true;
     error.confirmedThrottle = response.status===429 && data.ok===false && data.error_code===429;
     throw error;
   };
 }
 
+// One extra read across the entire authenticated preflight. Never wrap
+// Telegram writes, getUpdates, a rate limit, or an API rejection.
+function previewReaders(expiry) {
+  let retried=false;
+  return token=>{
+    const api=telegram(token);
+    return async(method,body)=>{
+      if(!["getMe","getWebhookInfo","getChatMember","getChat","getChatAdministrators"].includes(method))
+        throw Error("invalid preview method");
+      try { return await api(method,body) }
+      catch(error){
+        if(retried||error?.name!=="TimeoutError"||error.telegramCode!=null||Date.now()>=expiry)throw error;
+        retried=true;
+        return api(method,body);
+      }
+    };
+  };
+}
+
 function makeView(api, chatId, messageId) {
-  return (text, rows = []) => api(messageId ? "editMessageText" : "sendMessage", {
+  return (text, rows = [], {disablePreview=false}={}) => api(messageId ? "editMessageText" : "sendMessage", {
     chat_id: chatId,
     ...(messageId ? { message_id: messageId } : {}),
     text,
+    ...(disablePreview?{link_preview_options:{is_disabled:true}}:{}),
     reply_markup: { inline_keyboard: rows },
   });
 }
@@ -263,14 +290,18 @@ function modes(t) {
     [button(t.home, "home"), button(t.taskMode, "mode:tasks")]];
 }
 
-async function showHome(db, dialogs, owner, render, t, aiAvailable, oracleUrl) {
-  const active = aiAvailable && await dialogs.active(owner);
-  const previous = aiAvailable && (active || await dialogs.latest(owner));
-  const language = (await personalityStore(db).read(owner)).language ?? (t === copy.ru ? "ru" : "en");
-  const rows = homeButtons(language, aiAvailable, oracleUrl);
-  if (language === "zh") return render("我是 RobotCYB。可以聊天、记录任务或设置提醒。", rows);
-  t = language === "ru" ? copy.ru : copy.en;
-  return render(t.welcome + "\n\n" + (aiAvailable ? (active ? t.homeChat : t.homeTasks) : t.chatOffline), rows);
+async function showHome(env, dialogs, owner, render, t, now) {
+  const db=env.DB, market=isolatedMarket(env);
+  const aiAvailable=Boolean(env.AI);
+  const language=(await personalityStore(db).read(owner)).language ?? (t===copy.ru?"ru":"en");
+  const [active,quotes]=await Promise.all([
+    aiAvailable && dialogs.active(owner),
+    market ? hubQuotes(market,now,language) : ""
+  ]);
+  t=language==="ru"?copy.ru:copy.en;
+  const intro=language==="zh"?"我是 RobotCYB。可以聊天、记录任务或设置提醒。":
+    t.welcome+"\n\n"+(aiAvailable?(active?t.homeChat:t.homeTasks):t.chatOffline);
+  return render(quotes?intro+"\n\n"+quotes:intro,homeButtons(language,aiAvailable));
 }
 
 async function changeMode(action, dialogs, owner, render, t, now) {
@@ -339,7 +370,7 @@ async function fromCallback(query, store, dialogs, api, t, now, env) {
     case "help:media":
       return render("Пришли фото с подписью «Что на снимке?» или надиктуй покупку с ценой и весом.",[homeRow]);
     case "home":
-      return showHome(env.DB, dialogs, query.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+      return showHome(env, dialogs, query.from.id, render, t, now);
     case "help:ideas":
       return render(t.examples, [[button(t.backChat, "mode:chat"), ...homeRow]]);
     case "help:research":
@@ -591,7 +622,7 @@ async function answerFromNotes(env, owner, question, render, now, hasPriceIntent
     `[${index + 1}] ${entry.title.slice(0,100)}${entry.topic?" · возможная связь по теме «"+entry.topic+"»":""} · ${localDate(entry.created_at)}\n${entry.content.slice(0, 600)}`).join("\n\n"));
 }
 
-async function fromMessage(message, store, dialogs, api, t, now, env) {
+async function fromMessage(message, store, dialogs, api, t, now, env, mediaAttempt=0) {
   const render = makeView(api, message.chat.id);
   const listButton = [[button(t.continue, "list")]];
   message=voiceRequest(message);
@@ -600,7 +631,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   const question = !message.forward_origin && (message.text ?? "").trim();
   if(question && !message.forward_date && message.chat.type==="private"){
     if(!message.reply_to_message && /^(?:(?:циб|роботциб|robotcyb)[,\s]+)?(?:что (?:ты )?умеешь|покажи меню|как тобой пользоваться)[?!.]*$/iu.test(question))
-      return showHome(env.DB,dialogs,message.from.id,render,t,Boolean(env.AI),env.ORACLE_URL);
+      return showHome(env, dialogs, message.from.id, render, t, now);
     if(question==="/save"){
       const p=message.reply_to_message;
       if(!p?.from?.is_bot||p.chat?.id!==message.from.id||p.forward_origin||p.forward_date||!p.text?.includes("Запрос · ")||!p.text.includes("https://"))return render("Ответь командой /save на результат поиска со ссылками.");
@@ -708,8 +739,8 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     }
     return true;
   };
-  const image = await handleImages(message, env, api, render, t === copy.ru, offerReceipt);
-  if (image) return image === "failed" ? { mediaFailed: true } : undefined;
+  const image = await handleImages(message, env, api, render, t === copy.ru, offerReceipt,{retryReceipt:mediaAttempt>0&&mediaAttempt<3});
+  if (image) return image === "retry" ? { mediaRetry: true } : image === "failed" ? { mediaFailed: true } : undefined;
   const song = !message.forward_origin && musicPrompt.exec((message.text ?? "").trim());
   if (song) {
     if (!song[1]?.trim()) return render("Опиши тему песни, настроение и голоса. Например: «Сделай песню о зимней тайге, поют мужчина и женщина».");
@@ -827,7 +858,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
     const subscription = await subscriptionReply(source, message.reply_to_message?.text ?? "", env, message.from.id);
     if (subscription !== null) return render(subscription);
     const market = await marketReply(source, env);
-    if (market !== null) return render(market);
+    if (market !== null) return render(market,[],{disablePreview:true});
     const post = await publicPostReply(source, env);
     if (post !== null) return render(post);
   }
@@ -996,7 +1027,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
         return render(greeting.hello, [[button(greeting.tryStart, "help:try")]]);
       case "/menu":
       case "/help":
-        return showHome(env.DB, dialogs, message.from.id, render, t, Boolean(env.AI), env.ORACLE_URL);
+        return showHome(env, dialogs, message.from.id, render, t, now);
       case "/privacy":
         return render(t.privacy, [[{ text: "Privacy Policy / Политика", url: PRIVACY_URL }]]);
       case "/export_data": {
@@ -1125,7 +1156,7 @@ async function fromMessage(message, store, dialogs, api, t, now, env) {
   return showCard(render, item, t);
 }
 
-export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now()) {
+export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_TOKEN), now = Date.now(), mediaAttempt=0) {
   if (update?.message?.chat?.type==="private" && update.message.from?.is_bot) return;
   if (update?.inline_query) return inlineDemo(update.inline_query, api);
   const query = update?.callback_query;
@@ -1144,7 +1175,13 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
 
   const t = /[а-яё]/iu.test(message.text??message.caption??"") || /^ru(?:-|$)/iu.test(user.language_code ?? "ru") ? copy.ru : copy.en;
   if (!query && /^\/admin(?:@robotcyb_bot)?(?:\s|$)/iu.test(message.text ?? "")) {
-    if (message.forward_origin || message.forward_date || String(user.id) !== env.ROBOTCYB_OWNER_ID) {
+    const acceptance=/^\/admin(?:@robotcyb_bot)?\s+acceptance\s*$/iu.test(message.text);
+    const room=acceptance?agentRoomConfig(env):null;
+    // The verified closed-room creator may see only aggregate pilot acceptance.
+    // Other admin commands continue to require the explicitly configured owner.
+    const roomOwner=acceptance&&room?.owner===user.id&&await verifyAgentRoom(api,room);
+    if (message.forward_origin || message.forward_date || message.sender_chat || message.via_bot ||
+        (String(user.id) !== env.ROBOTCYB_OWNER_ID&&!roomOwner)) {
       return api("sendMessage", { chat_id: user.id, text: "Команда доступна владельцу." });
     }
     if (/^\/admin(?:@robotcyb_bot)?\s+telegram\s*$/iu.test(message.text)) {
@@ -1166,6 +1203,10 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
       ].join("\n");
       return api("sendMessage",{chat_id:user.id,text,protect_content:true});
     }
+    if (acceptance) {
+      const text=await acceptanceReport(env,now).catch(()=>"Диагностика временно недоступна.");
+      return api("sendMessage",{chat_id:user.id,text,protect_content:true});
+    }
     const text = await ownerReport(env.DB, now).catch(() => {
       console.warn("owner_report_failed");
       return "Сводка временно недоступна. Попробуй через минуту.";
@@ -1181,6 +1222,8 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
     if (query?.id) return api("answerCallbackQuery", { callback_query_id: query.id });
     return;
   }
+  if (env.MISSION_SANDBOX === "on" && pilotAllowlist(env).includes(String(user.id)) &&
+      await missionUpdate(update, env, api, now)) return;
   const store = caseStore(env.DB);
   const dialogs = dialogStore(env.DB);
   // Commands have no natural-language signal. Match /start and the saved menu choice.
@@ -1191,7 +1234,7 @@ export async function handleUpdate(update, env, api = telegram(env.TELEGRAM_BOT_
   }
   if (query) return fromCallback(query, store, dialogs, api, ui, now, env);
   if(message.from.is_bot===false)env.queueReaction?.(message,api);
-  return fromMessage(message, store, dialogs, api, ui, now, env);
+  return fromMessage(message, store, dialogs, api, ui, now, env, mediaAttempt);
 }
 
 export async function deliverReminders(env, now, send = telegram(env.TELEGRAM_BOT_TOKEN)) {
@@ -1274,9 +1317,14 @@ async function processMedia(env, jobs, owner, messageId, clock = Date.now) {
 
   let outcome = "done",processed=false;
   try {
-    const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at);
-    if (result?.mediaFailed) outcome = "failed";
-    processed=true;
+    const result = await handleUpdate({ message: JSON.parse(job.payload) }, env, guardedApi, job.created_at,job.attempts);
+    if(result?.mediaRetry){
+      outcome="retry";
+      await jobs.retry(job,clock());
+    }else{
+      if (result?.mediaFailed) outcome = "failed";
+      processed=true;
+    }
   } catch (error) {
     outcome = job.attempts >= 3 ? "failed" : "retry";
     if (outcome === "failed") {
@@ -1348,32 +1396,87 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if(path==="/__agent_room_preview_ready") {
+    const warming=path==="/__agent_room_preview_quotes";
+    if(warming||path==="/__agent_room_preview_ready") {
       const match=/^[a-f0-9]{8}-robotcyb-zero-staging\.dmitry-suh\.workers\.dev$/.test(url.hostname);
       const expiry=Number(env.AGENT_ROOM_PREVIEW_UNTIL);
-      if(!match||request.method!=="GET"||!env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||
+      if(!match||url.protocol!=="https:"||url.port||url.search||request.method!==(warming?"POST":"GET")||
+        !env.AGENT_ROOM_PREVIEW_KEY||!Number.isFinite(expiry)||expiry>Date.now()+1200000||
         Date.now()>=expiry||request.headers.get("X-Agent-Room-Preview")!==env.AGENT_ROOM_PREVIEW_KEY)
         return new Response(null,{status:404});
+      let stage="config";
+      const unavailable=(error)=>new Response(null,{status:error?.roomMigrated===true?409:503,
+        headers:{"Cache-Control":"no-store","X-Agent-Room-Stage":stage+(error?.name==="TimeoutError"?"-timeout":"")}});
       try{
         const room=agentRoomConfig(env);
-        if(!room)return new Response(null,{status:503});
-        const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
-        const [_tables,...bots]=await Promise.all([
-          Promise.all([
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM everyday_items").first(),
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_attempts").first(),
-            env.AGENT_ROOM_DB.prepare("SELECT COUNT(*) AS n FROM agent_room_cursors").first(),
-          ]),
-          ...calls.map(async ([name,token])=>{
-            if(!token)throw Error("missing");
-            const [me,hook]=await Promise.all([telegram(token)("getMe",{}),telegram(token)("getWebhookInfo",{})]);
-            const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
-            return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected;
-          })
+        // Webhook ingress needs the legacy list. The isolated room uses its own
+        // approved people, who need no access to unrelated pilot features.
+        const ingressReady=env.TELEGRAM_WEBHOOK_SECRET?.trim()&&
+          pilotAllowlist(env).some(value=>/^[1-9][0-9]*$/u.test(value)&&Number.isSafeInteger(Number(value)));
+        if(!ingressReady||!room||room.people.length!==2||
+          env.AGENT_ROOM_REACTIONS!=="on"||env.AGENT_ROOM_NETWORK!=="on"||env.TELEGRAM_REACTIONS==="off")return unavailable();
+        // Validate migrations without fetching private rows or invoking AI.
+        if(!env.DB||typeof env.AI?.run!=="function")return unavailable();
+        if(warming&&env.AGENT_ROOM_MARKET_REQUIRED!=="on")return unavailable();
+        stage="schema";
+        if(env.MARKET_DB||env.AGENT_ROOM_MARKET_REQUIRED==="on"){
+          if(!isolatedMarket(env))return unavailable();
+          await env.MARKET_DB.prepare("SELECT mint,fetched_at,payload FROM project_quotes LIMIT 0").first();
+          await env.MARKET_DB.prepare("SELECT mint,attempted_at,outcome,rpc_fetched_at,rpc_payload FROM project_quote_health LIMIT 0").first();
+        }
+        const primaryChecks=[
+          "SELECT id,owner_id,source_message_id,source_text,state,saved_at FROM cases LIMIT 0",
+          "SELECT owner_id,token,expires_at FROM deletion_requests LIMIT 0",
+          "SELECT id,owner_id,active FROM dialogs LIMIT 0",
+          "SELECT owner_id,dialog_id,message_id,prompt,answer FROM dialog_turns LIMIT 0",
+          "SELECT owner_id,message_id,due_at,lease_until,timezone,repeats_left FROM everyday_items LIMIT 0",
+          "SELECT owner_id,message_id,payload,ready_at,state,attempts,lease_until FROM media_jobs LIMIT 0",
+          "SELECT owner_id,timezone FROM reminder_settings LIMIT 0",
+          "SELECT owner_id,kind,target,threshold,cursor,paused,lease_until FROM external_subscriptions LIMIT 0"
+        ];
+        const roomChecks=[
+          "SELECT id,owner_id,message_id,kind,title,content,state,created_at FROM everyday_items LIMIT 0",
+          "SELECT chat_id,receiver,incoming_id,started_at,state,telegram_message_id FROM agent_room_attempts LIMIT 0",
+          "SELECT bot,next_update FROM agent_room_cursors LIMIT 0"
+        ];
+        await Promise.all([
+          ...primaryChecks.map(sql=>env.DB.prepare(sql).first()),
+          ...roomChecks.map(sql=>env.AGENT_ROOM_DB.prepare(sql).first())
         ]);
-        if(!bots.every(Boolean)||!await verifyAgentRoom(telegram(env.TELEGRAM_BOT_TOKEN),room))return new Response(null,{status:503});
-        return new Response(null,{status:204});
-      }catch{return new Response(null,{status:503});}
+        stage="bots";
+        const reader=previewReaders(expiry);
+        const calls=[["robotcyb_bot",env.TELEGRAM_BOT_TOKEN],["robotcyb_scout_bot",env.SCOUT_BOT_TOKEN],["robotcyb_bob_bot",env.BOB_PILOT_TOKEN]];
+        let groupReaders=0,groupAdmins=0;
+        // Run one read at a time per bot, with at most three in flight.
+        const bots=await Promise.all(calls.map(async ([name,token])=>{
+          if(!token)throw Error("missing");
+          const botApi=reader(token);
+          const me=await botApi("getMe",{});
+          const hook=await botApi("getWebhookInfo",{});
+          const member=await botApi("getChatMember",{chat_id:room.chat,user_id:room.bots[name]});
+          const expected=name==="robotcyb_bot"?"https://robotcyb-zero-staging.dmitry-suh.workers.dev/telegram":"";
+          if(member?.status==="administrator")groupAdmins++;
+          if(member?.status==="administrator"||me?.can_read_all_group_messages===true)groupReaders++;
+          const updates=hook?.allowed_updates;
+          if(name==="robotcyb_bot"&&updates!==undefined&&
+            (!Array.isArray(updates)||(updates.length>0&&!["message","callback_query"].every(type=>updates.includes(type)))))return false;
+          return me?.is_bot===true&&me?.id===room.bots[name]&&me?.username===name&&hook?.url===expected&&activeRoomBot(member,room.bots[name],name);
+        }));
+        if(!bots.every(Boolean))return unavailable();
+        stage="roster";
+        const roster=await roomAdminSummary(reader(env.TELEGRAM_BOT_TOKEN),room);
+        if(!roster)return unavailable();
+        if(Date.now()>=expiry)return new Response(null,{status:404});
+        if(warming){
+          stage="quotes";
+          const result=await warmProjectQuotes(isolatedMarket(env));
+          return Response.json({...result,groupReaders,groupAdmins},{headers:{"Cache-Control":"no-store"}});
+        }
+        return new Response(null,{status:204,headers:{
+          "Cache-Control":"no-store","X-Agent-Room-Type":roster.type,
+          "X-Agent-Room-Admins":String(roster.named),"X-Agent-Room-Full":String(roster.full)
+        }});
+      }catch(error){return unavailable(error);}
     }
     const onStaging = url.origin === new URL(terminalUrl).origin;
     if(onStaging && path==="/reader" && request.method==="GET")return reader();
@@ -1430,21 +1533,33 @@ export default {
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
-      track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env)));
-      const room=agentRoomConfig(env);
+      const {room,reservedChat}=agentRoomScope(env);
+      track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env),{excludedChat:reservedChat}));
       if(room){
         if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now,
           (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id)));
-        if(env.AGENT_ROOM_DB!==env.DB)
-          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String)));
+        if(env.AGENT_ROOM_DB!==env.DB){
+          track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String),{onlyChat:room.chat}));
+          if(now%300000<60000)
+            track("agent_room_news",deliverSocial(env.AGENT_ROOM_DB,Date.now(),scopedRoomApi(api,room),[String(room.owner)],undefined,undefined,room));
+          if(networkEnabled(env)&&env.SCOUT_BOT_TOKEN&&env.BOB_PILOT_TOKEN)
+            track("agent_network",networkTick(env,{robotcyb_bot:api,robotcyb_scout_bot:telegram(env.SCOUT_BOT_TOKEN),robotcyb_bob_bot:telegram(env.BOB_PILOT_TOKEN)},Date.now()));
+          if(now%3600000<60000){
+            track("agent_room_retention",maintainAgentRoom(env.AGENT_ROOM_DB,room,now));
+            if(networkEnabled(env))track("agent_network_retention",maintainNetwork(env.AGENT_ROOM_DB,room,now));
+          }
+        }
       }
       track("agents",deliverAgents(env.DB,now,api,access));
       track("projectReminders", deliverProjects(env.DB,now,api,access));
       track("oracle", deliverOracleChecks(env, now, api, access));
       track("media", drainMedia(env, now));
+      // Allow a full minute of slack before the five-minute hub cutoff.
+      const market=isolatedMarket(env);
+      if(market&&now%240_000<60_000)track("quotes",refreshProjectQuotes(market));
       if (now % 300_000 < 60_000) {
         if(now%3600000<60000)track("directory",expireDirectory(env.DB,now));
-        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI));
+        track("social",deliverSocial(env.DB,Date.now(),api,pilotAllowlist(env),env.AI,undefined,null,reservedChat));
         track("watches", checkWatches(env.DB, now, api, access));
         track("initiative", deliverChecks(env.DB, now, api, access));
         track("weekly", deliverWeekly(env, now, api, access, userTimezone));
