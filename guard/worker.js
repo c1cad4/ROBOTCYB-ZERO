@@ -178,7 +178,7 @@ export async function observerReadiness(env,fetcher=globalThis.fetch){
     return await observerIdentity(env,telegram(env.GUARD_TOKEN,{fetcher,readOnly:true}),Number(env.GUARD_CHATS));
   }catch(error){return error?.message==="room-migrated"?"room-migrated":"unavailable"}
 }
-export async function observePoll(env,api,now){
+export async function observePoll(env,api,now,clock=()=>now){
   const db=isolatedGuard(env);
   if(!db||!observerConfigured(env))return;
   const chat=Number(env.GUARD_CHATS);
@@ -201,8 +201,8 @@ export async function observePoll(env,api,now){
       const m=update.message||update.edited_message;
       const timestamp=update.edited_message?m?.edit_date:m?.date;
       // Do not collapse a minute of legitimate traffic into a ten-second burst.
-      const at=timestamp*1000;
-      if(m?.chat?.id===chat&&id(timestamp)&&at<=now+15000&&now-at<=300000){
+      const at=timestamp*1000,receivedAt=clock();
+      if(m?.chat?.id===chat&&id(timestamp)&&at<=receivedAt+15000&&receivedAt-at<=300000){
         const result=await processUpdate(update,env,async()=>{throw Error("observer cannot send")},at);
         if(!["ignored","duplicate"].includes(result))processed++;
       }
@@ -215,7 +215,7 @@ export async function observePoll(env,api,now){
   }finally{
     await bind(db,`INSERT INTO guard_poll VALUES(1,?,?,?)
       ON CONFLICT(singleton) DO UPDATE SET cursor=max(cursor,excluded.cursor),updated_at=excluded.updated_at,state=excluded.state
-      WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,now,state).run();
+      WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,clock(),state).run();
   }
 }
 // The interactive webhook must not trust a cached allowlist or the Chat
@@ -250,7 +250,7 @@ export default {
     if(!db)return;
     if(event.cron==="17 2 * * *")ctx.waitUntil(purge(db,event.scheduledTime));
     if(event.cron==="* * * * *"&&observerConfigured(env))
-      ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime));
+      ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime,Date.now));
   },
   async fetch(req,env){
     if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});

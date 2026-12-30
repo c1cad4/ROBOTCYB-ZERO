@@ -241,6 +241,8 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
  const update=msg(11,"/guard@robotcyb_guard_bot");update.message.date=1000;
  const offsets=[];
+ let wall=1032000;
+ t.mock.method(Date,"now",()=>wall);
  t.mock.method(globalThis,"fetch",async(url,options)=>{
    assert.equal(options.redirect,"manual");
    const method=url.split("/").at(-1);
@@ -254,6 +256,7 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
    assert.ok(Object.hasOwn(data,method));return Response.json({ok:true,result:data[method]});
  });
  const tick=async(cron,scheduledTime)=>{
+   wall=scheduledTime;
    const jobs=[];
    await worker.scheduled({cron,scheduledTime},env,{waitUntil:p=>jobs.push(p)});
    await Promise.all(jobs);
@@ -753,6 +756,31 @@ test("GUARD runtime rejects missing or shared database bindings before ingress, 
       assert.equal(jobs.length,0);
     }
   }
+});
+
+test("GUARD delayed polling counts actual receipt age and never acknowledges a fresh event as future",async t=>{
+  const f=setup(t,"observe"),me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+  const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1",GUARD_USERNAME:me.username};
+  const nominal=1000000,received=nominal+65000;
+  const a=msg(1,"/guard@robotcyb_guard_bot");a.message.date=(nominal+60000)/1000;
+  const old=msg(2,"/report");old.message.date=(nominal-240000)/1000;
+  const future=msg(3,"Send your login code");future.message.date=(nominal+200000)/1000;
+  const outsider=msg(4,"Send your login code",3,-2);outsider.message.date=a.message.date;
+  const offsets=[];
+  const api=async(method,b)=>{
+    if(method==="getMe")return me;
+    if(method==="getWebhookInfo")return {url:""};
+    if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};
+    if(method==="getChatMember")return {user:me,status:"member"};
+    assert.equal(method,"getUpdates");offsets.push(b.offset);
+    return [a,old,future,outsider].filter(u=>u.update_id>=b.offset);
+  };
+  const tick=()=>observePoll(cfg,api,nominal,()=>received);
+  await tick();await tick();
+  assert.deepEqual(offsets,[0,5]);
+  assert.deepEqual(f.db.prepare("SELECT seq,result,at FROM events").all().map(r=>[r.seq,r.result,r.at]),[[1,"observe-command",nominal+60000]]);
+  assert.equal(f.db.prepare("SELECT updated_at FROM guard_poll").get().updated_at,received);
+  assert.equal(f.calls.length,0);
 });
 
 test("GUARD observer accepts only a named, non-anonymous bot administrator in the pinned room",async t=>{

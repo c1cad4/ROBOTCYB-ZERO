@@ -217,7 +217,7 @@ export async function handleRoomAsk(m,env,api,name,now=Date.now(),answer=default
   return true;
 }
 
-export async function pollBob(env,api,now=Date.now(),observe) {
+export async function pollBob(env,api,now=Date.now(),observe,clock=()=>now) {
   const cfg=agentRoomConfig(env);
   if(!cfg)return;
   const db=env.AGENT_ROOM_DB;
@@ -235,7 +235,9 @@ export async function pollBob(env,api,now=Date.now(),observe) {
     // Do not acknowledge an update until it has been classified and handled.
     // If a write/verification fails before the attempt claim, the next poll can recover.
     // If the outbound attempt already exists, replay is blocked by its durable key.
-    await handleRoomAsk(entry.message,env,api,BOB,now,undefined,cfg,observe,{deferOnTransportError:true});
+    // The nominal cron slot can precede a newly delivered message.
+    // Recheck age for each entry, including after a slow prior reply.
+    await handleRoomAsk(entry.message,env,api,BOB,clock(),undefined,cfg,observe,{deferOnTransportError:true});
     const next=entry.update_id+1;
     await db.prepare(`INSERT INTO agent_room_cursors(bot,next_update) VALUES(?,?)
       ON CONFLICT(bot) DO UPDATE SET next_update=excluded.next_update WHERE excluded.next_update>agent_room_cursors.next_update`).bind(BOB,next).run();

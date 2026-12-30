@@ -61,3 +61,12 @@ Verify the private successor, creator and bots before updating the chat ID in
 the two staging bindings. Never follow a replacement ID automatically. Verify
 the blank check and the observer again. A 409 on the one-shot POST can also
 mean the room is ineligible or the run was already claimed. Do not reset a claim.
+
+Polling checks message freshness against the actual per-update wall clock,
+including after delayed cron invocations and preceding slow replies.
+The existing four-minute request window and fifteen-second future tolerance
+are unchanged in the isolated room. Delivery claims and cursors retain their
+deduplication behavior. The GUARD observer likewise checks current age but
+uses Telegram timestamps for its event-rate windows. A combined simulated
+minute-trigger rehearsal covers a delayed tick, two approved users, reactions,
+a duplicate poll and silent GUARD observation.
