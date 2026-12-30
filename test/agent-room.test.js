@@ -854,3 +854,28 @@ test("room answers apply GUARD locally even when Telegram does not show bot traf
   await handleRoomAsk({...m,message_id:8},f.env,f.api,BOB,now,async()=>"Не передавайте код входа.");
   assert.match(f.posts.at(-1).text,/Не передавайте код входа/);
 });
+
+for(const name of [SCOUT,BOB])test(name+" polling uses receipt-time clock for late ticks and slow batches",async t=>{
+  const f=setup(t),primary=setup(t);
+  f.changeBot(name);
+  const env={...f.env,DB:primary.stage,TELEGRAM_BOT_TOKEN:"101:fixture"};
+  // First request arrived after the nominal cron slot. The next one ages
+  // out while the first answer is being delivered. A future timestamp
+  // and a third user must still be rejected. Both approved users work.
+  let current=now+65000;
+  const make=(i,actor,date)=>({update_id:i,message:message(human(actor),"/ask@"+name+" Привет!",{message_id:i,date:date/1000})});
+  f.setUpdates([make(1,11,now+60000),make(2,12,now-170000),
+    make(3,12,now+31000),make(4,99,now+60000),make(5,11,now+200000)]);
+  const api=async(method,body)=>{
+    const result=await f.api(method,body);
+    if(method==="sendMessage"&&f.posts.length===1)current+=11000;
+    return result;
+  };
+  const tick=()=>name===SCOUT?scoutTick(env,api,[],now,()=>current):pollBob(env,api,now,undefined,()=>current);
+  await tick();await tick();
+  assert.deepEqual(f.posts.map(x=>x.reply_parameters.message_id),[1,3]);
+  const rows=f.sql.prepare("SELECT incoming_id,started_at,state FROM agent_room_attempts ORDER BY incoming_id").all();
+  assert.deepEqual(rows.map(x=>[x.incoming_id,x.started_at,x.state]),[[1,now+65000,"confirmed"],[3,now+76000,"confirmed"]]);
+  if(name===SCOUT)assert.equal(primary.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-offset-v1'").get().content,"6");
+  else assert.equal(f.sql.prepare("SELECT next_update FROM agent_room_cursors").get().next_update,6);
+});

@@ -1529,7 +1529,7 @@ export default {
     }
     const minute = event.cron === "* * * * *";
     if (minute) {
-      if(env.SCOUT_BOT_TOKEN)track("scout",scoutTick(env,telegram(env.SCOUT_BOT_TOKEN),pilotAllowlist(env),now));
+      if(env.SCOUT_BOT_TOKEN)track("scout",scoutTick(env,telegram(env.SCOUT_BOT_TOKEN),pilotAllowlist(env),now,Date.now));
       const api = telegram(env.TELEGRAM_BOT_TOKEN);
       const access = privateAccess(env);
       track("reminders", deliverReminders(env, now));
@@ -1537,7 +1537,7 @@ export default {
       track("council",expireCouncils(env.DB,now,api,pilotAllowlist(env),{excludedChat:reservedChat}));
       if(room){
         if(env.BOB_PILOT_TOKEN)track("agent_room_bob",pollBob(env,telegram(env.BOB_PILOT_TOKEN),now,
-          (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id)));
+          (p,text,id)=>recordRelayedCouncil(env.AGENT_ROOM_DB,env.AI,scopedRoomApi(api,room),room,p,text,id),Date.now));
         if(env.AGENT_ROOM_DB!==env.DB){
           track("agent_room_council",expireCouncils(env.AGENT_ROOM_DB,now,scopedRoomApi(api,room),room.people.map(String),{onlyChat:room.chat}));
           if(now%300000<60000)
