@@ -462,7 +462,9 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
   now??=Date.now();
   let accepted=0, alreadyStored=0;
   let reserves;
-  for(const token of Object.values(tokens)){
+  // A missing USD quote may need a slow RPC fallback. Persist the other
+  // token independently, and share a single bounded diagnostic lookup.
+  await Promise.all(Object.values(tokens).map(async token=>{
     const row=newestQuote(rows,token,now);
     let outcome="no_verified_usd";
     if(row){
@@ -473,11 +475,12 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
       try{saved=await db.prepare(`INSERT INTO project_quotes(mint,fetched_at,payload) VALUES(?,?,?)
         ON CONFLICT(mint) DO UPDATE SET fetched_at=excluded.fetched_at,payload=excluded.payload
         WHERE excluded.fetched_at>project_quotes.fetched_at`).bind(token.mint,row.fetchedAt,JSON.stringify(compact)).run();}
-      catch{console.warn("market_quote_write_failed");continue;}
-      const changed=(saved.meta?.changes??saved.changes)===1;
-      outcome=changed?"updated":"unchanged";
-      if(changed)accepted++;
-      else {
+      catch{console.warn("market_quote_write_failed");}
+      const changed=(saved?.meta?.changes??saved?.changes)===1;
+      if(changed){
+        accepted++;
+        outcome="updated";
+      } else if(saved) {
         // Concurrent ticks may observe the very same pair of snapshots.
         // Silence a duplicate alert only after checking the winning write.
         try {
@@ -486,15 +489,17 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
           const current=JSON.parse(stored.payload);
           if(hubSource(current,token) && current.fetchedAt===stored.fetched_at &&
              current.fetchedAt<=now && (current.fetchedAt>row.fetchedAt ||
-               (current.fetchedAt===row.fetchedAt && current.price===row.price && current.reserve===row.reserve)))
+               (current.fetchedAt===row.fetchedAt && current.price===row.price && current.reserve===row.reserve))){
             alreadyStored++;
+            outcome="unchanged";
+          }
         } catch { /* Missing or malformed data must still raise the incomplete-pair warning. */ }
       }
     }
     let rpc=null;
     if(outcome==="no_verified_usd"){
-      reserves??=await readRows(chain);
-      const candidate=reserves.find(r=>validReserve(r,token,now+30000));
+      reserves??=bounded(readRows(chain),8000).catch(()=>[]);
+      const candidate=(await reserves).find(r=>validReserve(r,token,now+30000));
       if(candidate)rpc={mint:token.mint,address:candidate.address,base:candidate.base,sol:candidate.sol,slot:candidate.slot,at:candidate.at};
     }
     try{
@@ -505,7 +510,7 @@ export async function refreshProjectQuotes(db,now,collect=collectPublicPools,cha
         WHERE excluded.attempted_at>=project_quote_health.attempted_at`)
         .bind(token.mint,now,outcome,rpc?.at??null,rpc?JSON.stringify(rpc):null).run();
     }catch{console.warn("market_health_write_failed")}
-  }
+  }));
   if(accepted+alreadyStored!==2)console.warn("incomplete_project_quotes",{accepted,alreadyStored});
   return accepted;
 }
