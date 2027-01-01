@@ -82,16 +82,22 @@ export async function processUpdate(u,env,api,now=Date.now()){
     }
     // Edits and new messages share one window. Exclude later events.
     const n=(await q("SELECT count(*) n FROM events WHERE chat=? AND actor=? AND kind IN ('message','edit') AND at>? AND at<=?",chat,user,now-10000,now).first()).n;
+    // Check the whole payload before interpreting a command. Deceptive links,
+    // credential requests and rich-message warnings must never be hidden
+    // by a slash command (including during a flood).
+    const locked=(await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first())?.locked_until>now;
+    const screen=policy(m,{count:n,locked,trusted:trusted(user),verified:locked&&await verified(user)});
+    if(screen!=="ok")return screen;
     const cmd=kind==="message"&&!actor.is_bot&&!m.forward_origin&&!m.forward_date&&!m.via_bot&&command.exec(m.text||"");
     if(cmd&&(!cmd[2]||cmd[2].toLowerCase()===env.GUARD_USERNAME)){
-      if(n>7)return "flood";
-      const op=cmd[1].toLowerCase();
+      const op=cmd[1].toLowerCase(),args=m.text.slice(cmd[0].length).trim();
       const isAdmin=async()=>{const role=await api("getChatMember",{chat_id:chat,user_id:user});
         return role?.user?.id===user&&(role.status==="creator"||role.status==="administrator"&&role.can_restrict_members===true)};
       if(["report","appeal","cases","resolve"].includes(op)){
         if(env.GUARD_CASES!=="on")return ["report","appeal"].includes(op)?op:"observe-command";
-        return caseCommand({op,args:m.text.slice(cmd[0].length).trim(),m,u,chat,user,now,q,say,active,isAdmin,guardId:env.GUARD_TOKEN.split(":")[0]});
+        return caseCommand({op,args,m,u,chat,user,now,q,say,active,isAdmin,guardId:env.GUARD_TOKEN.split(":")[0]});
       }
+      if(args)return "invalid-command";
       if(!active)return "observe-command";
       if(!await isAdmin())return "denied";
       if(op==="lockdown"||op==="unlock")await lock(op==="unlock"?0:now+10*minute);
@@ -100,8 +106,7 @@ export async function processUpdate(u,env,api,now=Date.now()){
       await say("🛡 GUARD · Проверка входа. Усиленный анализ ссылок: "+(room?.locked_until>now?"вкл":"выкл")+". Сигналов за сутки: "+stats.n+". Автоблокировки отключены.");
       return op;
     }
-    const locked=(await q("SELECT locked_until FROM rooms WHERE chat=?",chat).first())?.locked_until>now;
-    return policy(m,{count:n,locked,trusted:trusted(user),verified:locked&&await verified(user)});
+    return screen;
   }
   let result="uncertain";
   try{result=await handle();await warn({env,m,kind,actor,result,now,q,api});return result}
@@ -178,7 +183,7 @@ export async function observerReadiness(env,fetcher=globalThis.fetch){
     return await observerIdentity(env,telegram(env.GUARD_TOKEN,{fetcher,readOnly:true}),Number(env.GUARD_CHATS));
   }catch(error){return error?.message==="room-migrated"?"room-migrated":"unavailable"}
 }
-export async function observePoll(env,api,now){
+export async function observePoll(env,api,now,clock=()=>now){
   const db=isolatedGuard(env);
   if(!db||!observerConfigured(env))return;
   const chat=Number(env.GUARD_CHATS);
@@ -201,8 +206,8 @@ export async function observePoll(env,api,now){
       const m=update.message||update.edited_message;
       const timestamp=update.edited_message?m?.edit_date:m?.date;
       // Do not collapse a minute of legitimate traffic into a ten-second burst.
-      const at=timestamp*1000;
-      if(m?.chat?.id===chat&&id(timestamp)&&at<=now+15000&&now-at<=300000){
+      const at=timestamp*1000,receivedAt=clock();
+      if(m?.chat?.id===chat&&id(timestamp)&&at<=receivedAt+15000&&receivedAt-at<=300000){
         const result=await processUpdate(update,env,async()=>{throw Error("observer cannot send")},at);
         if(!["ignored","duplicate"].includes(result))processed++;
       }
@@ -215,7 +220,7 @@ export async function observePoll(env,api,now){
   }finally{
     await bind(db,`INSERT INTO guard_poll VALUES(1,?,?,?)
       ON CONFLICT(singleton) DO UPDATE SET cursor=max(cursor,excluded.cursor),updated_at=excluded.updated_at,state=excluded.state
-      WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,now,state).run();
+      WHERE guard_poll.updated_at<=excluded.updated_at`,cursor,clock(),state).run();
   }
 }
 // The interactive webhook must not trust a cached allowlist or the Chat
@@ -250,7 +255,7 @@ export default {
     if(!db)return;
     if(event.cron==="17 2 * * *")ctx.waitUntil(purge(db,event.scheduledTime));
     if(event.cron==="* * * * *"&&observerConfigured(env))
-      ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime));
+      ctx.waitUntil(observePoll(env,telegram(env.GUARD_TOKEN,{readOnly:true}),event.scheduledTime,Date.now));
   },
   async fetch(req,env){
     if(env.GUARD_TRANSPORT==="poll"||req.method!=="POST"||new URL(req.url).pathname!=="/guard")return new Response(null,{status:404});

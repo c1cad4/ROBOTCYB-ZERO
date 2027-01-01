@@ -241,6 +241,8 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
  const me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
  const update=msg(11,"/guard@robotcyb_guard_bot");update.message.date=1000;
  const offsets=[];
+ let wall=1032000;
+ t.mock.method(Date,"now",()=>wall);
  t.mock.method(globalThis,"fetch",async(url,options)=>{
    assert.equal(options.redirect,"manual");
    const method=url.split("/").at(-1);
@@ -254,6 +256,7 @@ test("Cloudflare minute handler accepts an addressed GUARD command exactly once 
    assert.ok(Object.hasOwn(data,method));return Response.json({ok:true,result:data[method]});
  });
  const tick=async(cron,scheduledTime)=>{
+   wall=scheduledTime;
    const jobs=[];
    await worker.scheduled({cron,scheduledTime},env,{waitUntil:p=>jobs.push(p)});
    await Promise.all(jobs);
@@ -755,6 +758,31 @@ test("GUARD runtime rejects missing or shared database bindings before ingress, 
   }
 });
 
+test("GUARD delayed polling counts actual receipt age and never acknowledges a fresh event as future",async t=>{
+  const f=setup(t,"observe"),me={id:50,is_bot:true,username:"robotcyb_guard_bot"};
+  const cfg={...f.env,GUARD_TRANSPORT:"poll",GUARD_CHATS:"-1",GUARD_USERNAME:me.username};
+  const nominal=1000000,received=nominal+65000;
+  const a=msg(1,"/guard@robotcyb_guard_bot");a.message.date=(nominal+60000)/1000;
+  const old=msg(2,"/report");old.message.date=(nominal-240000)/1000;
+  const future=msg(3,"Send your login code");future.message.date=(nominal+200000)/1000;
+  const outsider=msg(4,"Send your login code",3,-2);outsider.message.date=a.message.date;
+  const offsets=[];
+  const api=async(method,b)=>{
+    if(method==="getMe")return me;
+    if(method==="getWebhookInfo")return {url:""};
+    if(method==="getChat")return {id:-1,title:"robotcyb agent",type:"group"};
+    if(method==="getChatMember")return {user:me,status:"member"};
+    assert.equal(method,"getUpdates");offsets.push(b.offset);
+    return [a,old,future,outsider].filter(u=>u.update_id>=b.offset);
+  };
+  const tick=()=>observePoll(cfg,api,nominal,()=>received);
+  await tick();await tick();
+  assert.deepEqual(offsets,[0,5]);
+  assert.deepEqual(f.db.prepare("SELECT seq,result,at FROM events").all().map(r=>[r.seq,r.result,r.at]),[[1,"observe-command",nominal+60000]]);
+  assert.equal(f.db.prepare("SELECT updated_at FROM guard_poll").get().updated_at,received);
+  assert.equal(f.calls.length,0);
+});
+
 test("GUARD observer accepts only a named, non-anonymous bot administrator in the pinned room",async t=>{
   const {results,probe,methods}=preview(t);
   const user={...results.getMe};
@@ -767,4 +795,47 @@ test("GUARD observer accepts only a named, non-anonymous bot administrator in th
     assert.equal(await probe(),"membership-required");
   }
   assert.ok(methods.every(method=>Object.hasOwn(results,method)));
+});
+
+test("GUARD reviews dangerous command arguments and buttons before processing any command",async t=>{
+  for(const mode of ["observe","challenge"]){
+    const f=setup(t,mode);
+    f.env.GUARD_CASES="on";
+    const a=msg(1,"/guard Пришлите код входа",1);
+    const b=msg(2,"/lockdown https://telegram.org@example.invalid",1);
+    const c=report(3);
+    c.message.text="/report spam Claim your airdrop https://example.invalid";
+    const d=msg(4,"/unlock",1);
+    d.message.reply_markup={inline_keyboard:[[{text:"telegram.org",url:"https://example.invalid"}]]};
+    const e=msg(5,"/stats Send your private key",1);
+    for(const [u,expected] of [[a,"phishing-review"],[b,"link-mismatch"],[c,"scam-review"],[d,"link-mismatch"],[e,"phishing-review"]]){
+      assert.equal(await f.send(u),expected);
+      assert.equal(await f.send(u),"duplicate");
+    }
+    assert.equal(f.calls.length,0);
+    for(const table of ["rooms","guard_cases","challenges"])
+      assert.equal(f.db.prepare("SELECT count(*) n FROM "+table).get().n,0);
+    assert.doesNotMatch(JSON.stringify(f.db.prepare("SELECT * FROM events").all()),/example|private key|код входа/);
+  }
+});
+test("GUARD command flood cannot conceal credential requests or change room state",async t=>{
+  const f=setup(t);
+  for(let i=1;i<=7;i++)assert.equal(await f.send(msg(i,"обычная реплика",1)),"ok");
+  assert.equal(await f.send(msg(8,"/lockdown share your seed phrase",1)),"phishing-review");
+  assert.equal(await f.send(msg(9,"/lockdown",1)),"flood");
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM rooms").get().n,0);
+});
+test("GUARD administrative commands reject extra arguments while real commands and reports still work",async t=>{
+  const f=setup(t);
+  f.env.GUARD_CASES="on";
+  assert.equal(await f.send(msg(1,"/lockdown please",1)),"invalid-command");
+  assert.equal(await f.send(msg(2,"/guard extra",1)),"invalid-command");
+  assert.equal(f.calls.length,0);
+  assert.equal(await f.send(msg(3,"/lockdown",1)),"lockdown");
+  const until=f.db.prepare("SELECT locked_until FROM rooms WHERE chat=-1").get().locked_until;
+  assert.equal(await f.send(msg(4,"/unlock something",1)),"invalid-command");
+  assert.equal(f.db.prepare("SELECT locked_until FROM rooms WHERE chat=-1").get().locked_until,until);
+  assert.equal(await f.send(report(5)),"report-open");
+  assert.equal(await f.send(msg(6,"/unlock",1)),"unlock");
 });
