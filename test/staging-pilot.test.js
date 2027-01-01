@@ -237,3 +237,100 @@ test("isolated scheduler leaves council rows from other chats untouched before a
   assert.deepEqual(posts,[room.id]);
   assert.equal(chat.sql.prepare("SELECT count(*) n FROM everyday_items WHERE message_id=-9 AND due_at IS NOT NULL").get().n,5);
 });
+
+test("late minute trigger processes current SCOUT, BOB and GUARD updates exactly once",async t=>{
+  const {env,sentinel,chat,review,primary}=scenario(t);
+  const nominal=sunday+60000,date=(nominal+60000)/1000;
+  let wall=nominal+65000;
+  t.mock.method(Date,"now",()=>wall);
+  const staged={...env,MARKET_DB:undefined,SCOUT_BOT_TOKEN:"102:fixture",BOB_PILOT_TOKEN:"103:fixture"};
+  const posts=[],reactions=[],offsets=[];
+  const names={102:SCOUT,103:BOB,104:observer.username};
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const url=new URL(raw);
+    assert.equal(url.hostname,"api.telegram.org");
+    const [,token,method]=url.pathname.split("/");
+    const id=Number(token.match(/^bot(\d+):fixture$/)?.[1]);
+    const body=JSON.parse(options.body),name=names[id];
+    assert.ok(name,"unexpected bot");
+    const user={id,username:name,is_bot:true};
+    let result;
+    if(method==="getMe")result=user;
+    else if(method==="getWebhookInfo")result={url:""};
+    else if(method==="getChat"){assert.equal(body.chat_id,room.id);result=room}
+    else if(method==="getChatAdministrators"){assert.equal(body.chat_id,room.id);result=[{status:"creator",user:human(11)}]}
+    else if(method==="getChatMember"){
+      assert.ok(id===102||id===104);assert.equal(body.chat_id,room.id);
+      assert.equal(body.user_id,id);result={user,status:"member"};
+    }else if(method==="getUpdates"){
+      offsets.push([id,body.offset]);
+      const text=id===104?"/guard@robotcyb_guard_bot":"/ask@"+name+" Привет!";
+      const m={chat:room,from:human(id===103?12:11),message_id:id,date,text};
+      result=body.offset<=id?[{update_id:id,message:m}]:[];
+    }else if(method==="sendMessage"){
+      assert.ok(id===102||id===103);assert.equal(body.chat_id,room.id);
+      posts.push([id,body.reply_parameters.message_id]);result={message_id:id+200,chat:room};
+    }else if(method==="setMessageReaction"){
+      assert.ok(id===102||id===103);assert.equal(body.chat_id,room.id);reactions.push(id);result=true;
+    }else assert.fail(method);
+    return Response.json({ok:true,result});
+  });
+  await tick(worker,staged,nominal);
+  await tick(guard,{...sentinel,GUARD_USERNAME:observer.username},nominal);
+  await tick(worker,staged,nominal);
+  await tick(guard,{...sentinel,GUARD_USERNAME:observer.username},nominal);
+  assert.deepEqual(posts.sort((a,b)=>a[0]-b[0]),[[102,102],[103,103]]);
+  assert.deepEqual(reactions.sort(),[102,103]);
+  assert.equal(chat.sql.prepare("SELECT count(*) n FROM agent_room_attempts WHERE state='confirmed'").get().n,2);
+  assert.deepEqual(review.sql.prepare("SELECT seq,result,at FROM events").all().map(row=>[row.seq,row.result,row.at]),[[104,"observe-command",date*1000]]);
+  assert.deepEqual(offsets.sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[[102,0],[102,103],[103,0],[103,104],[104,0],[104,105]]);
+  // Once the health throttle expires, an empty SCOUT queue must still
+  // probe only the verified private room, never the legacy public topic.
+  wall+=180000;
+  await tick(worker,staged,nominal+180000);
+  assert.equal(primary.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-health-v1'").get().content,"idle-member");
+  assert.equal(posts.length,2);
+  assert.equal(reactions.length,2);
+});
+
+test("idle SCOUT health fails closed on room, binding and bot identity drift",async t=>{
+  const {env,primary}=scenario(t);
+  let current=sunday,caseName, calls=[];
+  t.mock.method(Date,"now",()=>current);
+  t.mock.method(globalThis,"fetch",async(raw,options)=>{
+    const url=new URL(raw);
+    assert.equal(url.hostname,"api.telegram.org");
+    assert.ok(url.pathname.startsWith("/bot102:fixture/"));
+    const method=url.pathname.split("/").at(-1), body=JSON.parse(options.body);
+    calls.push(method);
+    let result;
+    if(method==="getMe")result={...bot(SCOUT),id:caseName==="wrong-token-id"?999:102};
+    else if(method==="getUpdates")result=[];
+    else if(method==="getChat"){
+      assert.equal(body.chat_id,room.id);
+      result=caseName==="public-room"?{...room,username:"public"}:room;
+    }else if(method==="getChatAdministrators"){
+      assert.equal(body.chat_id,room.id);
+      result=[{status:"creator",user:human(caseName==="wrong-owner"?99:11)}];
+    }else if(method==="getChatMember"){
+      assert.equal(body.chat_id,room.id);
+      assert.equal(body.user_id,102);
+      result={status:"member",user:caseName==="wrong-member"?bot(BOB):bot(SCOUT)};
+    }else assert.fail(method);
+    return Response.json({ok:true,result});
+  });
+  for(const [name,outcome,checkMember] of [
+    ["valid","idle-member",true],
+    ["wrong-member","idle-identity-unverified",true],
+    ["public-room","idle-room-unverified",false],
+    ["wrong-owner","idle-room-unverified",false],
+    ["wrong-token-id","idle-room-unverified",false],
+    ["missing-binding","idle-room-unverified",false],
+  ]){
+    caseName=name;calls=[];current+=180000;
+    await tick(worker,{...env,MARKET_DB:undefined,SCOUT_BOT_TOKEN:"102:fixture",
+      ...(name==="missing-binding"?{AGENT_ROOM_DB:undefined}:{})},current);
+    assert.equal(primary.sql.prepare("SELECT content FROM everyday_items WHERE id='scout-health-v1'").get().content,outcome,name);
+    assert.equal(calls.includes("getChatMember"),checkMember,name);
+  }
+});

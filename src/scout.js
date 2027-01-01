@@ -1,4 +1,4 @@
-import {agentRoomScope, handleRoomAsk, SCOUT} from "./agent-room.js";
+import {agentRoomScope, handleRoomAsk, verifyAgentRoom, SCOUT} from "./agent-room.js";
 import {chatCompletion} from "./chat-provider.js";
 import {react} from "./reactions.js";
 const key="scout-offset-v1";
@@ -9,7 +9,7 @@ export function scoutQuestion(m,main,pilots){
   if(m.from.is_bot)return String(m.from.id)===main?q:undefined;
   if(pilots.includes(String(m.from.id)))return q;
 }
-export async function scoutTick(env,api,pilots,now){
+export async function scoutTick(env,api,pilots,now,clock=()=>now){
   const db=env.DB;
   const {room,reservedChat}=agentRoomScope(env);
   let stage="getMe", outcome="idle";
@@ -28,29 +28,44 @@ export async function scoutTick(env,api,pilots,now){
   let acknowledged=offset;
   if(!updates.length){
     const previous=await db.prepare("SELECT created_at FROM everyday_items WHERE id=?").bind("scout-health-v1").first();
-    if(previous && now-previous.created_at<120000)return;
+    if(previous && clock()-previous.created_at<120000)return;
+    // With a reserved pilot room, never let diagnostics fall back to the
+    // legacy public group—even when the pilot's binding or roster drifts.
+    if(reservedChat!==null){
+      stage="isolated-room-health";
+      if(!room || me.id!==room.bots[SCOUT] || me.is_bot!==true ||
+         !await verifyAgentRoom(api,room,{deferOnTransportError:true})){
+        outcome="idle-room-unverified";
+        return;
+      }
+    }
     stage="getChatMember";
-    const member=await api("getChatMember",{chat_id:"@robotcyb",user_id:me.id});
+    const member=await api("getChatMember",{chat_id:reservedChat??"@robotcyb",user_id:me.id});
+    if(reservedChat!==null && (member?.user?.id!==me.id || member.user.is_bot!==true ||
+        member.user.username?.toLowerCase()!==SCOUT)){
+      outcome="idle-identity-unverified";
+      return;
+    }
     const status=["member","administrator","left","kicked","restricted"].includes(member?.status)?member.status:"unknown";
     outcome="idle-"+status+(member?.can_send_messages===false?"-muted":"");
   }
   for(const u of updates){
     if(u.update_id<acknowledged)continue;
-    const m=u.message;
+    const m=u.message,receivedAt=clock();
     const isolated=reservedChat!==null && m?.chat?.id===reservedChat;
     // Keep an isolated update pending if verification or the attempt claim fails.
     // Once the durable room claim exists, replay cannot duplicate an uncertain send.
     if(isolated && room && me.id===room.bots[SCOUT] && me.is_bot===true){
       stage="isolated";
-      outcome=await handleRoomAsk(m,env,api,SCOUT,now,undefined,room,undefined,{deferOnTransportError:true})?"isolated-handled":"isolated-filtered";
+      outcome=await handleRoomAsk(m,env,api,SCOUT,receivedAt,undefined,room,undefined,{deferOnTransportError:true})?"isolated-handled":"isolated-filtered";
     }
     const question=isolated?undefined:scoutQuestion(m,env.TELEGRAM_BOT_TOKEN.split(":")[0],pilots);
     stage="claim";
-    const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),now).run();
+    const claim=await db.prepare("INSERT INTO everyday_items(id,owner_id,message_id,kind,title,content,state,created_at) VALUES(?,0,-101,'note','SCOUT',?,'sent',?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at WHERE CAST(everyday_items.content AS INTEGER)<CAST(excluded.content AS INTEGER)").bind(key,String(u.update_id+1),receivedAt).run();
     acknowledged=u.update_id+1;
     if(!claim.meta.changes||isolated)continue;
     if(!question){outcome="filtered";continue}
-    if(Math.abs(now-m.date*1000)>240000){outcome="expired";continue}
+    if(!Number.isSafeInteger(m.date)||m.date<=0||Math.abs(receivedAt-m.date*1000)>240000){outcome="expired";continue}
     stage="model";
     let text="SCOUT · Не удалось получить ответ модели. Выводов нет.";
     try{
@@ -75,6 +90,6 @@ export async function scoutTick(env,api,pilots,now){
       ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at
       WHERE excluded.created_at>=everyday_items.created_at AND
       (excluded.content!='idle' OR excluded.created_at-everyday_items.created_at>=600000)`)
-      .bind(outcome,now).run();
+      .bind(outcome,clock()).run();
   }
 }

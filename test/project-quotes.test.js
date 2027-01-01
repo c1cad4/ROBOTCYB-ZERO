@@ -99,6 +99,7 @@ test("one token database write failure does not suppress the other token refresh
  assert.equal(await refreshProjectQuotes(db,now,async()=>[a,b]),1);
  assert.equal(sql.prepare("select mint from project_quotes").get().mint,b.mint);
  assert.equal(sql.prepare("select outcome from project_quote_health where mint=?").get(b.mint).outcome,"updated");
+ assert.equal(sql.prepare("select outcome from project_quote_health where mint=?").get(a.mint).outcome,"no_verified_usd");
 });
 
 const robotMint="8WZiguAp8NyFnwm8Z97k6sCbSRCWaW1YYXKeCTpupump";
@@ -281,9 +282,14 @@ test("only intact identical or newer snapshots suppress an unchanged-pair warnin
   assert.deepEqual(warnings,[]);
   assert.equal(await poll({...b,price:0.02}),0);
   assert.deepEqual(warnings,["incomplete_project_quotes"]);
+  const health = mint => sql.prepare("SELECT outcome FROM project_quote_health WHERE mint=?").get(mint).outcome;
+  assert.equal(health(robotMint),"unchanged");
+  assert.equal(health(farmMint),"no_verified_usd");
+  assert.equal(JSON.parse(sql.prepare("SELECT payload FROM project_quotes WHERE mint=?").get(farmMint).payload).price,b.price);
   sql.prepare("UPDATE project_quotes SET payload='{}' WHERE mint=?").run(farmMint);
   assert.equal(await poll(),0);
   assert.equal(warnings.length,2);
+  assert.equal(health(farmMint),"no_verified_usd");
 });
 
 test("staging warmup proves two hub rows, retains the source timestamp and never trusts an unlisted pool", async t => {
@@ -359,4 +365,43 @@ test("a backwards clock change cannot keep future memory or edge prices alive, e
   offline=true;
   now-=15000;
   assert.deepEqual(await collectPublicPools(),[]);
+});
+
+test("a pending reserve lookup cannot delay persistence of the healthy token", async t => {
+  const {db,sql}=quoteStore(t);
+  const now=Date.now();
+  const farm={mint:farmMint,address:farmPool,source:"GeckoTerminal",price:0.02,reserve:100,fetchedAt:now};
+  let release, started;
+  const waiting=new Promise(resolve=>{release=resolve});
+  const chainStarted=new Promise(resolve=>{started=resolve});
+  const task=refreshProjectQuotes(db,now,async()=>[farm],async()=>{started(); return waiting});
+  try {
+    await chainStarted;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(sql.prepare("SELECT mint FROM project_quotes").get()?.mint,farmMint);
+    assert.equal(sql.prepare("SELECT outcome FROM project_quote_health WHERE mint=?").get(farmMint)?.outcome,"updated");
+  } finally {
+    release([]);
+    await task;
+  }
+  assert.equal(await task,1);
+});
+
+test("a wedged shared reserve lookup times out once and records both missing USD results", async t => {
+  const {db,sql}=quoteStore(t);
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let started,calls=0;
+  const chainStarted=new Promise(resolve=>{started=resolve});
+  const now=Date.now();
+  const task=refreshProjectQuotes(db,now,async()=>[],async()=>{
+    calls++;
+    started();
+    return new Promise(()=>{});
+  });
+  await chainStarted;
+  t.mock.timers.tick(8000);
+  assert.equal(await task,0);
+  assert.equal(calls,1);
+  assert.deepEqual(sql.prepare("SELECT outcome FROM project_quote_health ORDER BY mint").all().map(row=>row.outcome),
+    ["no_verified_usd","no_verified_usd"]);
 });
